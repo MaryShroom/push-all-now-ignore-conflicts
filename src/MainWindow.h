@@ -6,6 +6,7 @@
 class QCloseEvent;
 class QDockWidget;
 class QFileSystemModel;
+class QLabel;
 class QMenu;
 class QPlainTextEdit;
 class QTabWidget;
@@ -32,10 +33,13 @@ private:
     int tabIndexForPath(const QString &path) const;
     void updateTabTitle(QPlainTextEdit *editor);
     bool closeTab(int index);
-    bool confirmDiscard(const QString &text);
+    bool saveEditor(QPlainTextEdit *editor);
+    bool maybeSave(QPlainTextEdit *editor);
+    void updateEncodingLabel();
     void cycleTab(int step);
 
     QString m_rootPath;
+    QLabel *m_encodingLabel = nullptr;
     QMenu *m_fileMenu = nullptr;
     QMenu *m_viewMenu = nullptr;
     QTabWidget *m_tabs = nullptr;

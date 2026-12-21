@@ -8,7 +8,7 @@ Target: Linux (X11 / XWayland), CPU-rendered, zero idle CPU.
 - [x] Main window layout: file tree (left), tabbed editor (center), panel area (right/bottom)
 - [x] File tree for an opened folder (`QFileSystemModel`, lazy loading)
 - [x] Editor tabs: open, close, switch, modified indicator
-- [ ] Open and save files (UTF-8, preserve line endings)
+- [x] Open and save files (UTF-8, preserve line endings)
 - [ ] Basic editor widget (`QPlainTextEdit`, line numbers); decide QScintilla vs plain
 - [ ] `GitBackend` interface (no implementation yet)
 - [ ] Background job runner: git calls off the UI thread, cancellable

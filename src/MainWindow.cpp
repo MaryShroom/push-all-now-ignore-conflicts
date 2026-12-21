@@ -2,6 +2,7 @@
 
 #include <QAction>
 #include <QCloseEvent>
+#include <QDateTime>
 #include <QDir>
 #include <QDockWidget>
 #include <QFile>
@@ -15,15 +16,77 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPlainTextEdit>
+#include <QSaveFile>
 #include <QStatusBar>
 #include <QStringDecoder>
 #include <QTabWidget>
+#include <QTextBlock>
 #include <QTextDocument>
 #include <QTreeView>
 
 namespace {
 constexpr qint64 kMaxFileBytes = 10 * 1024 * 1024;
 constexpr int kBinarySniffBytes = 8192;
+const QByteArray kUtf8Bom("\xEF\xBB\xBF", 3);
+
+// Most common line ending in the text ("\n" when there are none). `mixed` is
+// set when more than one style is present.
+QString detectEol(QStringView text, bool *mixed)
+{
+    int lf = 0;
+    int crlf = 0;
+    int cr = 0;
+    for (qsizetype i = 0; i < text.size(); ++i) {
+        const QChar c = text.at(i);
+        if (c == QLatin1Char('\r')) {
+            if (i + 1 < text.size() && text.at(i + 1) == QLatin1Char('\n')) {
+                ++crlf;
+                ++i;
+            } else {
+                ++cr;
+            }
+        } else if (c == QLatin1Char('\n')) {
+            ++lf;
+        }
+    }
+
+    *mixed = (lf > 0) + (crlf > 0) + (cr > 0) > 1;
+    if (crlf > 0 && crlf >= lf && crlf >= cr)
+        return QStringLiteral("\r\n");
+    if (cr > lf && cr > crlf)
+        return QStringLiteral("\r");
+    return QStringLiteral("\n");
+}
+
+QString normalizeEol(QString text)
+{
+    text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    text.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+    return text;
+}
+
+QString eolLabel(const QString &eol)
+{
+    if (eol == QStringLiteral("\r\n"))
+        return QStringLiteral("CRLF");
+    if (eol == QStringLiteral("\r"))
+        return QStringLiteral("CR");
+    return QStringLiteral("LF");
+}
+
+// Rebuilds the file text from the document block by block. Unlike
+// QTextDocument::toPlainText() this keeps non-breaking spaces as they are.
+QString serialize(const QTextDocument *doc, const QString &eol)
+{
+    QString out;
+    out.reserve(static_cast<qsizetype>(doc->characterCount()));
+    for (QTextBlock block = doc->begin(); block.isValid(); block = block.next()) {
+        if (block != doc->begin())
+            out += eol;
+        out += block.text();
+    }
+    return out;
+}
 }
 
 MainWindow::MainWindow(QWidget *parent)
@@ -84,18 +147,45 @@ void MainWindow::createEditorTabs()
         closeTab(index);
     });
 
+    m_encodingLabel = new QLabel(this);
+    statusBar()->addPermanentWidget(m_encodingLabel);
+
     connect(m_tabs, &QTabWidget::currentChanged, this, [this](int index) {
         if (index >= 0)
             statusBar()->showMessage(m_tabs->widget(index)->property("filePath").toString());
         else
             statusBar()->showMessage(m_rootPath);
+        updateEncodingLabel();
     });
 
     setCentralWidget(m_tabs);
 }
 
+void MainWindow::updateEncodingLabel()
+{
+    auto *editor = qobject_cast<QPlainTextEdit *>(m_tabs->currentWidget());
+    if (!editor) {
+        m_encodingLabel->clear();
+        return;
+    }
+
+    QString text = editor->property("bom").toBool() ? QStringLiteral("UTF-8 BOM  ")
+                                                    : QStringLiteral("UTF-8  ");
+    text += eolLabel(editor->property("eol").toString());
+    if (editor->isReadOnly())
+        text += QStringLiteral("  read-only");
+    m_encodingLabel->setText(text);
+}
+
 void MainWindow::createTabActions()
 {
+    QAction *saveAction = m_fileMenu->addAction("&Save");
+    saveAction->setShortcut(QKeySequence::Save);
+    connect(saveAction, &QAction::triggered, this, [this] {
+        if (auto *editor = qobject_cast<QPlainTextEdit *>(m_tabs->currentWidget()))
+            saveEditor(editor);
+    });
+
     QAction *closeAction = m_fileMenu->addAction("&Close Tab");
     closeAction->setShortcut(QKeySequence::Close);
     connect(closeAction, &QAction::triggered, this, [this] {
@@ -163,7 +253,13 @@ void MainWindow::openFile(const QString &path)
         statusBar()->showMessage(QString("Cannot open %1: %2").arg(info.fileName(), file.errorString()), 5000);
         return;
     }
-    const QByteArray bytes = file.readAll();
+    QByteArray bytes = file.readAll();
+
+    // Keep a UTF-8 BOM out of the editor text, but remember it so saving
+    // writes it back.
+    const bool hasBom = bytes.startsWith(kUtf8Bom);
+    if (hasBom)
+        bytes.remove(0, kUtf8Bom.size());
 
     if (bytes.left(kBinarySniffBytes).contains('\0')) {
         statusBar()->showMessage(QString("Binary file, not opened: %1").arg(info.fileName()), 5000);
@@ -177,40 +273,102 @@ void MainWindow::openFile(const QString &path)
         return;
     }
 
+    bool mixedEol = false;
+    const QString eol = detectEol(text, &mixedEol);
+    const QString normalized = normalizeEol(text);
+
     auto *editor = new QPlainTextEdit;
     editor->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
     editor->setLineWrapMode(QPlainTextEdit::NoWrap);
-    editor->setPlainText(text);
+    editor->setPlainText(normalized);
     editor->setProperty("filePath", filePath);
+    editor->setProperty("eol", eol);
+    editor->setProperty("bom", hasBom);
+    editor->setProperty("mtime", info.lastModified().toMSecsSinceEpoch());
+
+    // If the editor can't hand the text back unchanged, saving would corrupt
+    // the file, so open it read-only instead.
+    const bool faithful = serialize(editor->document(), QStringLiteral("\n")) == normalized;
+    editor->setReadOnly(!faithful);
 
     connect(editor->document(), &QTextDocument::modificationChanged, this,
             [this, editor](bool) { updateTabTitle(editor); });
 
     const int index = m_tabs->addTab(editor, info.fileName());
-    m_tabs->setTabToolTip(index, filePath);
+    m_tabs->setTabToolTip(index, faithful ? filePath : filePath + QStringLiteral(" (read-only)"));
     m_tabs->setCurrentIndex(index);
     editor->setFocus();
+
+    if (!faithful) {
+        statusBar()->showMessage(
+            QString("%1 opened read-only: it has characters the editor cannot save back exactly")
+                .arg(info.fileName()), 8000);
+    } else if (mixedEol) {
+        statusBar()->showMessage(
+            QString("%1 has mixed line endings; they will be saved as %2")
+                .arg(info.fileName(), eolLabel(eol)), 8000);
+    }
 }
 
-bool MainWindow::confirmDiscard(const QString &text)
+bool MainWindow::saveEditor(QPlainTextEdit *editor)
 {
+    const QString path = editor->property("filePath").toString();
+    const QFileInfo info(path);
+
+    if (editor->isReadOnly()) {
+        statusBar()->showMessage(QString("%1 is read-only").arg(info.fileName()), 5000);
+        return false;
+    }
+
+    if (info.exists()
+        && info.lastModified().toMSecsSinceEpoch() != editor->property("mtime").toLongLong()) {
+        const QMessageBox::StandardButton answer = QMessageBox::warning(
+            this, "File changed on disk",
+            QString("\"%1\" was modified outside PANIC.\n\nOverwrite it with your version?")
+                .arg(info.fileName()),
+            QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
+        if (answer != QMessageBox::Yes)
+            return false;
+    }
+
+    QByteArray bytes =
+        serialize(editor->document(), editor->property("eol").toString()).toUtf8();
+    if (editor->property("bom").toBool())
+        bytes.prepend(kUtf8Bom);
+
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
+        QMessageBox::critical(this, "Save failed",
+                              QString("Could not save \"%1\":\n%2").arg(info.fileName(), file.errorString()));
+        return false;
+    }
+
+    editor->setProperty("mtime", QFileInfo(path).lastModified().toMSecsSinceEpoch());
+    editor->document()->setModified(false);
+    statusBar()->showMessage(QString("Saved %1").arg(path), 3000);
+    return true;
+}
+
+bool MainWindow::maybeSave(QPlainTextEdit *editor)
+{
+    if (!editor->document()->isModified())
+        return true;
+
+    const QString name = QFileInfo(editor->property("filePath").toString()).fileName();
     const QMessageBox::StandardButton answer = QMessageBox::warning(
-        this, "Unsaved changes", text + "\n\nSaving is not available yet.",
-        QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Cancel);
+        this, "Unsaved changes", QString("\"%1\" has unsaved changes.").arg(name),
+        QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Save);
+
+    if (answer == QMessageBox::Save)
+        return saveEditor(editor);
     return answer == QMessageBox::Discard;
 }
 
 bool MainWindow::closeTab(int index)
 {
     auto *editor = qobject_cast<QPlainTextEdit *>(m_tabs->widget(index));
-    if (!editor)
+    if (!editor || !maybeSave(editor))
         return false;
-
-    if (editor->document()->isModified()) {
-        const QString name = QFileInfo(editor->property("filePath").toString()).fileName();
-        if (!confirmDiscard(QString("\"%1\" has unsaved changes.").arg(name)))
-            return false;
-    }
 
     m_tabs->removeTab(index);
     delete editor;
@@ -227,18 +385,13 @@ void MainWindow::cycleTab(int step)
 
 void MainWindow::closeEvent(QCloseEvent *event)
 {
-    int modified = 0;
     for (int i = 0; i < m_tabs->count(); ++i) {
         auto *editor = qobject_cast<QPlainTextEdit *>(m_tabs->widget(i));
-        if (editor && editor->document()->isModified())
-            ++modified;
-    }
+        if (!editor || !editor->document()->isModified())
+            continue;
 
-    if (modified > 0) {
-        const QString text = modified == 1
-            ? QString("1 file has unsaved changes.")
-            : QString("%1 files have unsaved changes.").arg(modified);
-        if (!confirmDiscard(text)) {
+        m_tabs->setCurrentIndex(i);
+        if (!maybeSave(editor)) {
             event->ignore();
             return;
         }
