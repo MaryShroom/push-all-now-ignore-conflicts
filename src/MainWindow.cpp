@@ -1,12 +1,17 @@
 #include "MainWindow.h"
 
+#include <QAction>
 #include <QDir>
 #include <QDockWidget>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <QFileSystemModel>
+#include <QKeySequence>
 #include <QLabel>
 #include <QMenu>
 #include <QMenuBar>
 #include <QPlainTextEdit>
+#include <QStatusBar>
 #include <QTabWidget>
 #include <QTreeView>
 
@@ -16,6 +21,11 @@ MainWindow::MainWindow(QWidget *parent)
     setWindowTitle("PANIC");
     resize(1100, 700);
 
+    QMenu *fileMenu = menuBar()->addMenu("&File");
+    QAction *openFolderAction = fileMenu->addAction("&Open Folder...");
+    openFolderAction->setShortcut(QKeySequence::Open);
+    connect(openFolderAction, &QAction::triggered, this, &MainWindow::chooseFolder);
+
     m_viewMenu = menuBar()->addMenu("&View");
 
     createEditorTabs();
@@ -23,6 +33,32 @@ MainWindow::MainWindow(QWidget *parent)
     createGitPanel();
 
     resizeDocks({m_filesDock, m_gitDock}, {240, 300}, Qt::Horizontal);
+
+    statusBar()->showMessage("Open a folder with Ctrl+O");
+}
+
+void MainWindow::chooseFolder()
+{
+    const QString start = m_rootPath.isEmpty() ? QDir::homePath() : m_rootPath;
+    const QString dir = QFileDialog::getExistingDirectory(this, "Open Folder", start);
+    if (!dir.isEmpty())
+        openFolder(dir);
+}
+
+void MainWindow::openFolder(const QString &path)
+{
+    const QFileInfo info(path);
+    if (!info.isDir()) {
+        statusBar()->showMessage(QString("Not a folder: %1").arg(path), 5000);
+        return;
+    }
+
+    m_rootPath = info.canonicalFilePath();
+    m_tree->setRootIndex(m_fsModel->setRootPath(m_rootPath));
+
+    const QString name = QFileInfo(m_rootPath).fileName();
+    setWindowTitle(QString("%1 - PANIC").arg(name.isEmpty() ? m_rootPath : name));
+    statusBar()->showMessage(m_rootPath);
 }
 
 void MainWindow::createEditorTabs()
@@ -45,11 +81,13 @@ void MainWindow::createEditorTabs()
 void MainWindow::createFileTree()
 {
     m_fsModel = new QFileSystemModel(this);
-    m_fsModel->setRootPath(QDir::homePath());
+    m_fsModel->setReadOnly(true);
+    m_fsModel->setFilter(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden);
 
     m_tree = new QTreeView;
     m_tree->setModel(m_fsModel);
-    m_tree->setRootIndex(m_fsModel->index(QDir::homePath()));
+    m_tree->setUniformRowHeights(true);
+    m_tree->sortByColumn(0, Qt::AscendingOrder);
     m_tree->setHeaderHidden(true);
     for (int col = 1; col < m_fsModel->columnCount(); ++col)
         m_tree->hideColumn(col);

@@ -9,5 +9,9 @@ int main(int argc, char *argv[])
     MainWindow window;
     window.show();
 
+    const QStringList args = app.arguments();
+    if (args.size() > 1)
+        window.openFolder(args.at(1));
+
     return app.exec();
 }
