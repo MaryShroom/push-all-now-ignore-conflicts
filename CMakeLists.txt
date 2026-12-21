@@ -15,6 +15,8 @@ find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets)
 
 set(PANIC_SOURCES
     src/main.cpp
+    src/MainWindow.cpp
+    src/MainWindow.h
 )
 
 add_executable(panic

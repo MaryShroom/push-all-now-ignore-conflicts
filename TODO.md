@@ -5,7 +5,7 @@ Target: Linux (X11 / XWayland), CPU-rendered, zero idle CPU.
 
 ## Stage 1: Shell
 - [x] CMake + Ninja project, C++20, Qt 6 Widgets, builds and runs an empty window
-- [ ] Main window layout: file tree (left), tabbed editor (center), panel area (right/bottom)
+- [x] Main window layout: file tree (left), tabbed editor (center), panel area (right/bottom)
 - [ ] File tree for an opened folder (`QFileSystemModel`, lazy loading)
 - [ ] Editor tabs: open, close, switch, modified indicator
 - [ ] Open and save files (UTF-8, preserve line endings)
