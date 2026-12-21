@@ -3,9 +3,11 @@
 #include <QMainWindow>
 #include <QString>
 
+class QCloseEvent;
 class QDockWidget;
 class QFileSystemModel;
 class QMenu;
+class QPlainTextEdit;
 class QTabWidget;
 class QTreeView;
 
@@ -15,14 +17,26 @@ public:
     explicit MainWindow(QWidget *parent = nullptr);
 
     void openFolder(const QString &path);
+    void openFile(const QString &path);
+
+protected:
+    void closeEvent(QCloseEvent *event) override;
 
 private:
     void chooseFolder();
     void createEditorTabs();
     void createFileTree();
     void createGitPanel();
+    void createTabActions();
+
+    int tabIndexForPath(const QString &path) const;
+    void updateTabTitle(QPlainTextEdit *editor);
+    bool closeTab(int index);
+    bool confirmDiscard(const QString &text);
+    void cycleTab(int step);
 
     QString m_rootPath;
+    QMenu *m_fileMenu = nullptr;
     QMenu *m_viewMenu = nullptr;
     QTabWidget *m_tabs = nullptr;
     QTreeView *m_tree = nullptr;
