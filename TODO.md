@@ -10,7 +10,7 @@ Target: Linux (X11 / XWayland), CPU-rendered, zero idle CPU.
 - [x] Editor tabs: open, close, switch, modified indicator
 - [x] Open and save files (UTF-8, preserve line endings)
 - [x] Basic editor widget (`QPlainTextEdit`, line numbers); decide QScintilla vs plain (plain, `CodeEditor` subclass)
-- [ ] `GitBackend` interface (no implementation yet)
+- [x] `GitBackend` interface (no implementation yet): `src/git/`, synchronous, cancellable with `std::stop_token`
 - [ ] Background job runner: git calls off the UI thread, cancellable
 - [ ] Event-driven only, no polling timers; check idle CPU is 0%
 

@@ -1,0 +1,55 @@
+#pragma once
+
+#include "GitTypes.h"
+
+#include <stop_token>
+
+// What the UI needs from git. Implementations (the git CLI first, maybe
+// libgit2 later) hide how it is done.
+//
+// Contract:
+// - Calls are synchronous and may block, so run them off the UI thread.
+// - Calls on one instance are not required to be thread-safe. Serialize them.
+// - Pass a stop_token to make a call cancellable. A cancelled call returns
+//   GitErrorKind::Cancelled and must not leave the repository half-changed.
+// - Parsing is not the backend's job. diff() returns raw bytes.
+class GitBackend
+{
+public:
+    GitBackend() = default;
+    virtual ~GitBackend() = default;
+
+    GitBackend(const GitBackend &) = delete;
+    GitBackend &operator=(const GitBackend &) = delete;
+
+    // Top-level directory of the repository. Fails with NotARepository when
+    // the working directory is not inside one.
+    virtual GitResult<QString> repoRoot(std::stop_token stop = {}) = 0;
+
+    virtual GitResult<GitStatus> status(std::stop_token stop = {}) = 0;
+
+    // Raw unified diff. An empty path means the whole repository.
+    virtual GitResult<QByteArray> diff(const QString &path, GitDiffSide side,
+                                       std::stop_token stop = {}) = 0;
+
+    virtual GitResult<GitOutput> stage(const QStringList &paths, std::stop_token stop = {}) = 0;
+    virtual GitResult<GitOutput> unstage(const QStringList &paths, std::stop_token stop = {}) = 0;
+
+    // Throws away working tree changes to tracked files. Destructive, so
+    // callers confirm with the user first.
+    virtual GitResult<GitOutput> discard(const QStringList &paths, std::stop_token stop = {}) = 0;
+
+    // Applies a unified diff to the index only. This is how hunk and line
+    // staging work: Apply stages the change, Reverse unstages it.
+    virtual GitResult<GitOutput> applyToIndex(const QByteArray &patch, GitPatchDirection direction,
+                                              std::stop_token stop = {}) = 0;
+
+    // Commits what is staged. Hook output comes back in GitOutput.
+    virtual GitResult<GitOutput> commit(const QString &message, bool amend,
+                                        std::stop_token stop = {}) = 0;
+
+    virtual GitResult<QList<GitBranch>> branches(std::stop_token stop = {}) = 0;
+    virtual GitResult<GitOutput> checkout(const QString &branch, std::stop_token stop = {}) = 0;
+    virtual GitResult<GitOutput> createBranch(const QString &name, bool checkoutAfter,
+                                              std::stop_token stop = {}) = 0;
+};
