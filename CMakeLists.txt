@@ -14,6 +14,8 @@ set(CMAKE_AUTOMOC ON)
 find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets)
 
 set(PANIC_SOURCES
+    src/CodeEditor.cpp
+    src/CodeEditor.h
     src/main.cpp
     src/MainWindow.cpp
     src/MainWindow.h

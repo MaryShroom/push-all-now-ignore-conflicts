@@ -1,5 +1,7 @@
 #include "MainWindow.h"
 
+#include "CodeEditor.h"
+
 #include <QAction>
 #include <QCloseEvent>
 #include <QDateTime>
@@ -9,7 +11,6 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFileSystemModel>
-#include <QFontDatabase>
 #include <QKeySequence>
 #include <QLabel>
 #include <QMenu>
@@ -277,9 +278,7 @@ void MainWindow::openFile(const QString &path)
     const QString eol = detectEol(text, &mixedEol);
     const QString normalized = normalizeEol(text);
 
-    auto *editor = new QPlainTextEdit;
-    editor->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
-    editor->setLineWrapMode(QPlainTextEdit::NoWrap);
+    auto *editor = new CodeEditor;
     editor->setPlainText(normalized);
     editor->setProperty("filePath", filePath);
     editor->setProperty("eol", eol);

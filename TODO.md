@@ -9,7 +9,7 @@ Target: Linux (X11 / XWayland), CPU-rendered, zero idle CPU.
 - [x] File tree for an opened folder (`QFileSystemModel`, lazy loading)
 - [x] Editor tabs: open, close, switch, modified indicator
 - [x] Open and save files (UTF-8, preserve line endings)
-- [ ] Basic editor widget (`QPlainTextEdit`, line numbers); decide QScintilla vs plain
+- [x] Basic editor widget (`QPlainTextEdit`, line numbers); decide QScintilla vs plain (plain, `CodeEditor` subclass)
 - [ ] `GitBackend` interface (no implementation yet)
 - [ ] Background job runner: git calls off the UI thread, cancellable
 - [ ] Event-driven only, no polling timers; check idle CPU is 0%
