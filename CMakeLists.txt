@@ -14,6 +14,15 @@ set(CMAKE_AUTOMOC ON)
 find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets)
 find_package(Qt6 6.4 QUIET OPTIONAL_COMPONENTS Test)
 
+# The text buffer: a rope with undo and change notifications. No Qt at all.
+add_library(panic_text STATIC
+    src/text/Rope.cpp
+    src/text/Rope.h
+    src/text/TextBuffer.cpp
+    src/text/TextBuffer.h
+)
+target_include_directories(panic_text PUBLIC src/text)
+
 # Everything that talks to git. No widgets, so tests can use it too.
 add_library(panic_git STATIC
     src/git/GitBackend.h
@@ -48,9 +57,11 @@ target_link_libraries(panic PRIVATE
 )
 
 if(MSVC)
+    target_compile_options(panic_text PRIVATE /W4)
     target_compile_options(panic_git PRIVATE /W4)
     target_compile_options(panic PRIVATE /W4)
 else()
+    target_compile_options(panic_text PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_options(panic_git PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_options(panic PRIVATE -Wall -Wextra -Wpedantic)
 endif()
