@@ -9,6 +9,9 @@
 # Or start ./build/panic for an empty window. Extra arguments go to it:
 #     tools/idle-cpu.sh -s 10 /path/to/folder
 #
+# Leave the mouse and keyboard alone while it samples. Pointer movement over the
+# window sends hundreds of events a second and reads as high CPU (it did once).
+#
 # Options: -p PID to attach, -s SECONDS to sample (default 10), -w SECONDS to
 # wait before sampling when starting it (default 3). Set PANIC_BIN to use a
 # different binary. Uses /proc only, so it needs Linux.

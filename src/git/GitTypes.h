@@ -80,6 +80,8 @@ struct GitStatusEntry {
     GitFileState worktree = GitFileState::Unmodified; // unstaged side
     bool untracked = false;
     bool unmerged = false; // conflict; index and worktree are not meaningful
+
+    bool operator==(const GitStatusEntry &) const = default;
 };
 
 struct GitBranchInfo {
@@ -89,11 +91,15 @@ struct GitBranchInfo {
     int ahead = 0;
     int behind = 0;
     bool detached = false;
+
+    bool operator==(const GitBranchInfo &) const = default;
 };
 
 struct GitStatus {
     GitBranchInfo branch;
     QList<GitStatusEntry> entries;
+
+    bool operator==(const GitStatus &) const = default;
 };
 
 struct GitBranch {

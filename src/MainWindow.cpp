@@ -1,6 +1,9 @@
 #include "MainWindow.h"
 
 #include "CodeEditor.h"
+#include "GitPanel.h"
+#include "git/GitCli.h"
+#include "git/RepoSession.h"
 
 #include <QAction>
 #include <QCloseEvent>
@@ -135,6 +138,35 @@ void MainWindow::openFolder(const QString &path)
     const QString name = QFileInfo(m_rootPath).fileName();
     setWindowTitle(QString("%1 - PANIC").arg(name.isEmpty() ? m_rootPath : name));
     statusBar()->showMessage(m_rootPath);
+
+    startRepoSession();
+}
+
+void MainWindow::startRepoSession()
+{
+    // Dropping the old session cancels its running git command and stops watching.
+    delete m_session;
+    m_session = new RepoSession(std::make_unique<GitCli>(m_rootPath), this);
+
+    connect(m_session, &RepoSession::notARepository, this, [this] {
+        m_gitPanel->showMessage("Not a git repository");
+    });
+    connect(m_session, &RepoSession::statusReady, this, [this](const GitStatus &status) {
+        m_gitPanel->showStatus(status);
+    });
+    connect(m_session, &RepoSession::failed, this, [this](const GitError &error) {
+        m_gitPanel->showMessage(error.message);
+        statusBar()->showMessage(error.message, 8000);
+    });
+    connect(m_session, &RepoSession::watchLimitReached, this, [this] {
+        statusBar()->showMessage(
+            "Too many folders to watch, so git status may be out of date. "
+            "Refresh with F5 or raise fs.inotify.max_user_watches.",
+            8000);
+    });
+
+    m_gitPanel->showMessage("Looking for a git repository...");
+    m_session->start();
 }
 
 void MainWindow::createEditorTabs()
@@ -427,13 +459,19 @@ void MainWindow::createFileTree()
 
 void MainWindow::createGitPanel()
 {
-    auto *placeholder = new QLabel("Git status goes here (stage 2)");
-    placeholder->setAlignment(Qt::AlignCenter);
+    m_gitPanel = new GitPanel(this);
 
     m_gitDock = new QDockWidget("Git", this);
     m_gitDock->setObjectName("gitDock");
-    m_gitDock->setWidget(placeholder);
+    m_gitDock->setWidget(m_gitPanel);
     addDockWidget(Qt::RightDockWidgetArea, m_gitDock);
 
     m_viewMenu->addAction(m_gitDock->toggleViewAction());
+
+    QAction *refreshAction = m_viewMenu->addAction("Refresh Git Status");
+    refreshAction->setShortcut(QKeySequence::Refresh);
+    connect(refreshAction, &QAction::triggered, this, [this] {
+        if (m_session)
+            m_session->refresh();
+    });
 }

@@ -28,6 +28,12 @@ public:
 
     virtual GitResult<GitStatus> status(std::stop_token stop = {}) = 0;
 
+    // Directories that hold at least one tracked file or one untracked file
+    // that is not ignored, as paths relative to the repository root ("" is the
+    // root itself). A file watcher needs these and nothing more: it skips
+    // node_modules and build trees that .gitignore already hides.
+    virtual GitResult<QStringList> workTreeDirectories(std::stop_token stop = {}) = 0;
+
     // Raw unified diff. An empty path means the whole repository.
     virtual GitResult<QByteArray> diff(const QString &path, GitDiffSide side,
                                        std::stop_token stop = {}) = 0;

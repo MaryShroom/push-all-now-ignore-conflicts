@@ -5,12 +5,14 @@
 
 class QCloseEvent;
 class QDockWidget;
+class GitPanel;
 class QFileSystemModel;
 class QLabel;
 class QMenu;
 class QPlainTextEdit;
 class QTabWidget;
 class QTreeView;
+class RepoSession;
 
 class MainWindow : public QMainWindow
 {
@@ -28,6 +30,7 @@ private:
     void createEditorTabs();
     void createFileTree();
     void createGitPanel();
+    void startRepoSession();
     void createTabActions();
 
     int tabIndexForPath(const QString &path) const;
@@ -47,4 +50,6 @@ private:
     QFileSystemModel *m_fsModel = nullptr;
     QDockWidget *m_filesDock = nullptr;
     QDockWidget *m_gitDock = nullptr;
+    GitPanel *m_gitPanel = nullptr;
+    RepoSession *m_session = nullptr;
 };

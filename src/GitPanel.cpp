@@ -1,0 +1,221 @@
+#include "GitPanel.h"
+
+#include <QBrush>
+#include <QFontMetrics>
+#include <QHeaderView>
+#include <QLabel>
+#include <QScrollBar>
+#include <QTreeWidget>
+#include <QVBoxLayout>
+
+namespace {
+constexpr int kGroupRole = Qt::UserRole;
+constexpr int kPathRole = Qt::UserRole + 1;
+
+QString groupTitle(int group)
+{
+    switch (group) {
+    case 0: return QStringLiteral("Merge Conflicts");
+    case 1: return QStringLiteral("Staged Changes");
+    case 2: return QStringLiteral("Changes");
+    default: return QStringLiteral("Untracked");
+    }
+}
+
+QString stateName(GitFileState state)
+{
+    switch (state) {
+    case GitFileState::Modified: return QStringLiteral("Modified");
+    case GitFileState::TypeChanged: return QStringLiteral("Type changed");
+    case GitFileState::Added: return QStringLiteral("Added");
+    case GitFileState::Deleted: return QStringLiteral("Deleted");
+    case GitFileState::Renamed: return QStringLiteral("Renamed");
+    case GitFileState::Copied: return QStringLiteral("Copied");
+    default: return QString();
+    }
+}
+
+QColor letterColor(QChar letter)
+{
+    switch (letter.toLatin1()) {
+    case 'A': return QColor(0x4c, 0xaf, 0x50);
+    case 'D': return QColor(0xe5, 0x53, 0x4b);
+    case 'R':
+    case 'C': return QColor(0x42, 0x9b, 0xe0);
+    case 'U': return QColor(0xd6, 0x5d, 0xb1);
+    case '?': return QColor(0x9a, 0x9a, 0x9a);
+    default: return QColor(0xd9, 0x9a, 0x3a); // modified, type changed
+    }
+}
+} // namespace
+
+GitPanel::GitPanel(QWidget *parent) : QWidget(parent)
+{
+    m_branch = new QLabel(this);
+    m_branch->setMargin(4);
+    m_branch->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred); // long names get cut
+
+    m_message = new QLabel(this);
+    m_message->setAlignment(Qt::AlignCenter);
+    m_message->setWordWrap(true);
+    m_message->setMargin(8);
+
+    m_tree = new QTreeWidget(this);
+    m_tree->setColumnCount(2);
+    m_tree->setHeaderHidden(true);
+    m_tree->setUniformRowHeights(true);
+    m_tree->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    m_tree->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_tree->setIndentation(12);
+    m_tree->setFrameShape(QFrame::NoFrame);
+    m_tree->header()->setStretchLastSection(true);
+    m_tree->header()->setSectionResizeMode(0, QHeaderView::Fixed);
+    // The status letter sits right of the indentation, which counts toward column 0.
+    m_tree->setColumnWidth(0, m_tree->indentation()
+                                  + QFontMetrics(m_tree->font()).horizontalAdvance(QStringLiteral("MM")));
+
+    connect(m_tree, &QTreeWidget::itemCollapsed, this, [this](QTreeWidgetItem *item) {
+        if (!m_rebuilding)
+            m_collapsed.insert(item->data(0, kGroupRole).toInt());
+    });
+    connect(m_tree, &QTreeWidget::itemExpanded, this, [this](QTreeWidgetItem *item) {
+        if (!m_rebuilding)
+            m_collapsed.remove(item->data(0, kGroupRole).toInt());
+    });
+
+    auto *layout = new QVBoxLayout(this);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+    layout->addWidget(m_branch);
+    layout->addWidget(m_message, 1);
+    layout->addWidget(m_tree, 1);
+
+    showMessage(QStringLiteral("No folder open"));
+}
+
+void GitPanel::showList(bool list)
+{
+    m_tree->setVisible(list);
+    m_message->setVisible(!list);
+}
+
+void GitPanel::showMessage(const QString &text)
+{
+    m_shown.reset();
+    m_branch->clear();
+    m_branch->hide();
+    m_message->setText(text);
+    m_tree->clear();
+    showList(false);
+}
+
+QString GitPanel::branchText(const GitBranchInfo &branch)
+{
+    QString text;
+    if (branch.detached)
+        text = QStringLiteral("HEAD detached at %1").arg(branch.oid.left(7));
+    else
+        text = branch.head;
+    if (branch.oid.isEmpty() && !branch.detached)
+        text += QStringLiteral(" (no commits yet)");
+    if (!branch.upstream.isEmpty()) {
+        text += QStringLiteral("  \u2192 %1").arg(branch.upstream);
+        if (branch.ahead)
+            text += QStringLiteral("  \u2191%1").arg(branch.ahead);
+        if (branch.behind)
+            text += QStringLiteral("  \u2193%1").arg(branch.behind);
+    }
+    return text;
+}
+
+void GitPanel::showStatus(const GitStatus &status)
+{
+    // Most refreshes find nothing new. Skip the repaint then.
+    if (m_shown && *m_shown == status)
+        return;
+    m_shown = status;
+
+    m_branch->setText(branchText(status.branch));
+    m_branch->setToolTip(m_branch->text());
+    m_branch->show();
+
+    if (status.entries.isEmpty()) {
+        m_message->setText(QStringLiteral("No changes"));
+        m_tree->clear();
+        showList(false);
+        return;
+    }
+    rebuild(status);
+    showList(true);
+}
+
+void GitPanel::rebuild(const GitStatus &status)
+{
+    // Keep the scroll position and the current row across the rebuild.
+    const int scroll = m_tree->verticalScrollBar()->value();
+    int currentGroup = -1;
+    QString currentPath;
+    if (const QTreeWidgetItem *current = m_tree->currentItem(); current && current->parent()) {
+        currentGroup = current->data(0, kGroupRole).toInt();
+        currentPath = current->data(0, kPathRole).toString();
+    }
+
+    m_rebuilding = true;
+    m_tree->setUpdatesEnabled(false);
+    m_tree->clear();
+
+    QTreeWidgetItem *groups[GroupCount] = {};
+    int counts[GroupCount] = {};
+    auto add = [&](Group group, QChar letter, const GitStatusEntry &entry, const QString &tip) {
+        if (!groups[group]) {
+            // Groups always appear in the order of the enum, whichever is found first.
+            int position = 0;
+            for (int g = 0; g < group; ++g)
+                position += groups[g] != nullptr;
+            groups[group] = new QTreeWidgetItem();
+            groups[group]->setData(0, kGroupRole, int(group));
+            m_tree->insertTopLevelItem(position, groups[group]);
+            groups[group]->setFirstColumnSpanned(true);
+        }
+        auto *item = new QTreeWidgetItem(groups[group]);
+        item->setData(0, kGroupRole, int(group));
+        item->setData(0, kPathRole, entry.path);
+        item->setText(0, QString(letter));
+        item->setForeground(0, QBrush(letterColor(letter)));
+        item->setText(1, entry.origPath.isEmpty()
+                             ? entry.path
+                             : QStringLiteral("%1 \u2192 %2").arg(entry.origPath, entry.path));
+        item->setToolTip(0, tip);
+        item->setToolTip(1, entry.path);
+        ++counts[group];
+        if (group == currentGroup && entry.path == currentPath)
+            m_tree->setCurrentItem(item);
+    };
+
+    for (const GitStatusEntry &entry : status.entries) {
+        if (entry.unmerged) {
+            add(Conflicts, QLatin1Char('U'), entry, QStringLiteral("Unmerged"));
+        } else if (entry.untracked) {
+            add(Untracked, QLatin1Char('?'), entry, QStringLiteral("Untracked"));
+        } else {
+            if (entry.index != GitFileState::Unmodified)
+                add(Staged, QLatin1Char(char(entry.index)), entry, stateName(entry.index));
+            if (entry.worktree != GitFileState::Unmodified)
+                add(Unstaged, QLatin1Char(char(entry.worktree)), entry, stateName(entry.worktree));
+        }
+    }
+
+    for (int g = 0; g < GroupCount; ++g) {
+        if (!groups[g])
+            continue;
+        groups[g]->setText(0, QStringLiteral("%1 (%2)").arg(groupTitle(g)).arg(counts[g]));
+        QFont font = groups[g]->font(0);
+        font.setBold(true);
+        groups[g]->setFont(0, font);
+        groups[g]->setExpanded(!m_collapsed.contains(g));
+    }
+
+    m_tree->setUpdatesEnabled(true);
+    m_tree->verticalScrollBar()->setValue(scroll);
+    m_rebuilding = false;
+}

@@ -11,30 +11,52 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 set(CMAKE_AUTOMOC ON)
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets)
+find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets)
+find_package(Qt6 6.4 QUIET OPTIONAL_COMPONENTS Test)
 
-set(PANIC_SOURCES
-    src/CodeEditor.cpp
-    src/CodeEditor.h
+# Everything that talks to git. No widgets, so tests can use it too.
+add_library(panic_git STATIC
     src/git/GitBackend.h
+    src/git/GitCli.cpp
+    src/git/GitCli.h
     src/git/GitJobRunner.cpp
     src/git/GitJobRunner.h
+    src/git/GitStatusParser.cpp
+    src/git/GitStatusParser.h
     src/git/GitTypes.h
+    src/git/RepoSession.cpp
+    src/git/RepoSession.h
+    src/git/RepoWatcher.cpp
+    src/git/RepoWatcher.h
+)
+target_include_directories(panic_git PUBLIC src/git)
+target_link_libraries(panic_git PUBLIC Qt6::Core)
+
+add_executable(panic
+    src/CodeEditor.cpp
+    src/CodeEditor.h
+    src/GitPanel.cpp
+    src/GitPanel.h
     src/main.cpp
     src/MainWindow.cpp
     src/MainWindow.h
 )
 
-add_executable(panic
-    ${PANIC_SOURCES}
-)
-
 target_link_libraries(panic PRIVATE
+    panic_git
     Qt6::Widgets
 )
 
 if(MSVC)
+    target_compile_options(panic_git PRIVATE /W4)
     target_compile_options(panic PRIVATE /W4)
 else()
+    target_compile_options(panic_git PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_options(panic PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+# Tests build with the app when Qt Test is installed. Run them with ctest.
+if(Qt6Test_FOUND)
+    enable_testing()
+    add_subdirectory(tests)
 endif()

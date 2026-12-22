@@ -29,13 +29,13 @@ Optional track, not decided yet. Does not block Stages 2 to 6. Weigh it against:
 - [ ] Swap `CodeEditor` for the custom widget
 
 ## Stage 2: Repo status
-- [ ] Detect a git repo from the opened folder
-- [ ] `GitCli` backend: run `git` with `LC_ALL=C`, capture stdout and stderr separately
-- [ ] Parse `git status --porcelain=v2 -z --branch`
-- [ ] Status panel: staged, unstaged, untracked lists
-- [ ] Refresh on file changes (inotify), debounced
-- [ ] Use `GIT_OPTIONAL_LOCKS=0` for background refreshes
-- [ ] Parser tests against captured git output
+- [x] Detect a git repo from the opened folder
+- [x] `GitCli` backend: run `git` with `LC_ALL=C`, capture stdout and stderr separately (`posix_spawn` + `poll`, cancellable)
+- [x] Parse `git status --porcelain=v2 -z --branch`
+- [x] Status panel: staged, unstaged, untracked lists
+- [x] Refresh on file changes (inotify), debounced (`RepoWatcher`; ignored folders are not watched)
+- [x] Use `GIT_OPTIONAL_LOCKS=0` for background refreshes
+- [x] Parser tests against captured git output
 
 ## Stage 3: Diff viewer
 - [ ] Click a file in the status panel to show its diff
