@@ -11,3 +11,7 @@ cmake -S . -B build -G Ninja
 cmake --build build
 ./build/panic
 ``` 
+
+## Idle CPU check
+
+`tools/idle-cpu.sh -p "$(pidof panic)" -s 10` reports CPU and wakeups while PANIC sits idle.

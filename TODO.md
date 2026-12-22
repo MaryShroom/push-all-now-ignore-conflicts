@@ -12,7 +12,7 @@ Target: Linux (X11 / XWayland), CPU-rendered, zero idle CPU.
 - [x] Basic editor widget (`QPlainTextEdit`, line numbers); decide QScintilla vs plain (plain, `CodeEditor` subclass)
 - [x] `GitBackend` interface (no implementation yet): `src/git/`, synchronous, cancellable with `std::stop_token`
 - [x] Background job runner: git calls off the UI thread, cancellable (`GitJobRunner`: one worker, FIFO, results back on the UI thread)
-- [ ] Event-driven only, no polling timers; check idle CPU is 0%
+- [x] Event-driven only, no polling timers; check idle CPU is 0% (`tools/idle-cpu.sh`; caret blink disabled)
 
 ## Stage 1.5: Custom editor engine (optional)
 Optional track, not decided yet. Does not block Stages 2 to 6. Weigh it against: performance, learning, features, and avoiding the QScintilla dependency and license. Stay on `CodeEditor` (plain `QPlainTextEdit`) until the new widget is clearly better.
