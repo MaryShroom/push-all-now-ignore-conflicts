@@ -26,6 +26,14 @@ struct GitError {
     int exitCode = -1;
 };
 
+inline GitError gitCancelledError()
+{
+    GitError error;
+    error.kind = GitErrorKind::Cancelled;
+    error.message = QStringLiteral("Cancelled");
+    return error;
+}
+
 // Either a value or a GitError. std::expected would do this but needs C++23.
 template <class T>
 class [[nodiscard]] GitResult

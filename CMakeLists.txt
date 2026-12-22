@@ -17,6 +17,8 @@ set(PANIC_SOURCES
     src/CodeEditor.cpp
     src/CodeEditor.h
     src/git/GitBackend.h
+    src/git/GitJobRunner.cpp
+    src/git/GitJobRunner.h
     src/git/GitTypes.h
     src/main.cpp
     src/MainWindow.cpp

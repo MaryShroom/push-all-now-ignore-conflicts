@@ -11,7 +11,7 @@ Target: Linux (X11 / XWayland), CPU-rendered, zero idle CPU.
 - [x] Open and save files (UTF-8, preserve line endings)
 - [x] Basic editor widget (`QPlainTextEdit`, line numbers); decide QScintilla vs plain (plain, `CodeEditor` subclass)
 - [x] `GitBackend` interface (no implementation yet): `src/git/`, synchronous, cancellable with `std::stop_token`
-- [ ] Background job runner: git calls off the UI thread, cancellable
+- [x] Background job runner: git calls off the UI thread, cancellable (`GitJobRunner`: one worker, FIFO, results back on the UI thread)
 - [ ] Event-driven only, no polling timers; check idle CPU is 0%
 
 ## Stage 1.5: Custom editor engine (optional)
