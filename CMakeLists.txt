@@ -27,6 +27,8 @@ target_include_directories(panic_text PUBLIC src/text)
 
 # Everything that talks to git. No widgets, so tests can use it too.
 add_library(panic_git STATIC
+    src/git/DiffParser.cpp
+    src/git/DiffParser.h
     src/git/GitBackend.h
     src/git/GitCli.cpp
     src/git/GitCli.h
@@ -57,15 +59,24 @@ add_library(panic_editor STATIC
 target_include_directories(panic_editor PUBLIC src)
 target_link_libraries(panic_editor PUBLIC Qt6::Widgets panic_text)
 
-add_executable(panic
+# The git panel and the diff view: widgets that show what git reports.
+add_library(panic_gitui STATIC
+    src/DiffView.cpp
+    src/DiffView.h
     src/GitPanel.cpp
     src/GitPanel.h
+)
+target_include_directories(panic_gitui PUBLIC src)
+target_link_libraries(panic_gitui PUBLIC panic_editor panic_git Qt6::Widgets)
+
+add_executable(panic
     src/main.cpp
     src/MainWindow.cpp
     src/MainWindow.h
 )
 
 target_link_libraries(panic PRIVATE
+    panic_gitui
     panic_editor
     panic_git
     Qt6::Widgets
@@ -75,11 +86,13 @@ if(MSVC)
     target_compile_options(panic_editor PRIVATE /W4)
     target_compile_options(panic_text PRIVATE /W4)
     target_compile_options(panic_git PRIVATE /W4)
+    target_compile_options(panic_gitui PRIVATE /W4)
     target_compile_options(panic PRIVATE /W4)
 else()
     target_compile_options(panic_editor PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_options(panic_text PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_options(panic_git PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_options(panic_gitui PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_options(panic PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 

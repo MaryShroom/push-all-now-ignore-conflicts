@@ -4,6 +4,9 @@
 #include <QMainWindow>
 #include <QString>
 
+#include "git/GitTypes.h"
+
+class DiffView;
 class Editor;
 class GitPanel;
 class QCloseEvent;
@@ -32,6 +35,8 @@ private:
     void createFileTree();
     void createGitPanel();
     void startRepoSession();
+    void showDiff(const GitDiffTarget &target);
+    void closeDiffTab();
     void createTabActions();
 
     // What we know about the file an editor shows, apart from its text.
@@ -65,5 +70,6 @@ private:
     QDockWidget *m_filesDock = nullptr;
     QDockWidget *m_gitDock = nullptr;
     GitPanel *m_gitPanel = nullptr;
+    DiffView *m_diffView = nullptr; // one tab, reused for whichever file is picked
     RepoSession *m_session = nullptr;
 };

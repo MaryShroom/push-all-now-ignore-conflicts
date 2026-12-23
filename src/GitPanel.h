@@ -15,6 +15,8 @@ class QTreeWidgetItem;
 // unstaged and untracked. It only displays what it is given.
 class GitPanel : public QWidget
 {
+    Q_OBJECT
+
 public:
     explicit GitPanel(QWidget *parent = nullptr);
 
@@ -22,9 +24,14 @@ public:
     void showMessage(const QString &text);
     void showStatus(const GitStatus &status);
 
+signals:
+    // The user picked a file to look at.
+    void diffRequested(const GitDiffTarget &target);
+
 private:
     enum Group { Conflicts, Staged, Unstaged, Untracked, GroupCount };
 
+    void emitTarget(const QTreeWidgetItem *item);
     void rebuild(const GitStatus &status);
     void showList(bool list);
     static QString branchText(const GitBranchInfo &branch);

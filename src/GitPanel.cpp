@@ -11,6 +11,7 @@
 namespace {
 constexpr int kGroupRole = Qt::UserRole;
 constexpr int kPathRole = Qt::UserRole + 1;
+constexpr int kOrigPathRole = Qt::UserRole + 2;
 
 QString groupTitle(int group)
 {
@@ -83,6 +84,13 @@ GitPanel::GitPanel(QWidget *parent) : QWidget(parent)
             m_collapsed.remove(item->data(0, kGroupRole).toInt());
     });
 
+    // Keyboard moves and clicks both pick a file. Clicking the current row
+    // again asks again, which reopens a diff tab that was closed.
+    connect(m_tree, &QTreeWidget::currentItemChanged, this,
+            [this](QTreeWidgetItem *item) { emitTarget(item); });
+    connect(m_tree, &QTreeWidget::itemClicked, this,
+            [this](QTreeWidgetItem *item) { emitTarget(item); });
+
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
@@ -91,6 +99,21 @@ GitPanel::GitPanel(QWidget *parent) : QWidget(parent)
     layout->addWidget(m_tree, 1);
 
     showMessage(QStringLiteral("No folder open"));
+}
+
+void GitPanel::emitTarget(const QTreeWidgetItem *item)
+{
+    if (m_rebuilding || !item || !item->parent())
+        return; // a group heading, or the list is being rebuilt
+    GitDiffTarget target;
+    target.path = item->data(0, kPathRole).toString();
+    target.origPath = item->data(0, kOrigPathRole).toString();
+    switch (item->data(0, kGroupRole).toInt()) {
+    case Staged: target.side = GitDiffSide::Staged; break;
+    case Untracked: target.side = GitDiffSide::Untracked; break;
+    default: target.side = GitDiffSide::Unstaged; break; // conflicts show git's combined diff
+    }
+    emit diffRequested(target);
 }
 
 void GitPanel::showList(bool list)
@@ -180,6 +203,7 @@ void GitPanel::rebuild(const GitStatus &status)
         auto *item = new QTreeWidgetItem(groups[group]);
         item->setData(0, kGroupRole, int(group));
         item->setData(0, kPathRole, entry.path);
+        item->setData(0, kOrigPathRole, entry.origPath);
         item->setText(0, QString(letter));
         item->setForeground(0, QBrush(letterColor(letter)));
         item->setText(1, entry.origPath.isEmpty()

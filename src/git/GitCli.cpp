@@ -442,14 +442,44 @@ GitResult<QStringList> GitCli::workTreeDirectories(std::stop_token stop)
     return list;
 }
 
-GitResult<QByteArray> GitCli::diff(const QString &path, GitDiffSide side, std::stop_token stop)
+GitResult<QByteArray> GitCli::diff(const QStringList &paths, GitDiffSide side, std::stop_token stop)
 {
-    QStringList args = {QStringLiteral("diff"), QStringLiteral("--no-color"),
-                        QStringLiteral("--no-ext-diff")};
+    // Fixed prefixes, so the output does not depend on diff.noprefix or
+    // diff.mnemonicPrefix in the user's configuration.
+    QStringList args = {QStringLiteral("diff"),
+                        QStringLiteral("--no-color"),
+                        QStringLiteral("--no-ext-diff"),
+                        QStringLiteral("--src-prefix=a/"),
+                        QStringLiteral("--dst-prefix=b/")};
+
+    if (side == GitDiffSide::Untracked) {
+        if (paths.size() != 1)
+            return makeError(GitErrorKind::CommandFailed,
+                             QStringLiteral("An untracked diff needs exactly one path"));
+        const GitResult<QString> root = ensureRoot(stop);
+        if (!root)
+            return root.error();
+
+        // --no-index compares two files outside git's view, here /dev/null
+        // against the new file. It exits with 1 when they differ.
+        args << QStringLiteral("--no-index") << QStringLiteral("--") << QStringLiteral("/dev/null")
+             << paths.first();
+        GitResult<Raw> result = run(args, true, nullptr, root.value(), stop);
+        if (!result)
+            return result.error();
+        const Raw &raw = result.value();
+        if (raw.exitCode == 0 || raw.exitCode == 1)
+            return raw.out;
+        if (raw.cancelled)
+            return gitCancelledError();
+        return failureFrom(raw.err, raw.exitCode, raw.signal);
+    }
+
+    args << QStringLiteral("-M");
     if (side == GitDiffSide::Staged)
         args << QStringLiteral("--cached");
-    if (!path.isEmpty())
-        args = withPaths(args, {path});
+    if (!paths.isEmpty())
+        args = withPaths(args, paths);
 
     GitResult<Raw> result = exec(args, true, nullptr, stop);
     if (!result)

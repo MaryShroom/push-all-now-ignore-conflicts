@@ -215,15 +215,89 @@ private slots:
         repo.write("a.txt", "two\n");
         GitCli git(repo.path());
 
-        auto unstaged = git.diff("a.txt", GitDiffSide::Unstaged);
+        auto unstaged = git.diff({"a.txt"}, GitDiffSide::Unstaged);
         QVERIFY(unstaged);
         QVERIFY(unstaged.value().contains("-one"));
         QVERIFY(unstaged.value().contains("+two"));
-        QVERIFY(git.diff("a.txt", GitDiffSide::Staged).value().isEmpty());
+        QVERIFY(git.diff({"a.txt"}, GitDiffSide::Staged).value().isEmpty());
 
         QVERIFY(git.stage({"a.txt"}));
         QVERIFY(git.diff({}, GitDiffSide::Unstaged).value().isEmpty());
         QVERIFY(git.diff({}, GitDiffSide::Staged).value().contains("+two"));
+    }
+
+    void diffOfAnUntrackedFile()
+    {
+        TestRepo repo;
+        repo.write("a.txt", "one\n");
+        repo.commitAll("c");
+        repo.write("new.txt", "x\ny\n");
+        GitCli git(repo.path());
+
+        auto result = git.diff({"new.txt"}, GitDiffSide::Untracked);
+        QVERIFY(result);
+        const QByteArray text = result.value();
+        QVERIFY(text.contains("diff --git a/new.txt b/new.txt"));
+        QVERIFY(text.contains("new file mode"));
+        QVERIFY(text.contains("+x\n+y\n"));
+        QVERIFY(!git.diff({"new.txt"}, GitDiffSide::Unstaged).value().contains("+x"));
+
+        QVERIFY(!git.diff({}, GitDiffSide::Untracked)); // needs one path
+        QVERIFY(!git.diff({"a", "b"}, GitDiffSide::Untracked));
+    }
+
+    void untrackedDiffIgnoresPathspecMagic()
+    {
+        TestRepo repo;
+        repo.write("a.txt", "one\n");
+        repo.commitAll("c");
+        repo.write("-weird name.txt", "x\n");
+        GitCli git(repo.path());
+        auto result = git.diff({"-weird name.txt"}, GitDiffSide::Untracked);
+        QVERIFY(result);
+        QVERIFY(result.value().contains("+x"));
+    }
+
+    void untrackedBinaryFileIsReportedAsBinary()
+    {
+        TestRepo repo;
+        repo.write("a.txt", "one\n");
+        repo.commitAll("c");
+        repo.write("blob.bin", QByteArray("\0\1\2\0", 4));
+        GitCli git(repo.path());
+        auto result = git.diff({"blob.bin"}, GitDiffSide::Untracked);
+        QVERIFY(result);
+        QVERIFY(result.value().contains("Binary files"));
+    }
+
+    void stagedRenameShowsAsARenameWhenBothPathsAreGiven()
+    {
+        TestRepo repo;
+        repo.write("old.txt", "a\nb\nc\nd\n");
+        repo.commitAll("c");
+        repo.git({"mv", "old.txt", "new.txt"});
+        repo.git({"config", "diff.renames", "false"}); // the user's setting must not hide renames
+        GitCli git(repo.path());
+
+        const QByteArray both = git.diff({"old.txt", "new.txt"}, GitDiffSide::Staged).value();
+        QVERIFY(both.contains("rename from old.txt"));
+        QVERIFY(both.contains("rename to new.txt"));
+        const QByteArray one = git.diff({"new.txt"}, GitDiffSide::Staged).value();
+        QVERIFY(one.contains("new file mode")); // without the old path git cannot see a rename
+    }
+
+    void diffOutputDoesNotDependOnUserConfiguration()
+    {
+        TestRepo repo;
+        repo.write("a.txt", "one\n");
+        repo.commitAll("c");
+        repo.write("a.txt", "two\n");
+        repo.git({"config", "diff.noprefix", "true"});
+        repo.git({"config", "diff.mnemonicPrefix", "true"});
+        GitCli git(repo.path());
+        const QByteArray text = git.diff({"a.txt"}, GitDiffSide::Unstaged).value();
+        QVERIFY(text.contains("--- a/a.txt"));
+        QVERIFY(text.contains("+++ b/a.txt"));
     }
 
     void applyPatchToIndexOnly()
@@ -233,15 +307,15 @@ private slots:
         repo.commitAll("c");
         repo.write("a.txt", "two\n");
         GitCli git(repo.path());
-        const QByteArray patch = git.diff("a.txt", GitDiffSide::Unstaged).value();
+        const QByteArray patch = git.diff({"a.txt"}, GitDiffSide::Unstaged).value();
 
         QVERIFY(git.applyToIndex(patch, GitPatchDirection::Apply));
-        QVERIFY(git.diff("a.txt", GitDiffSide::Unstaged).value().isEmpty());
-        QVERIFY(!git.diff("a.txt", GitDiffSide::Staged).value().isEmpty());
+        QVERIFY(git.diff({"a.txt"}, GitDiffSide::Unstaged).value().isEmpty());
+        QVERIFY(!git.diff({"a.txt"}, GitDiffSide::Staged).value().isEmpty());
 
-        QVERIFY(git.applyToIndex(git.diff("a.txt", GitDiffSide::Staged).value(),
+        QVERIFY(git.applyToIndex(git.diff({"a.txt"}, GitDiffSide::Staged).value(),
                                  GitPatchDirection::Reverse));
-        QVERIFY(git.diff("a.txt", GitDiffSide::Staged).value().isEmpty());
+        QVERIFY(git.diff({"a.txt"}, GitDiffSide::Staged).value().isEmpty());
 
         const auto bad = git.applyToIndex("not a patch", GitPatchDirection::Apply);
         QVERIFY(!bad);
@@ -255,10 +329,10 @@ private slots:
         repo.commitAll("c");
         repo.write("big.txt", QByteArray("LINE\n").repeated(200000));
         GitCli git(repo.path());
-        const QByteArray patch = git.diff("big.txt", GitDiffSide::Unstaged).value();
+        const QByteArray patch = git.diff({"big.txt"}, GitDiffSide::Unstaged).value();
         QVERIFY(patch.size() > 1000000);
         QVERIFY(git.applyToIndex(patch, GitPatchDirection::Apply));
-        QVERIFY(git.diff("big.txt", GitDiffSide::Unstaged).value().isEmpty());
+        QVERIFY(git.diff({"big.txt"}, GitDiffSide::Unstaged).value().isEmpty());
     }
 
     void branches()

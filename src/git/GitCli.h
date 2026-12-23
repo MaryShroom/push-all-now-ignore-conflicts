@@ -21,7 +21,7 @@ public:
     GitResult<QString> repoRoot(std::stop_token stop = {}) override;
     GitResult<GitStatus> status(std::stop_token stop = {}) override;
     GitResult<QStringList> workTreeDirectories(std::stop_token stop = {}) override;
-    GitResult<QByteArray> diff(const QString &path, GitDiffSide side,
+    GitResult<QByteArray> diff(const QStringList &paths, GitDiffSide side,
                                std::stop_token stop = {}) override;
     GitResult<GitOutput> stage(const QStringList &paths, std::stop_token stop = {}) override;
     GitResult<GitOutput> unstage(const QStringList &paths, std::stop_token stop = {}) override;

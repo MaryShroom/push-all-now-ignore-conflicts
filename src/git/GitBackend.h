@@ -34,8 +34,10 @@ public:
     // node_modules and build trees that .gitignore already hides.
     virtual GitResult<QStringList> workTreeDirectories(std::stop_token stop = {}) = 0;
 
-    // Raw unified diff. An empty path means the whole repository.
-    virtual GitResult<QByteArray> diff(const QString &path, GitDiffSide side,
+    // Raw unified diff of the given paths. No paths means the whole
+    // repository. Name both paths of a rename to see it as a rename.
+    // Untracked takes exactly one path and shows the file as all added.
+    virtual GitResult<QByteArray> diff(const QStringList &paths, GitDiffSide side,
                                        std::stop_token stop = {}) = 0;
 
     virtual GitResult<GitOutput> stage(const QStringList &paths, std::stop_token stop = {}) = 0;

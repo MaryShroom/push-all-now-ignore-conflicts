@@ -1,6 +1,7 @@
 #include "MainWindow.h"
 
 #include "Editor.h"
+#include "DiffView.h"
 #include "GitPanel.h"
 #include "git/GitCli.h"
 #include "git/RepoSession.h"
@@ -127,6 +128,7 @@ void MainWindow::openFolder(const QString &path)
 
 void MainWindow::startRepoSession()
 {
+    closeDiffTab(); // it reads through the old session's runner
     // Dropping the old session cancels its running git command and stops watching.
     delete m_session;
     m_session = new RepoSession(std::make_unique<GitCli>(m_rootPath), this);
@@ -136,6 +138,8 @@ void MainWindow::startRepoSession()
     });
     connect(m_session, &RepoSession::statusReady, this, [this](const GitStatus &status) {
         m_gitPanel->showStatus(status);
+        if (m_diffView)
+            m_diffView->reload();
     });
     connect(m_session, &RepoSession::failed, this, [this](const GitError &error) {
         m_gitPanel->showMessage(error.message);
@@ -405,8 +409,41 @@ bool MainWindow::maybeSave(Editor *editor)
     return answer == QMessageBox::Discard;
 }
 
+void MainWindow::showDiff(const GitDiffTarget &target)
+{
+    if (!m_session || !m_session->runner())
+        return;
+    if (!m_diffView) {
+        m_diffView = new DiffView;
+        connect(m_diffView, &QObject::destroyed, this, [this] { m_diffView = nullptr; });
+    }
+    int index = m_tabs->indexOf(m_diffView);
+    if (index < 0)
+        index = m_tabs->addTab(m_diffView, QString());
+    if (!m_diffView->hasTarget() || !(m_diffView->target() == target))
+        m_diffView->load(m_session->runner(), target);
+
+    const QString name = QFileInfo(target.path).fileName();
+    const bool staged = target.side == GitDiffSide::Staged;
+    m_tabs->setTabText(index, QStringLiteral("Diff: %1%2").arg(name, staged ? " (staged)" : ""));
+    m_tabs->setTabToolTip(index, target.path);
+    m_tabs->setCurrentIndex(index);
+}
+
+void MainWindow::closeDiffTab()
+{
+    if (!m_diffView)
+        return;
+    m_tabs->removeTab(m_tabs->indexOf(m_diffView));
+    delete m_diffView; // the destroyed() connection clears the pointer
+}
+
 bool MainWindow::closeTab(int index)
 {
+    if (m_diffView && m_tabs->widget(index) == m_diffView) {
+        closeDiffTab();
+        return true;
+    }
     Editor *editor = editorAt(index);
     if (!editor || !maybeSave(editor))
         return false;
@@ -471,6 +508,8 @@ void MainWindow::createFileTree()
 void MainWindow::createGitPanel()
 {
     m_gitPanel = new GitPanel(this);
+    connect(m_gitPanel, &GitPanel::diffRequested, this,
+            [this](const GitDiffTarget &target) { showDiff(target); });
 
     m_gitDock = new QDockWidget("Git", this);
     m_gitDock->setObjectName("gitDock");

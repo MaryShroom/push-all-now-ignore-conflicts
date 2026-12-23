@@ -38,12 +38,12 @@ Optional track, not decided yet. Does not block Stages 2 to 6. Weigh it against:
 - [x] Parser tests against captured git output
 
 ## Stage 3: Diff viewer
-- [ ] Click a file in the status panel to show its diff
-- [ ] Unstaged (`git diff`) and staged (`git diff --cached`) views
-- [ ] Parse unified diff into hunks
-- [ ] Read-only view with add/remove coloring and line-number gutter
-- [ ] Handle binary files, renames, and very large diffs (cap or lazy load)
-- [ ] First usable milestone: read-only git viewer
+- [x] Click a file in the status panel to show its diff
+- [x] Unstaged (`git diff`) and staged (`git diff --cached`) views
+- [x] Parse unified diff into hunks
+- [x] Read-only view with add/remove coloring and line-number gutter
+- [x] Handle binary files, renames, and very large diffs (cut at 32 MB)
+- [x] First usable milestone: read-only git viewer
 
 ## Stage 4: Stage / unstage
 - [ ] File-level stage and unstage (`git add`, `git restore --staged`)

@@ -108,8 +108,18 @@ struct GitBranch {
 };
 
 enum class GitDiffSide {
-    Unstaged, // working tree against the index
-    Staged,   // index against HEAD
+    Unstaged,  // working tree against the index
+    Staged,    // index against HEAD
+    Untracked, // a file git does not know yet, shown as all added
+};
+
+// What a diff view shows: one file on one side. A rename has both paths.
+struct GitDiffTarget {
+    QString path;
+    QString origPath; // set for renames and copies
+    GitDiffSide side = GitDiffSide::Unstaged;
+
+    bool operator==(const GitDiffTarget &) const = default;
 };
 
 enum class GitPatchDirection {
