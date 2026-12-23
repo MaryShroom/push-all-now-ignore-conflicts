@@ -1,15 +1,16 @@
 #pragma once
 
+#include <QHash>
 #include <QMainWindow>
 #include <QString>
 
+class Editor;
+class GitPanel;
 class QCloseEvent;
 class QDockWidget;
-class GitPanel;
 class QFileSystemModel;
 class QLabel;
 class QMenu;
-class QPlainTextEdit;
 class QTabWidget;
 class QTreeView;
 class RepoSession;
@@ -33,16 +34,29 @@ private:
     void startRepoSession();
     void createTabActions();
 
+    // What we know about the file an editor shows, apart from its text.
+    struct OpenFile {
+        QString path;
+        QString eol; // "\n", "\r\n" or "\r", used when saving
+        bool bom = false;
+        qint64 mtime = 0; // when we last read or wrote it, to notice outside changes
+    };
+
+    Editor *editorAt(int index) const;
+    Editor *currentEditor() const;
     int tabIndexForPath(const QString &path) const;
-    void updateTabTitle(QPlainTextEdit *editor);
+    void updateTabTitle(Editor *editor);
     bool closeTab(int index);
-    bool saveEditor(QPlainTextEdit *editor);
-    bool maybeSave(QPlainTextEdit *editor);
+    bool saveEditor(Editor *editor);
+    bool maybeSave(Editor *editor);
     void updateEncodingLabel();
+    void updateCursorLabel();
     void cycleTab(int step);
 
     QString m_rootPath;
+    QLabel *m_cursorLabel = nullptr;
     QLabel *m_encodingLabel = nullptr;
+    QHash<const Editor *, OpenFile> m_files;
     QMenu *m_fileMenu = nullptr;
     QMenu *m_viewMenu = nullptr;
     QTabWidget *m_tabs = nullptr;

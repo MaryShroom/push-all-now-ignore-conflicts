@@ -41,9 +41,19 @@ add_library(panic_git STATIC
 target_include_directories(panic_git PUBLIC src/git)
 target_link_libraries(panic_git PUBLIC Qt6::Core)
 
-add_executable(panic
+# The editor behind the Editor interface.
+add_library(panic_editor STATIC
     src/CodeEditor.cpp
     src/CodeEditor.h
+    src/Editor.cpp
+    src/Editor.h
+    src/PlainTextEditor.cpp
+    src/PlainTextEditor.h
+)
+target_include_directories(panic_editor PUBLIC src)
+target_link_libraries(panic_editor PUBLIC Qt6::Widgets)
+
+add_executable(panic
     src/GitPanel.cpp
     src/GitPanel.h
     src/main.cpp
@@ -52,15 +62,18 @@ add_executable(panic
 )
 
 target_link_libraries(panic PRIVATE
+    panic_editor
     panic_git
     Qt6::Widgets
 )
 
 if(MSVC)
+    target_compile_options(panic_editor PRIVATE /W4)
     target_compile_options(panic_text PRIVATE /W4)
     target_compile_options(panic_git PRIVATE /W4)
     target_compile_options(panic PRIVATE /W4)
 else()
+    target_compile_options(panic_editor PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_options(panic_text PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_options(panic_git PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_options(panic PRIVATE -Wall -Wextra -Wpedantic)

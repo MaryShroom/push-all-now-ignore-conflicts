@@ -17,7 +17,7 @@ Target: Linux (X11 / XWayland), CPU-rendered, zero idle CPU.
 ## Stage 1.5: Custom editor engine (optional)
 Optional track, not decided yet. Does not block Stages 2 to 6. Weigh it against: performance, learning, features, and avoiding the QScintilla dependency and license. Stay on `CodeEditor` (plain `QPlainTextEdit`) until the new widget is clearly better.
 - [x] Decide whether it is worth it (and why)
-- [ ] Editor interface (text, modified flag, cursor) so `MainWindow` stops using Qt's document API directly
+- [x] Editor interface (text, modified flag, cursor) so `MainWindow` stops using Qt's document API directly (`Editor`, `PlainTextEditor`)
 - [x] `TextBuffer` library with no Qt: persistent rope (`src/text/`), line index in the tree, UTF-8 and UTF-16 positions, undo/redo with typing coalescing and groups
 - [x] Fuzz tests: buffer against a simple reference model (`tests/tst_Rope.cpp`, `tests/tst_TextBuffer.cpp`)
 - [ ] Custom read-only view: paint visible lines only, gutter, line coloring (can double as the Stage 3 diff viewer)

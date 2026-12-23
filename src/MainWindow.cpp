@@ -1,6 +1,6 @@
 #include "MainWindow.h"
 
-#include "CodeEditor.h"
+#include "Editor.h"
 #include "GitPanel.h"
 #include "git/GitCli.h"
 #include "git/RepoSession.h"
@@ -19,13 +19,10 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
-#include <QPlainTextEdit>
 #include <QSaveFile>
 #include <QStatusBar>
 #include <QStringDecoder>
 #include <QTabWidget>
-#include <QTextBlock>
-#include <QTextDocument>
 #include <QTreeView>
 
 namespace {
@@ -76,20 +73,6 @@ QString eolLabel(const QString &eol)
     if (eol == QStringLiteral("\r"))
         return QStringLiteral("CR");
     return QStringLiteral("LF");
-}
-
-// Rebuilds the file text from the document block by block. Unlike
-// QTextDocument::toPlainText() this keeps non-breaking spaces as they are.
-QString serialize(const QTextDocument *doc, const QString &eol)
-{
-    QString out;
-    out.reserve(static_cast<qsizetype>(doc->characterCount()));
-    for (QTextBlock block = doc->begin(); block.isValid(); block = block.next()) {
-        if (block != doc->begin())
-            out += eol;
-        out += block.text();
-    }
-    return out;
 }
 }
 
@@ -180,34 +163,58 @@ void MainWindow::createEditorTabs()
         closeTab(index);
     });
 
+    m_cursorLabel = new QLabel(this);
+    statusBar()->addPermanentWidget(m_cursorLabel);
     m_encodingLabel = new QLabel(this);
     statusBar()->addPermanentWidget(m_encodingLabel);
 
     connect(m_tabs, &QTabWidget::currentChanged, this, [this](int index) {
-        if (index >= 0)
-            statusBar()->showMessage(m_tabs->widget(index)->property("filePath").toString());
+        if (const Editor *editor = editorAt(index))
+            statusBar()->showMessage(m_files.value(editor).path);
         else
             statusBar()->showMessage(m_rootPath);
         updateEncodingLabel();
+        updateCursorLabel();
     });
 
     setCentralWidget(m_tabs);
 }
 
+Editor *MainWindow::editorAt(int index) const
+{
+    return index >= 0 ? Editor::fromWidget(m_tabs->widget(index)) : nullptr;
+}
+
+Editor *MainWindow::currentEditor() const
+{
+    return editorAt(m_tabs->currentIndex());
+}
+
 void MainWindow::updateEncodingLabel()
 {
-    auto *editor = qobject_cast<QPlainTextEdit *>(m_tabs->currentWidget());
+    const Editor *editor = currentEditor();
     if (!editor) {
         m_encodingLabel->clear();
         return;
     }
 
-    QString text = editor->property("bom").toBool() ? QStringLiteral("UTF-8 BOM  ")
-                                                    : QStringLiteral("UTF-8  ");
-    text += eolLabel(editor->property("eol").toString());
+    const OpenFile file = m_files.value(editor);
+    QString text = file.bom ? QStringLiteral("UTF-8 BOM  ") : QStringLiteral("UTF-8  ");
+    text += eolLabel(file.eol);
     if (editor->isReadOnly())
         text += QStringLiteral("  read-only");
     m_encodingLabel->setText(text);
+}
+
+void MainWindow::updateCursorLabel()
+{
+    const Editor *editor = currentEditor();
+    if (!editor) {
+        m_cursorLabel->clear();
+        return;
+    }
+    const Editor::CursorPosition position = editor->cursorPosition();
+    m_cursorLabel->setText(QStringLiteral("Ln %1, Col %2").arg(position.line + 1).arg(position.column + 1));
 }
 
 void MainWindow::createTabActions()
@@ -215,7 +222,7 @@ void MainWindow::createTabActions()
     QAction *saveAction = m_fileMenu->addAction("&Save");
     saveAction->setShortcut(QKeySequence::Save);
     connect(saveAction, &QAction::triggered, this, [this] {
-        if (auto *editor = qobject_cast<QPlainTextEdit *>(m_tabs->currentWidget()))
+        if (Editor *editor = currentEditor())
             saveEditor(editor);
     });
 
@@ -243,20 +250,20 @@ void MainWindow::createTabActions()
 int MainWindow::tabIndexForPath(const QString &path) const
 {
     for (int i = 0; i < m_tabs->count(); ++i) {
-        if (m_tabs->widget(i)->property("filePath").toString() == path)
+        if (m_files.value(editorAt(i)).path == path)
             return i;
     }
     return -1;
 }
 
-void MainWindow::updateTabTitle(QPlainTextEdit *editor)
+void MainWindow::updateTabTitle(Editor *editor)
 {
-    const int index = m_tabs->indexOf(editor);
+    const int index = m_tabs->indexOf(editor->widget());
     if (index < 0)
         return;
 
-    QString title = QFileInfo(editor->property("filePath").toString()).fileName();
-    if (editor->document()->isModified())
+    QString title = QFileInfo(m_files.value(editor).path).fileName();
+    if (editor->isModified())
         title += QStringLiteral(" \u25CF");
     m_tabs->setTabText(index, title);
 }
@@ -310,25 +317,25 @@ void MainWindow::openFile(const QString &path)
     const QString eol = detectEol(text, &mixedEol);
     const QString normalized = normalizeEol(text);
 
-    auto *editor = new CodeEditor;
-    editor->setPlainText(normalized);
-    editor->setProperty("filePath", filePath);
-    editor->setProperty("eol", eol);
-    editor->setProperty("bom", hasBom);
-    editor->setProperty("mtime", info.lastModified().toMSecsSinceEpoch());
+    Editor *editor = createEditor();
+    editor->setText(normalized);
+    m_files.insert(editor, OpenFile{filePath, eol, hasBom, info.lastModified().toMSecsSinceEpoch()});
 
     // If the editor can't hand the text back unchanged, saving would corrupt
     // the file, so open it read-only instead.
-    const bool faithful = serialize(editor->document(), QStringLiteral("\n")) == normalized;
+    const bool faithful = editor->text() == normalized;
     editor->setReadOnly(!faithful);
 
-    connect(editor->document(), &QTextDocument::modificationChanged, this,
-            [this, editor](bool) { updateTabTitle(editor); });
+    connect(editor, &Editor::modifiedChanged, this, [this, editor](bool) { updateTabTitle(editor); });
+    connect(editor, &Editor::cursorPositionChanged, this, [this, editor] {
+        if (editor == currentEditor())
+            updateCursorLabel();
+    });
 
-    const int index = m_tabs->addTab(editor, info.fileName());
+    const int index = m_tabs->addTab(editor->widget(), info.fileName());
     m_tabs->setTabToolTip(index, faithful ? filePath : filePath + QStringLiteral(" (read-only)"));
     m_tabs->setCurrentIndex(index);
-    editor->setFocus();
+    editor->widget()->setFocus();
 
     if (!faithful) {
         statusBar()->showMessage(
@@ -341,9 +348,11 @@ void MainWindow::openFile(const QString &path)
     }
 }
 
-bool MainWindow::saveEditor(QPlainTextEdit *editor)
+bool MainWindow::saveEditor(Editor *editor)
 {
-    const QString path = editor->property("filePath").toString();
+    // A copy: the dialogs below run an event loop, and the hash must not be held across it.
+    OpenFile openFile = m_files.value(editor);
+    const QString path = openFile.path;
     const QFileInfo info(path);
 
     if (editor->isReadOnly()) {
@@ -351,8 +360,7 @@ bool MainWindow::saveEditor(QPlainTextEdit *editor)
         return false;
     }
 
-    if (info.exists()
-        && info.lastModified().toMSecsSinceEpoch() != editor->property("mtime").toLongLong()) {
+    if (info.exists() && info.lastModified().toMSecsSinceEpoch() != openFile.mtime) {
         const QMessageBox::StandardButton answer = QMessageBox::warning(
             this, "File changed on disk",
             QString("\"%1\" was modified outside PANIC.\n\nOverwrite it with your version?")
@@ -362,9 +370,11 @@ bool MainWindow::saveEditor(QPlainTextEdit *editor)
             return false;
     }
 
-    QByteArray bytes =
-        serialize(editor->document(), editor->property("eol").toString()).toUtf8();
-    if (editor->property("bom").toBool())
+    QString text = editor->text();
+    if (openFile.eol != QStringLiteral("\n"))
+        text.replace(QLatin1Char('\n'), openFile.eol);
+    QByteArray bytes = text.toUtf8();
+    if (openFile.bom)
         bytes.prepend(kUtf8Bom);
 
     QSaveFile file(path);
@@ -374,18 +384,18 @@ bool MainWindow::saveEditor(QPlainTextEdit *editor)
         return false;
     }
 
-    editor->setProperty("mtime", QFileInfo(path).lastModified().toMSecsSinceEpoch());
-    editor->document()->setModified(false);
+    m_files[editor].mtime = QFileInfo(path).lastModified().toMSecsSinceEpoch();
+    editor->setModified(false);
     statusBar()->showMessage(QString("Saved %1").arg(path), 3000);
     return true;
 }
 
-bool MainWindow::maybeSave(QPlainTextEdit *editor)
+bool MainWindow::maybeSave(Editor *editor)
 {
-    if (!editor->document()->isModified())
+    if (!editor->isModified())
         return true;
 
-    const QString name = QFileInfo(editor->property("filePath").toString()).fileName();
+    const QString name = QFileInfo(m_files.value(editor).path).fileName();
     const QMessageBox::StandardButton answer = QMessageBox::warning(
         this, "Unsaved changes", QString("\"%1\" has unsaved changes.").arg(name),
         QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Save);
@@ -397,12 +407,13 @@ bool MainWindow::maybeSave(QPlainTextEdit *editor)
 
 bool MainWindow::closeTab(int index)
 {
-    auto *editor = qobject_cast<QPlainTextEdit *>(m_tabs->widget(index));
+    Editor *editor = editorAt(index);
     if (!editor || !maybeSave(editor))
         return false;
 
     m_tabs->removeTab(index);
-    delete editor;
+    m_files.remove(editor);
+    delete editor->widget(); // takes the Editor with it
     return true;
 }
 
@@ -417,8 +428,8 @@ void MainWindow::cycleTab(int step)
 void MainWindow::closeEvent(QCloseEvent *event)
 {
     for (int i = 0; i < m_tabs->count(); ++i) {
-        auto *editor = qobject_cast<QPlainTextEdit *>(m_tabs->widget(i));
-        if (!editor || !editor->document()->isModified())
+        Editor *editor = editorAt(i);
+        if (!editor || !editor->isModified())
             continue;
 
         m_tabs->setCurrentIndex(i);

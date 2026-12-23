@@ -14,3 +14,8 @@ panic_add_test(tst_GitCli)
 panic_add_test(tst_RepoSession)
 panic_add_test(tst_Rope)
 panic_add_test(tst_TextBuffer)
+
+# Tests that need widgets. They run on any Qt platform plugin, e.g. QT_QPA_PLATFORM=offscreen.
+panic_add_test(tst_Editor)
+target_link_libraries(tst_Editor PRIVATE panic_editor)
+set_tests_properties(tst_Editor PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
