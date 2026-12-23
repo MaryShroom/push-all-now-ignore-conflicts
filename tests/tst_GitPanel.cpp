@@ -1,6 +1,7 @@
 #include "GitPanel.h"
 
 #include <QSignalSpy>
+#include <QToolButton>
 #include <QTreeWidget>
 #include <QtTest>
 
@@ -125,6 +126,152 @@ private slots:
         status.entries << entry("b.txt", GitFileState::Unmodified, GitFileState::Modified);
         panel.showStatus(status); // rebuild restores the current row, silently
         QCOMPARE(spy.count(), before);
+    }
+
+    static QStringList sorted(QStringList list)
+    {
+        list.sort();
+        return list;
+    }
+
+    // A panel with one file in each group plus a staged rename.
+    static GitStatus sampleStatus()
+    {
+        GitStatus status;
+        status.entries << entry("changed.txt", GitFileState::Unmodified, GitFileState::Modified)
+                       << entry("staged.txt", GitFileState::Modified, GitFileState::Unmodified)
+                       << entry("both.txt", GitFileState::Modified, GitFileState::Modified);
+        GitStatusEntry renamed = entry("to.txt", GitFileState::Renamed, GitFileState::Unmodified);
+        renamed.origPath = "from.txt";
+        status.entries << renamed;
+        GitStatusEntry untracked;
+        untracked.path = "new.txt";
+        untracked.untracked = true;
+        status.entries << untracked;
+        GitStatusEntry conflict;
+        conflict.path = "conflict.txt";
+        conflict.unmerged = true;
+        status.entries << conflict;
+        return status;
+    }
+
+    static void select(QTreeWidget *tree, std::initializer_list<QTreeWidgetItem *> items)
+    {
+        tree->clearSelection();
+        for (QTreeWidgetItem *item : items) {
+            QVERIFY(item);
+            item->setSelected(true);
+        }
+    }
+
+private slots:
+    void buttonsFollowTheSelection()
+    {
+        GitPanel panel;
+        panel.resize(300, 400);
+        panel.showStatus(sampleStatus());
+        panel.show();
+        auto *tree = panel.findChild<QTreeWidget *>();
+        auto buttons = panel.findChildren<QToolButton *>();
+        QCOMPARE(buttons.size(), 3);
+        QToolButton *stage = nullptr, *unstage = nullptr, *discard = nullptr;
+        for (auto *b : buttons) {
+            if (b->text() == "Stage") stage = b;
+            if (b->text() == "Unstage") unstage = b;
+            if (b->text() == "Discard") discard = b;
+        }
+        QVERIFY(stage && unstage && discard);
+
+        tree->clearSelection();
+        QVERIFY(!stage->isEnabled() && !unstage->isEnabled() && !discard->isEnabled());
+
+        select(tree, {find(tree, "Changes", "changed.txt")});
+        QVERIFY(stage->isEnabled() && discard->isEnabled());
+        QVERIFY(!unstage->isEnabled());
+
+        select(tree, {find(tree, "Staged", "staged.txt")});
+        QVERIFY(unstage->isEnabled());
+        QVERIFY(!stage->isEnabled() && !discard->isEnabled());
+
+        select(tree, {find(tree, "Merge Conflicts", "conflict.txt")});
+        QVERIFY(stage->isEnabled()); // marks it resolved
+        QVERIFY(!discard->isEnabled()); // there is nothing sensible to discard in a conflict
+
+        select(tree, {find(tree, "Untracked", "new.txt")});
+        QVERIFY(stage->isEnabled() && discard->isEnabled());
+    }
+
+    void stageUnstageAndDiscardSendTheRightPaths()
+    {
+        GitPanel panel;
+        panel.resize(300, 400);
+        panel.showStatus(sampleStatus());
+        panel.show();
+        auto *tree = panel.findChild<QTreeWidget *>();
+        QSignalSpy stage(&panel, &GitPanel::stageRequested);
+        QSignalSpy unstage(&panel, &GitPanel::unstageRequested);
+        QSignalSpy discard(&panel, &GitPanel::discardRequested);
+        auto button = [&](const QString &text) {
+            for (auto *b : panel.findChildren<QToolButton *>()) {
+                if (b->text() == text)
+                    return b;
+            }
+            return static_cast<QToolButton *>(nullptr);
+        };
+
+        select(tree, {find(tree, "Changes", "changed.txt"), find(tree, "Untracked", "new.txt"),
+                      find(tree, "Changes", "both.txt")});
+        button("Stage")->click();
+        QCOMPARE(stage.count(), 1);
+        QCOMPARE(sorted(stage.at(0).at(0).toStringList()), QStringList({"both.txt", "changed.txt", "new.txt"}));
+
+        button("Discard")->click();
+        QCOMPARE(discard.count(), 1);
+        QCOMPARE(sorted(discard.at(0).at(0).toStringList()), QStringList({"both.txt", "changed.txt"}));
+        QCOMPARE(discard.at(0).at(1).toStringList(), QStringList({"new.txt"}));
+
+        // A staged rename is two paths in the index.
+        select(tree, {find(tree, "Staged", "to.txt")});
+        button("Unstage")->click();
+        QCOMPARE(unstage.count(), 1);
+        QCOMPARE(sorted(unstage.at(0).at(0).toStringList()), QStringList({"from.txt", "to.txt"}));
+        QCOMPARE(stage.count(), 1); // nothing else was sent
+    }
+
+    void aGroupHeadingStandsForItsFiles()
+    {
+        GitPanel panel;
+        panel.resize(300, 400);
+        panel.showStatus(sampleStatus());
+        panel.show();
+        auto *tree = panel.findChild<QTreeWidget *>();
+        QSignalSpy unstage(&panel, &GitPanel::unstageRequested);
+        QTreeWidgetItem *staged = nullptr;
+        for (int g = 0; g < tree->topLevelItemCount(); ++g) {
+            if (tree->topLevelItem(g)->text(0).startsWith("Staged"))
+                staged = tree->topLevelItem(g);
+        }
+        select(tree, {staged});
+        for (auto *b : panel.findChildren<QToolButton *>()) {
+            if (b->text() == "Unstage")
+                b->click();
+        }
+        QCOMPARE(unstage.count(), 1);
+        const QStringList paths = unstage.at(0).at(0).toStringList();
+        QVERIFY(paths.contains("staged.txt"));
+        QVERIFY(paths.contains("both.txt"));
+        QVERIFY(paths.contains("from.txt"));
+        QVERIFY(paths.contains("to.txt"));
+        QVERIFY(!paths.contains("changed.txt"));
+    }
+
+    void buttonsAreGoneWhenThereIsNoList()
+    {
+        GitPanel panel;
+        panel.show();
+        panel.showMessage("Not a git repository");
+        for (auto *b : panel.findChildren<QToolButton *>())
+            QVERIFY(!b->isVisible());
     }
 };
 

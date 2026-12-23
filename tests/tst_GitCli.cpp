@@ -300,6 +300,47 @@ private slots:
         QVERIFY(text.contains("+++ b/a.txt"));
     }
 
+    void removeUntrackedDeletesOnlyWhatWasNamed()
+    {
+        TestRepo repo;
+        repo.write(".gitignore", "ignored.txt\n");
+        repo.write("tracked.txt", "t\n");
+        repo.commitAll("c");
+        repo.write("junk.txt", "x\n");
+        repo.write("other.txt", "y\n");
+        repo.write("dir/inner.txt", "z\n");
+        repo.write("ignored.txt", "i\n");
+        GitCli git(repo.path());
+
+        QVERIFY(git.removeUntracked({"junk.txt", "dir/"}));
+        QVERIFY(!QFileInfo::exists(repo.file("junk.txt")));
+        QVERIFY(!QFileInfo::exists(repo.file("dir")));
+        QVERIFY(QFileInfo::exists(repo.file("other.txt")));
+
+        // Naming a tracked or ignored file deletes nothing.
+        QVERIFY(git.removeUntracked({"tracked.txt", "ignored.txt"}));
+        QVERIFY(QFileInfo::exists(repo.file("tracked.txt")));
+        QVERIFY(QFileInfo::exists(repo.file("ignored.txt")));
+        QVERIFY(git.removeUntracked({})); // nothing to do
+    }
+
+    void applyToWorktreeReverseUndoesAChange()
+    {
+        TestRepo repo;
+        repo.write("a.txt", "one\ntwo\n");
+        repo.commitAll("c");
+        repo.write("a.txt", "one\nTWO\n");
+        GitCli git(repo.path());
+        const QByteArray patch = git.diff({"a.txt"}, GitDiffSide::Unstaged).value();
+
+        QVERIFY(git.applyToWorktree(patch, GitPatchDirection::Reverse));
+        QFile f(repo.file("a.txt"));
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QCOMPARE(f.readAll(), QByteArray("one\ntwo\n"));
+        QVERIFY(!git.applyToWorktree(patch, GitPatchDirection::Reverse)); // nothing left to undo
+        QVERIFY(git.diff({"a.txt"}, GitDiffSide::Staged).value().isEmpty()); // index untouched
+    }
+
     void applyPatchToIndexOnly()
     {
         TestRepo repo;

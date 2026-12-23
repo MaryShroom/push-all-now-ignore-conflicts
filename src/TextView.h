@@ -7,9 +7,11 @@
 #include <QElapsedTimer>
 #include <QPoint>
 #include <QString>
+#include <QStringList>
 #include <QTimer>
 
 #include <functional>
+#include <vector>
 #include <optional>
 
 // A read-only view of text, drawn by us instead of by Qt's text engine. This
@@ -40,6 +42,9 @@ public:
         QColor foreground;        // invalid: the palette's text color
         std::optional<QString> gutter; // unset: the line number
         bool bold = false;
+        // Clickable labels at the right edge of the line, like "Stage hunk".
+        // A click on one sends lineActionTriggered(line, index).
+        QStringList actions;
     };
     using LineStyler = std::function<LineStyle(size_t line)>;
 
@@ -80,8 +85,12 @@ public:
     // The offset closest to a point in viewport coordinates.
     size_t offsetAt(const QPoint &point) const;
 
+    // Where the action labels were last drawn, in viewport coordinates. For tests.
+    QRect actionRect(size_t line, int index) const;
+
 signals:
     void selectionChanged();
+    void lineActionTriggered(size_t line, int index);
 
 protected:
     void paintEvent(QPaintEvent *event) override;
@@ -106,6 +115,7 @@ private:
     void selectWordAt(size_t offset);
     void extendSelectionTo(const QPoint &point);
     void autoScrollTick();
+    bool actionAt(const QPoint &point, size_t *line, int *index) const;
 
     Rope m_rope;
     LineStyler m_styler;
@@ -125,4 +135,11 @@ private:
     QTimer m_autoScroll{this};
     QElapsedTimer m_doubleClickTimer; // to recognise a triple click
     QPoint m_doubleClickPoint;
+
+    struct ActionHit {
+        QRect rect;
+        size_t line;
+        int index;
+    };
+    mutable std::vector<ActionHit> m_actionHits; // filled while painting
 };

@@ -11,6 +11,7 @@ endfunction()
 
 panic_add_test(tst_StatusParser)
 panic_add_test(tst_DiffParser)
+panic_add_test(tst_Patch)
 panic_add_test(tst_GitCli)
 panic_add_test(tst_RepoSession)
 panic_add_test(tst_Rope)

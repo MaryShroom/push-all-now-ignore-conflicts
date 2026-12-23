@@ -72,6 +72,8 @@ DiffView::DiffView(QWidget *parent) : QWidget(parent)
     m_text = new TextView(this);
     m_text->setLineStyler([this](size_t line) { return styleForLine(line); });
     m_text->setFrameShape(QFrame::NoFrame);
+    connect(m_text, &TextView::lineActionTriggered, this,
+            [this](size_t line, int index) { triggerAction(line, index); });
 
     m_stack = new QStackedWidget(this);
     m_stack->addWidget(m_message);
@@ -93,6 +95,7 @@ bool DiffView::showsDiff() const { return m_stack->currentWidget() == m_text; }
 void DiffView::showMessage(const QString &text)
 {
     m_doc.reset();
+    m_hunks.clear();
     m_message->setText(text);
     m_stack->setCurrentWidget(m_message);
 }
@@ -195,11 +198,56 @@ void DiffView::apply(GitResult<std::shared_ptr<const DiffDocument>> result)
     m_doc = doc;
     m_shownTarget = m_target;
     m_numberWidth = digitsIn(doc->parsed.maxNumber);
+    m_hunks.clear();
+    for (size_t f = 0; f < doc->parsed.files.size(); ++f) {
+        for (size_t h = 0; h < doc->parsed.files[f].hunks.size(); ++h)
+            m_hunks.push_back({doc->parsed.files[f].hunks[h].firstLine, f, h});
+    }
     m_text->setMinimumGutterColumns(2 * m_numberWidth + 1);
     m_text->setRope(doc->text);
     m_text->scrollToLine(scroll);
     m_stack->setCurrentWidget(m_text);
     updateTitle();
+}
+
+const DiffView::HunkRef *DiffView::hunkAtLine(size_t line) const
+{
+    const auto it = std::lower_bound(m_hunks.begin(), m_hunks.end(), line,
+                                     [](const HunkRef &ref, size_t value) { return ref.line < value; });
+    return it != m_hunks.end() && it->line == line ? &*it : nullptr;
+}
+
+// The labels on each hunk. Untracked files, merge conflicts and cut diffs have none:
+// their hunks cannot be applied one by one.
+QStringList DiffView::actionsForHunks() const
+{
+    if (!m_doc || m_doc->truncated || m_shownTarget.side == GitDiffSide::Untracked)
+        return {};
+    if (m_shownTarget.side == GitDiffSide::Staged)
+        return {QStringLiteral("Unstage hunk")};
+    return {QStringLiteral("Stage hunk"), QStringLiteral("Discard hunk")};
+}
+
+void DiffView::triggerAction(size_t line, int index)
+{
+    const HunkRef *ref = hunkAtLine(line);
+    const QStringList labels = actionsForHunks();
+    if (!ref || index < 0 || index >= labels.size() || !m_doc)
+        return;
+    const diff::File &file = m_doc->parsed.files[ref->file];
+    if (file.combined || file.binary)
+        return;
+
+    PatchAction action = PatchAction::Stage;
+    if (m_shownTarget.side == GitDiffSide::Staged)
+        action = PatchAction::Unstage;
+    else if (index == 1)
+        action = PatchAction::Discard;
+
+    const std::string patch = diff::buildPatch(
+        std::string_view(m_doc->raw.constData(), size_t(m_doc->raw.size())), file, {ref->hunk});
+    if (!patch.empty())
+        emit patchRequested(action, QByteArray::fromStdString(patch));
 }
 
 TextView::LineStyle DiffView::styleForLine(size_t line) const
@@ -219,6 +267,8 @@ TextView::LineStyle DiffView::styleForLine(size_t line) const
         style.background = QColor(248, 81, 73, 60);
         break;
     case diff::LineKind::Hunk: {
+        if (hunkAtLine(line) && !m_doc->parsed.files[hunkAtLine(line)->file].combined)
+            style.actions = actionsForHunks();
         QColor color = pal.color(QPalette::Highlight);
         color.setAlpha(45);
         style.background = color;

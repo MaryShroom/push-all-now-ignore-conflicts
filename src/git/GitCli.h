@@ -28,6 +28,10 @@ public:
     GitResult<GitOutput> discard(const QStringList &paths, std::stop_token stop = {}) override;
     GitResult<GitOutput> applyToIndex(const QByteArray &patch, GitPatchDirection direction,
                                       std::stop_token stop = {}) override;
+    GitResult<GitOutput> removeUntracked(const QStringList &paths,
+                                         std::stop_token stop = {}) override;
+    GitResult<GitOutput> applyToWorktree(const QByteArray &patch, GitPatchDirection direction,
+                                         std::stop_token stop = {}) override;
     GitResult<GitOutput> commit(const QString &message, bool amend,
                                 std::stop_token stop = {}) override;
     GitResult<QList<GitBranch>> branches(std::stop_token stop = {}) override;

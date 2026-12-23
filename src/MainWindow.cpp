@@ -20,6 +20,7 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QPushButton>
 #include <QSaveFile>
 #include <QStatusBar>
 #include <QStringDecoder>
@@ -416,6 +417,10 @@ void MainWindow::showDiff(const GitDiffTarget &target)
     if (!m_diffView) {
         m_diffView = new DiffView;
         connect(m_diffView, &QObject::destroyed, this, [this] { m_diffView = nullptr; });
+        connect(m_diffView, &DiffView::patchRequested, this,
+                [this](DiffView::PatchAction action, const QByteArray &patch) {
+                    applyPatchFromDiff(int(action), patch);
+                });
     }
     int index = m_tabs->indexOf(m_diffView);
     if (index < 0)
@@ -428,6 +433,53 @@ void MainWindow::showDiff(const GitDiffTarget &target)
     m_tabs->setTabText(index, QStringLiteral("Diff: %1%2").arg(name, staged ? " (staged)" : ""));
     m_tabs->setTabToolTip(index, target.path);
     m_tabs->setCurrentIndex(index);
+}
+
+void MainWindow::runGit(const QString &failure,
+                        std::function<GitResult<GitOutput>(GitBackend &, std::stop_token)> work)
+{
+    if (!m_session || !m_session->runner())
+        return;
+    m_session->runner()->submit(std::move(work), this, [this, failure](GitResult<GitOutput> result) {
+        if (!result)
+            statusBar()->showMessage(QStringLiteral("%1: %2").arg(failure, result.error().message), 8000);
+        if (m_session)
+            m_session->refresh(); // the file watcher would notice too, but not at once
+    });
+}
+
+bool MainWindow::confirmDiscard(const QString &what, const QString &detail)
+{
+    QMessageBox box(QMessageBox::Warning, what, detail + QStringLiteral("\nThis cannot be undone."),
+                    QMessageBox::NoButton, this);
+    QPushButton *discard = box.addButton(QStringLiteral("Discard"), QMessageBox::DestructiveRole);
+    box.addButton(QMessageBox::Cancel);
+    box.setDefaultButton(QMessageBox::Cancel); // Enter must not destroy work
+    box.exec();
+    return box.clickedButton() == discard;
+}
+
+void MainWindow::applyPatchFromDiff(int actionValue, const QByteArray &patch)
+{
+    switch (static_cast<DiffView::PatchAction>(actionValue)) {
+    case DiffView::PatchAction::Stage:
+        runGit(QStringLiteral("Could not stage the hunk"), [patch](GitBackend &git, std::stop_token stop) {
+            return git.applyToIndex(patch, GitPatchDirection::Apply, stop);
+        });
+        break;
+    case DiffView::PatchAction::Unstage:
+        runGit(QStringLiteral("Could not unstage the hunk"), [patch](GitBackend &git, std::stop_token stop) {
+            return git.applyToIndex(patch, GitPatchDirection::Reverse, stop);
+        });
+        break;
+    case DiffView::PatchAction::Discard:
+        if (!confirmDiscard(QStringLiteral("Discard this hunk?"), QStringLiteral("The hunk will be removed from the file.")))
+            return;
+        runGit(QStringLiteral("Could not discard the hunk"), [patch](GitBackend &git, std::stop_token stop) {
+            return git.applyToWorktree(patch, GitPatchDirection::Reverse, stop);
+        });
+        break;
+    }
 }
 
 void MainWindow::closeDiffTab()
@@ -510,6 +562,30 @@ void MainWindow::createGitPanel()
     m_gitPanel = new GitPanel(this);
     connect(m_gitPanel, &GitPanel::diffRequested, this,
             [this](const GitDiffTarget &target) { showDiff(target); });
+    connect(m_gitPanel, &GitPanel::stageRequested, this, [this](const QStringList &paths) {
+        runGit(QStringLiteral("Could not stage"),
+               [paths](GitBackend &git, std::stop_token stop) { return git.stage(paths, stop); });
+    });
+    connect(m_gitPanel, &GitPanel::unstageRequested, this, [this](const QStringList &paths) {
+        runGit(QStringLiteral("Could not unstage"),
+               [paths](GitBackend &git, std::stop_token stop) { return git.unstage(paths, stop); });
+    });
+    connect(m_gitPanel, &GitPanel::discardRequested, this,
+            [this](const QStringList &tracked, const QStringList &untracked) {
+        QStringList lines;
+        if (!tracked.isEmpty())
+            lines << QStringLiteral("Changes to %1 will be thrown away.").arg(tracked.size() == 1 ? tracked.first() : QStringLiteral("%1 files").arg(tracked.size()));
+        if (!untracked.isEmpty())
+            lines << QStringLiteral("%1 will be deleted.").arg(untracked.size() == 1 ? untracked.first() : QStringLiteral("%1 untracked files").arg(untracked.size()));
+        if (!confirmDiscard(QStringLiteral("Discard changes?"), lines.join('\n')))
+            return;
+        runGit(QStringLiteral("Could not discard"),
+               [tracked, untracked](GitBackend &git, std::stop_token stop) -> GitResult<GitOutput> {
+                   if (GitResult<GitOutput> r = git.discard(tracked, stop); !r)
+                       return r;
+                   return git.removeUntracked(untracked, stop);
+               });
+    });
 
     m_gitDock = new QDockWidget("Git", this);
     m_gitDock->setObjectName("gitDock");

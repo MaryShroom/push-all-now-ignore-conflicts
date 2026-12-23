@@ -354,6 +354,67 @@ private slots:
         QCOMPARE(p.files[0].added, 1);
     }
 
+    void buildPatchKeepsTheHeaderAndTheChosenHunks()
+    {
+        const std::string raw = join({
+            "diff --git a/f b/f", "index 111..222 100644", "--- a/f", "+++ b/f",
+            "@@ -1,2 +1,2 @@", " a", "-b", "+B",
+            "@@ -10,2 +10,2 @@", " x", "-y", "+Y",
+            "@@ -20,2 +20,2 @@", " p", "-q", "+Q",
+        });
+        const auto p = diff::parse(raw);
+        const std::string first = diff::buildPatch(raw, p.files[0], {0});
+        QCOMPARE(QString::fromStdString(first),
+                 QString("diff --git a/f b/f\nindex 111..222 100644\n--- a/f\n+++ b/f\n"
+                         "@@ -1,2 +1,2 @@\n a\n-b\n+B\n"));
+        const std::string last = diff::buildPatch(raw, p.files[0], {2});
+        QVERIFY(last.find("@@ -20,2 +20,2 @@") != std::string::npos);
+        QVERIFY(last.find("@@ -1,2") == std::string::npos);
+        QVERIFY(last.find("@@ -10,2") == std::string::npos);
+        const std::string both = diff::buildPatch(raw, p.files[0], {0, 2});
+        QVERIFY(both.find("-b") != std::string::npos && both.find("-q") != std::string::npos);
+        QVERIFY(both.find("-y") == std::string::npos);
+    }
+
+    void buildPatchOfASecondFileUsesThatFilesHeader()
+    {
+        const std::string raw = join({
+            "diff --git a/a b/a", "--- a/a", "+++ b/a", "@@ -1 +1 @@", "-1", "+2",
+            "diff --git a/b b/b", "new file mode 100644", "--- /dev/null", "+++ b/b", "@@ -0,0 +1 @@", "+x",
+        });
+        const auto p = diff::parse(raw);
+        const std::string patch = diff::buildPatch(raw, p.files[1], {0});
+        QCOMPARE(QString::fromStdString(patch),
+                 QString("diff --git a/b b/b\nnew file mode 100644\n--- /dev/null\n+++ b/b\n@@ -0,0 +1 @@\n+x\n"));
+    }
+
+    void buildPatchKeepsTheNoNewlineNote()
+    {
+        const std::string raw = join({
+            "diff --git a/f b/f", "--- a/f", "+++ b/f", "@@ -1 +1 @@", "-a", "\\ No newline at end of file",
+            "+b", "\\ No newline at end of file",
+        });
+        const auto p = diff::parse(raw);
+        QCOMPARE(diff::buildPatch(raw, p.files[0], {0}), raw);
+    }
+
+    void buildPatchAddsAMissingFinalNewline()
+    {
+        const std::string raw = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1 +1 @@\n-a\n+b";
+        const auto p = diff::parse(raw);
+        QCOMPARE(diff::buildPatch(raw, p.files[0], {0}), raw + "\n");
+    }
+
+    void buildPatchRefusesNonsense()
+    {
+        const std::string raw = join({"diff --git a/f b/f", "--- a/f", "+++ b/f", "@@ -1 +1 @@", "-a", "+b"});
+        const auto p = diff::parse(raw);
+        QVERIFY(diff::buildPatch(raw, p.files[0], {}).empty());
+        QVERIFY(diff::buildPatch(raw, p.files[0], {1}).empty()); // no such hunk
+        const auto modeOnly = diff::parse("diff --git a/f b/f\nold mode 100644\nnew mode 100755\n");
+        QVERIFY(diff::buildPatch("diff --git a/f b/f\nold mode 100644\nnew mode 100755\n", modeOnly.files[0], {0}).empty());
+    }
+
     void hugeDiffParsesQuickly()
     {
         std::string text = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,1000000 +1,1000000 @@\n";

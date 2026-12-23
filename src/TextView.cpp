@@ -44,6 +44,7 @@ TextView::TextView(QWidget *parent) : QAbstractScrollArea(parent)
     setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
     setFocusPolicy(Qt::StrongFocus);
     viewport()->setCursor(Qt::IBeamCursor);
+    viewport()->setMouseTracking(true); // to show a hand over an action label
     viewport()->setAutoFillBackground(false);
 
     m_autoScroll.setInterval(kAutoScrollMs);
@@ -241,6 +242,9 @@ void TextView::paintEvent(QPaintEvent *event)
     painter.setFont(font());
     const QRect dirty = event->rect();
     painter.fillRect(dirty, palette().color(QPalette::Base));
+    // Hits for the lines drawn now replace the old ones. Lines outside the
+    // dirty area keep theirs.
+    std::erase_if(m_actionHits, [&](const ActionHit &hit) { return hit.rect.intersects(dirty); });
 
     const size_t first = firstVisibleLine();
     const size_t lines = m_rope.lineCount();
@@ -368,6 +372,53 @@ void TextView::paintLine(QPainter &painter, size_t line, int y, int viewportWidt
     const QString number = style.gutter ? *style.gutter : QString::number(line + 1);
     painter.drawText(QRect(0, y, gutter - kGutterPadding, m_lineHeight),
                      Qt::AlignRight | Qt::AlignVCenter, number);
+
+    // Action labels, right-aligned, drawn over the text.
+    if (!style.actions.isEmpty()) {
+        const QFontMetricsF metrics(font());
+        constexpr int kPad = 8;
+        constexpr int kGap = 4;
+        int right = viewportWidth - kGap;
+        QFont linkFont = font();
+        linkFont.setUnderline(true);
+        painter.setFont(linkFont);
+        for (int i = int(style.actions.size()) - 1; i >= 0; --i) {
+            const int width = qCeil(metrics.horizontalAdvance(style.actions[i])) + 2 * kPad;
+            const QRect rect(right - width, y + 1, width, m_lineHeight - 2);
+            painter.fillRect(rect, pal.color(QPalette::Base));
+            QColor tint = pal.color(QPalette::Highlight);
+            tint.setAlpha(40);
+            painter.fillRect(rect, tint);
+            painter.setPen(pal.color(QPalette::Highlight));
+            painter.drawText(rect, Qt::AlignCenter, style.actions[i]);
+            m_actionHits.push_back({rect, line, i});
+            right -= width + kGap;
+        }
+        painter.setFont(font());
+    }
+}
+
+bool TextView::actionAt(const QPoint &point, size_t *line, int *index) const
+{
+    for (const ActionHit &hit : m_actionHits) {
+        if (hit.rect.contains(point)) {
+            if (line)
+                *line = hit.line;
+            if (index)
+                *index = hit.index;
+            return true;
+        }
+    }
+    return false;
+}
+
+QRect TextView::actionRect(size_t line, int index) const
+{
+    for (const ActionHit &hit : m_actionHits) {
+        if (hit.line == line && hit.index == index)
+            return hit.rect;
+    }
+    return {};
 }
 
 // Selection ------------------------------------------------------------------
@@ -481,6 +532,13 @@ void TextView::mousePressEvent(QMouseEvent *event)
         return;
     }
     setFocus(Qt::MouseFocusReason);
+    size_t actionLine = 0;
+    int actionIndex = 0;
+    if (actionAt(event->pos(), &actionLine, &actionIndex)) {
+        emit lineActionTriggered(actionLine, actionIndex);
+        event->accept();
+        return;
+    }
     m_lastMouse = event->pos();
     const size_t offset = offsetAt(event->pos());
 
@@ -538,6 +596,8 @@ void TextView::extendSelectionTo(const QPoint &point)
 void TextView::mouseMoveEvent(QMouseEvent *event)
 {
     if (!m_dragging || !(event->buttons() & Qt::LeftButton)) {
+        viewport()->setCursor(actionAt(event->pos(), nullptr, nullptr) ? Qt::PointingHandCursor
+                                                                       : Qt::IBeamCursor);
         QAbstractScrollArea::mouseMoveEvent(event);
         return;
     }

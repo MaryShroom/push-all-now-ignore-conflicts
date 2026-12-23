@@ -6,7 +6,11 @@
 
 #include "git/GitTypes.h"
 
+#include <functional>
+#include <stop_token>
+
 class DiffView;
+class GitBackend;
 class Editor;
 class GitPanel;
 class QCloseEvent;
@@ -37,6 +41,12 @@ private:
     void startRepoSession();
     void showDiff(const GitDiffTarget &target);
     void closeDiffTab();
+    // Runs a git change on the worker thread, then refreshes the status.
+    // `failure` starts the message shown if git refuses.
+    void runGit(const QString &failure,
+                std::function<GitResult<GitOutput>(GitBackend &, std::stop_token)> work);
+    void applyPatchFromDiff(int action, const QByteArray &patch);
+    bool confirmDiscard(const QString &what, const QString &detail);
     void createTabActions();
 
     // What we know about the file an editor shows, apart from its text.

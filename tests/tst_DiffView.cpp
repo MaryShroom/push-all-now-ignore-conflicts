@@ -4,18 +4,46 @@
 #include "TestRepo.h"
 
 #include <QScrollBar>
+#include <QSignalSpy>
 #include <QtTest>
 
 namespace {
 std::unique_ptr<GitBackend> cli(const QString &dir) { return std::make_unique<GitCli>(dir); }
 } // namespace
 
+Q_DECLARE_METATYPE(DiffView::PatchAction)
+
 class tst_DiffView : public QObject
 {
     Q_OBJECT
 
 private slots:
-    void initTestCase() { TestRepo::setUpEnvironment(); }
+    void initTestCase()
+    {
+        TestRepo::setUpEnvironment();
+        qRegisterMetaType<DiffView::PatchAction>();
+    }
+
+    // Line numbers of the "@@" lines in the view.
+    static QList<size_t> hunkLines(DiffView &view)
+    {
+        QList<size_t> lines;
+        const Rope &rope = view.textView()->rope();
+        for (size_t line = 0; line < rope.lineCount(); ++line) {
+            const size_t start = rope.lineStart(line);
+            if (rope.lineEnd(line) - start >= 2 && rope.substr(start, 2) == "@@")
+                lines << line;
+        }
+        return lines;
+    }
+
+    static QByteArray twoHunkFile(bool changed)
+    {
+        QByteArray text;
+        for (int i = 0; i < 60; ++i)
+            text += (changed && (i == 5 || i == 50) ? "CHANGED " : "line ") + QByteArray::number(i) + "\n";
+        return text;
+    }
 
     void showsAnUnstagedChange()
     {
@@ -173,6 +201,85 @@ private slots:
         view.reload();
         QTRY_VERIFY(!view.textView()->hasSelection()); // new text replaced the old
         QCOMPARE(view.textView()->firstVisibleLine(), size_t(5)); // but the position stayed
+    }
+
+    void hunkButtonsOnTheUnstagedSide()
+    {
+        TestRepo repo;
+        repo.write("a.txt", twoHunkFile(false));
+        repo.commitAll("c");
+        repo.write("a.txt", twoHunkFile(true));
+        GitJobRunner runner(cli(repo.path()));
+        DiffView view;
+        view.resize(700, 400);
+        view.show();
+        view.load(&runner, {"a.txt", {}, GitDiffSide::Unstaged});
+        QTRY_VERIFY(view.showsDiff());
+
+        const QList<size_t> hunks = hunkLines(view);
+        QCOMPARE(hunks.size(), 2);
+        QCOMPARE(view.styleForLine(hunks[0]).actions, QStringList({"Stage hunk", "Discard hunk"}));
+        QVERIFY(view.styleForLine(0).actions.isEmpty()); // only hunk lines have buttons
+        QVERIFY(view.styleForLine(hunks[0] + 1).actions.isEmpty());
+
+        QSignalSpy spy(&view, &DiffView::patchRequested);
+        view.textView()->grab(); // paint, so the buttons have places
+        const QRect stage = view.textView()->actionRect(hunks[1], 0);
+        QVERIFY(stage.isValid());
+        QTest::mouseClick(view.textView()->viewport(), Qt::LeftButton, {}, stage.center());
+        QCOMPARE(spy.count(), 1);
+        QVERIFY(spy.at(0).at(0).value<DiffView::PatchAction>() == DiffView::PatchAction::Stage);
+        const QByteArray patch = spy.at(0).at(1).toByteArray();
+        QVERIFY(patch.contains("+CHANGED 50"));
+        QVERIFY(!patch.contains("CHANGED 5\n")); // only the second hunk
+        QVERIFY(patch.startsWith("diff --git a/a.txt b/a.txt"));
+        QVERIFY(!view.textView()->hasSelection()); // the click was a click on a button
+
+        const QRect discard = view.textView()->actionRect(hunks[0], 1);
+        QTest::mouseClick(view.textView()->viewport(), Qt::LeftButton, {}, discard.center());
+        QCOMPARE(spy.count(), 2);
+        QVERIFY(spy.at(1).at(0).value<DiffView::PatchAction>() == DiffView::PatchAction::Discard);
+        QVERIFY(spy.at(1).at(1).toByteArray().contains("+CHANGED 5\n"));
+    }
+
+    void hunkButtonOnTheStagedSideUnstages()
+    {
+        TestRepo repo;
+        repo.write("a.txt", twoHunkFile(false));
+        repo.commitAll("c");
+        repo.write("a.txt", twoHunkFile(true));
+        repo.git({"add", "a.txt"});
+        GitJobRunner runner(cli(repo.path()));
+        DiffView view;
+        view.resize(700, 400);
+        view.show();
+        view.load(&runner, {"a.txt", {}, GitDiffSide::Staged});
+        QTRY_VERIFY(view.showsDiff());
+        const QList<size_t> hunks = hunkLines(view);
+        QCOMPARE(view.styleForLine(hunks[0]).actions, QStringList({"Unstage hunk"}));
+
+        QSignalSpy spy(&view, &DiffView::patchRequested);
+        view.textView()->grab();
+        QTest::mouseClick(view.textView()->viewport(), Qt::LeftButton, {},
+                          view.textView()->actionRect(hunks[0], 0).center());
+        QCOMPARE(spy.count(), 1);
+        QVERIFY(spy.at(0).at(0).value<DiffView::PatchAction>() == DiffView::PatchAction::Unstage);
+    }
+
+    void noHunkButtonsForUntrackedFiles()
+    {
+        TestRepo repo;
+        repo.write("a.txt", "x\n");
+        repo.commitAll("c");
+        repo.write("u.txt", "1\n2\n");
+        GitJobRunner runner(cli(repo.path()));
+        DiffView view;
+        view.resize(700, 300);
+        view.show();
+        view.load(&runner, {"u.txt", {}, GitDiffSide::Untracked});
+        QTRY_VERIFY(view.showsDiff());
+        for (size_t hunk : hunkLines(view))
+            QVERIFY(view.styleForLine(hunk).actions.isEmpty());
     }
 
     void switchingFilesStartsAtTheTop()

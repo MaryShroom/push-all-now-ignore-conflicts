@@ -64,4 +64,10 @@ struct Parsed {
 // diff that stops in the middle of a hunk is read as far as it goes.
 Parsed parse(std::string_view raw);
 
+// A patch with the file's header and only the chosen hunks (indexes into
+// file.hunks, in any order they appear in the file). `raw` must be the text
+// that `file` was parsed from. Empty when the file has no hunks or an index is
+// out of range. The result applies with `git apply`.
+std::string buildPatch(std::string_view raw, const File &file, const std::vector<size_t> &hunks);
+
 } // namespace diff

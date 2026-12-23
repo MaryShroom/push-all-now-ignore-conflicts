@@ -9,6 +9,7 @@
 #include <QWidget>
 
 #include <memory>
+#include <vector>
 
 class QLabel;
 class QStackedWidget;
@@ -38,6 +39,13 @@ class DiffView : public QWidget
     Q_OBJECT
 
 public:
+    // What a hunk's buttons can do. The patch holds just that hunk.
+    enum class PatchAction {
+        Stage,   // add the hunk to the index
+        Unstage, // take the hunk out of the index
+        Discard, // throw the hunk away from the working tree
+    };
+
     explicit DiffView(QWidget *parent = nullptr);
 
     // Shows this target. A newer request cancels the one still running. The
@@ -57,7 +65,20 @@ public:
     bool showsDiff() const;
     TextView::LineStyle styleForLine(size_t line) const;
 
+signals:
+    // The user clicked a hunk's button. `patch` applies with `git apply`.
+    void patchRequested(DiffView::PatchAction action, const QByteArray &patch);
+
 private:
+    struct HunkRef {
+        size_t line; // the "@@" line
+        size_t file;
+        size_t hunk;
+    };
+
+    const HunkRef *hunkAtLine(size_t line) const;
+    QStringList actionsForHunks() const;
+    void triggerAction(size_t line, int index);
     void request();
     void apply(GitResult<std::shared_ptr<const DiffDocument>> result);
     void showMessage(const QString &text);
@@ -71,6 +92,7 @@ private:
     GitDiffTarget m_shownTarget; // what m_doc is a diff of
     std::shared_ptr<const DiffDocument> m_doc;
     int m_numberWidth = 1;
+    std::vector<HunkRef> m_hunks; // sorted by line
 
     QLabel *m_title = nullptr;
     QLabel *m_message = nullptr;

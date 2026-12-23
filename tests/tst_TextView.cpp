@@ -356,6 +356,61 @@ private slots:
         QVERIFY(view->selectedText().size() > 50);
     }
 
+    void actionLabelsAreClickable()
+    {
+        auto view = make("zero\none\ntwo");
+        view->setLineStyler([](size_t line) {
+            TextView::LineStyle s;
+            if (line == 1)
+                s.actions = {"First", "Second"};
+            return s;
+        });
+        view->grab();
+        const QRect first = view->actionRect(1, 0);
+        const QRect second = view->actionRect(1, 1);
+        QVERIFY(first.isValid() && second.isValid());
+        QVERIFY(!first.intersects(second));
+        QVERIFY(first.right() < second.left()); // in reading order, the last at the right edge
+        QVERIFY(second.right() <= view->viewport()->width());
+        QVERIFY(!view->actionRect(0, 0).isValid());
+        
+        QSignalSpy spy(view.get(), &TextView::lineActionTriggered);
+        click(*view, second.center());
+        QCOMPARE(spy.count(), 1);
+        QCOMPARE(spy.at(0).at(0).value<size_t>(), size_t(1));
+        QCOMPARE(spy.at(0).at(1).toInt(), 1);
+        QVERIFY(!view->hasSelection()); // a click on a label does not start a selection
+
+        click(*view, QPoint(first.left() - 20, first.center().y())); // beside the labels: a normal click
+        QCOMPARE(spy.count(), 1);
+    }
+
+    void actionLabelsFollowScrollingAndHoverShowsAHand()
+    {
+        QString text;
+        for (int i = 0; i < 200; ++i)
+            text += "line\n";
+        auto view = make(text, {500, 200});
+        view->setLineStyler([](size_t line) {
+            TextView::LineStyle s;
+            if (line % 50 == 0)
+                s.actions = {"Go"};
+            return s;
+        });
+        view->grab();
+        QVERIFY(view->actionRect(0, 0).isValid());
+        view->scrollToLine(48);
+        view->grab();
+        QVERIFY(!view->actionRect(0, 0).isValid()); // scrolled away: no ghost label
+        QVERIFY(view->actionRect(50, 0).isValid());
+        QCOMPARE(view->actionRect(50, 0).top(), (50 - 48) * view->lineHeight() + 1);
+
+        QTest::mouseMove(view->viewport(), view->actionRect(50, 0).center());
+        QCOMPARE(view->viewport()->cursor().shape(), Qt::PointingHandCursor);
+        QTest::mouseMove(view->viewport(), QPoint(view->gutterWidth() + 10, 5));
+        QCOMPARE(view->viewport()->cursor().shape(), Qt::IBeamCursor);
+    }
+
     void settingNewTextResetsTheSelection()
     {
         auto view = make("abc");

@@ -8,6 +8,8 @@
 #include <optional>
 
 class QLabel;
+class QMenu;
+class QToolButton;
 class QTreeWidget;
 class QTreeWidgetItem;
 
@@ -28,9 +30,26 @@ signals:
     // The user picked a file to look at.
     void diffRequested(const GitDiffTarget &target);
 
+    // What the buttons and the context menu ask for. Paths are relative to the
+    // repository. Unstaging a rename lists both of its paths.
+    void stageRequested(const QStringList &paths);
+    void unstageRequested(const QStringList &paths);
+    // Tracked files get their changes thrown away. Untracked files get deleted.
+    void discardRequested(const QStringList &trackedPaths, const QStringList &untrackedPaths);
+
 private:
     enum Group { Conflicts, Staged, Unstaged, Untracked, GroupCount };
 
+    struct Selection {
+        QStringList stage;
+        QStringList unstage;
+        QStringList discardTracked;
+        QStringList discardUntracked;
+        bool canDiscard() const { return !discardTracked.isEmpty() || !discardUntracked.isEmpty(); }
+    };
+    Selection selection() const; // the selected rows, group headings standing for all their rows
+    void updateButtons();
+    void showContextMenu(const QPoint &point);
     void emitTarget(const QTreeWidgetItem *item);
     void rebuild(const GitStatus &status);
     void showList(bool list);
@@ -39,6 +58,10 @@ private:
     QLabel *m_branch = nullptr;
     QLabel *m_message = nullptr;
     QTreeWidget *m_tree = nullptr;
+    QWidget *m_buttons = nullptr;
+    QToolButton *m_stageButton = nullptr;
+    QToolButton *m_unstageButton = nullptr;
+    QToolButton *m_discardButton = nullptr;
     QSet<int> m_collapsed;
     bool m_rebuilding = false;
     std::optional<GitStatus> m_shown;

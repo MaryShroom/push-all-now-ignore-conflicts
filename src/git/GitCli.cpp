@@ -511,6 +511,27 @@ GitResult<GitOutput> GitCli::discard(const QStringList &paths, std::stop_token s
         withPaths({QStringLiteral("restore"), QStringLiteral("--worktree")}, paths), nullptr, stop);
 }
 
+GitResult<GitOutput> GitCli::removeUntracked(const QStringList &paths, std::stop_token stop)
+{
+    if (paths.isEmpty())
+        return GitOutput{};
+    // -d so that an untracked folder goes with its files. No -x: ignored files stay.
+    return execForOutput(withPaths({QStringLiteral("clean"), QStringLiteral("-f"),
+                                    QStringLiteral("-d"), QStringLiteral("-q")},
+                                   paths),
+                         nullptr, stop);
+}
+
+GitResult<GitOutput> GitCli::applyToWorktree(const QByteArray &patch, GitPatchDirection direction,
+                                             std::stop_token stop)
+{
+    QStringList args = {QStringLiteral("apply"), QStringLiteral("--whitespace=nowarn")};
+    if (direction == GitPatchDirection::Reverse)
+        args << QStringLiteral("--reverse");
+    args << QStringLiteral("-");
+    return execForOutput(args, &patch, stop);
+}
+
 GitResult<GitOutput> GitCli::applyToIndex(const QByteArray &patch, GitPatchDirection direction,
                                           std::stop_token stop)
 {

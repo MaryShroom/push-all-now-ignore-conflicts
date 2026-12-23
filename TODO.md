@@ -46,11 +46,11 @@ Optional track, not decided yet. Does not block Stages 2 to 6. Weigh it against:
 - [x] First usable milestone: read-only git viewer
 
 ## Stage 4: Stage / unstage
-- [ ] File-level stage and unstage (`git add`, `git restore --staged`)
-- [ ] Hunk-level staging via generated patch + `git apply --cached`
+- [x] File-level stage and unstage (`git add`, `git restore --staged`)
+- [x] Hunk-level staging via generated patch + `git apply --cached`
 - [ ] Line-level staging (optional, after hunks work)
-- [ ] Discard changes with confirmation
-- [ ] Tests for patch generation
+- [x] Discard changes with confirmation
+- [x] Tests for patch generation
 
 ## Stage 5: Commit
 - [ ] Commit message box

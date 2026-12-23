@@ -52,6 +52,17 @@ public:
     virtual GitResult<GitOutput> applyToIndex(const QByteArray &patch, GitPatchDirection direction,
                                               std::stop_token stop = {}) = 0;
 
+    // Deletes untracked files and folders. Destructive, so callers confirm
+    // with the user first. Ignored files are never touched.
+    virtual GitResult<GitOutput> removeUntracked(const QStringList &paths,
+                                                 std::stop_token stop = {}) = 0;
+
+    // Applies a unified diff to the working tree only. Reverse throws away
+    // the change the patch describes, which is how a single hunk is discarded.
+    virtual GitResult<GitOutput> applyToWorktree(const QByteArray &patch,
+                                                 GitPatchDirection direction,
+                                                 std::stop_token stop = {}) = 0;
+
     // Commits what is staged. Hook output comes back in GitOutput.
     virtual GitResult<GitOutput> commit(const QString &message, bool amend,
                                         std::stop_token stop = {}) = 0;

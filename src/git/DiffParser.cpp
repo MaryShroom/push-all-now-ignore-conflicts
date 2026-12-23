@@ -268,4 +268,40 @@ Parsed parse(sv raw)
     return out;
 }
 
+std::string buildPatch(sv raw, const File &file, const std::vector<size_t> &hunks)
+{
+    if (file.hunks.empty() || hunks.empty())
+        return {};
+    for (size_t h : hunks) {
+        if (h >= file.hunks.size())
+            return {};
+    }
+
+    // Where each line starts, up to the last line we need.
+    size_t lastNeeded = file.hunks.front().firstLine;
+    for (size_t h : hunks)
+        lastNeeded = std::max(lastNeeded, file.hunks[h].firstLine + file.hunks[h].lineCount);
+    std::vector<size_t> starts;
+    starts.reserve(lastNeeded + 1);
+    for (size_t pos = 0; pos < raw.size() && starts.size() <= lastNeeded;) {
+        starts.push_back(pos);
+        const size_t nl = raw.find('\n', pos);
+        pos = nl == sv::npos ? raw.size() : nl + 1;
+    }
+    starts.push_back(raw.size());
+    auto offset = [&](size_t line) { return starts[std::min(line, starts.size() - 1)]; };
+
+    std::string patch;
+    auto append = [&](size_t firstLine, size_t endLine) {
+        const sv text = raw.substr(offset(firstLine), offset(endLine) - offset(firstLine));
+        patch += text;
+        if (!patch.empty() && patch.back() != '\n')
+            patch += '\n';
+    };
+    append(file.firstLine, file.hunks.front().firstLine); // "diff --git" up to the first "@@"
+    for (size_t h : hunks)
+        append(file.hunks[h].firstLine, file.hunks[h].firstLine + file.hunks[h].lineCount);
+    return patch;
+}
+
 } // namespace diff

@@ -3,8 +3,11 @@
 #include <QBrush>
 #include <QFontMetrics>
 #include <QHeaderView>
+#include <QHBoxLayout>
 #include <QLabel>
+#include <QMenu>
 #include <QScrollBar>
+#include <QToolButton>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
@@ -91,14 +94,110 @@ GitPanel::GitPanel(QWidget *parent) : QWidget(parent)
     connect(m_tree, &QTreeWidget::itemClicked, this,
             [this](QTreeWidgetItem *item) { emitTarget(item); });
 
+    m_buttons = new QWidget(this);
+    auto *buttons = new QHBoxLayout(m_buttons);
+    buttons->setContentsMargins(4, 0, 4, 2);
+    buttons->setSpacing(2);
+    auto makeButton = [&](const QString &text, const QString &tip) {
+        auto *button = new QToolButton(m_buttons);
+        button->setText(text);
+        button->setToolTip(tip);
+        button->setAutoRaise(true);
+        button->setEnabled(false);
+        buttons->addWidget(button);
+        return button;
+    };
+    m_stageButton = makeButton(QStringLiteral("Stage"), QStringLiteral("Add the selected changes to the next commit"));
+    m_unstageButton = makeButton(QStringLiteral("Unstage"), QStringLiteral("Take the selected changes out of the next commit"));
+    m_discardButton = makeButton(QStringLiteral("Discard"), QStringLiteral("Throw away the selected changes"));
+    buttons->addStretch(1);
+    connect(m_stageButton, &QToolButton::clicked, this, [this] {
+        if (const Selection sel = selection(); !sel.stage.isEmpty())
+            emit stageRequested(sel.stage);
+    });
+    connect(m_unstageButton, &QToolButton::clicked, this, [this] {
+        if (const Selection sel = selection(); !sel.unstage.isEmpty())
+            emit unstageRequested(sel.unstage);
+    });
+    connect(m_discardButton, &QToolButton::clicked, this, [this] {
+        if (const Selection sel = selection(); sel.canDiscard())
+            emit discardRequested(sel.discardTracked, sel.discardUntracked);
+    });
+    connect(m_tree, &QTreeWidget::itemSelectionChanged, this, [this] { updateButtons(); });
+    m_tree->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_tree, &QWidget::customContextMenuRequested, this,
+            [this](const QPoint &point) { showContextMenu(point); });
+
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
     layout->addWidget(m_branch);
+    layout->addWidget(m_buttons);
     layout->addWidget(m_message, 1);
     layout->addWidget(m_tree, 1);
 
     showMessage(QStringLiteral("No folder open"));
+}
+
+GitPanel::Selection GitPanel::selection() const
+{
+    Selection result;
+    auto addOnce = [](QStringList &list, const QString &path) {
+        if (!path.isEmpty() && !list.contains(path))
+            list << path;
+    };
+    auto addRow = [&](const QTreeWidgetItem *row) {
+        const QString path = row->data(0, kPathRole).toString();
+        const QString orig = row->data(0, kOrigPathRole).toString();
+        switch (row->data(0, kGroupRole).toInt()) {
+        case Conflicts:
+            addOnce(result.stage, path); // staging a conflicted file marks it resolved
+            break;
+        case Staged:
+            addOnce(result.unstage, orig); // a rename is two paths in the index
+            addOnce(result.unstage, path);
+            break;
+        case Unstaged:
+            addOnce(result.stage, path);
+            addOnce(result.discardTracked, path);
+            break;
+        case Untracked:
+            addOnce(result.stage, path);
+            addOnce(result.discardUntracked, path);
+            break;
+        default:
+            break;
+        }
+    };
+    for (const QTreeWidgetItem *item : m_tree->selectedItems()) {
+        if (item->parent()) {
+            addRow(item);
+        } else {
+            for (int i = 0; i < item->childCount(); ++i)
+                addRow(item->child(i));
+        }
+    }
+    return result;
+}
+
+void GitPanel::updateButtons()
+{
+    const Selection sel = selection();
+    m_stageButton->setEnabled(!sel.stage.isEmpty());
+    m_unstageButton->setEnabled(!sel.unstage.isEmpty());
+    m_discardButton->setEnabled(sel.canDiscard());
+}
+
+void GitPanel::showContextMenu(const QPoint &point)
+{
+    updateButtons();
+    QMenu menu(this);
+    for (QToolButton *button : {m_stageButton, m_unstageButton, m_discardButton}) {
+        QAction *action = menu.addAction(button->text());
+        action->setEnabled(button->isEnabled());
+        connect(action, &QAction::triggered, button, &QToolButton::click);
+    }
+    menu.exec(m_tree->viewport()->mapToGlobal(point));
 }
 
 void GitPanel::emitTarget(const QTreeWidgetItem *item)
@@ -119,6 +218,7 @@ void GitPanel::emitTarget(const QTreeWidgetItem *item)
 void GitPanel::showList(bool list)
 {
     m_tree->setVisible(list);
+    m_buttons->setVisible(list);
     m_message->setVisible(!list);
 }
 
@@ -242,4 +342,5 @@ void GitPanel::rebuild(const GitStatus &status)
     m_tree->setUpdatesEnabled(true);
     m_tree->verticalScrollBar()->setValue(scroll);
     m_rebuilding = false;
+    updateButtons();
 }
