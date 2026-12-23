@@ -16,6 +16,8 @@ find_package(Qt6 6.4 QUIET OPTIONAL_COMPONENTS Test)
 
 # The text buffer: a rope with undo and change notifications. No Qt at all.
 add_library(panic_text STATIC
+    src/text/CellLayout.cpp
+    src/text/CellLayout.h
     src/text/Rope.cpp
     src/text/Rope.h
     src/text/TextBuffer.cpp
@@ -49,9 +51,11 @@ add_library(panic_editor STATIC
     src/Editor.h
     src/PlainTextEditor.cpp
     src/PlainTextEditor.h
+    src/TextView.cpp
+    src/TextView.h
 )
 target_include_directories(panic_editor PUBLIC src)
-target_link_libraries(panic_editor PUBLIC Qt6::Widgets)
+target_link_libraries(panic_editor PUBLIC Qt6::Widgets panic_text)
 
 add_executable(panic
     src/GitPanel.cpp

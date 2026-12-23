@@ -1,0 +1,612 @@
+#include "TextView.h"
+
+#include "CellLayout.h"
+
+#include <QApplication>
+#include <QClipboard>
+#include <QFontDatabase>
+#include <QFontMetricsF>
+#include <QKeyEvent>
+#include <QMouseEvent>
+#include <QPaintEvent>
+#include <QPainter>
+#include <QScrollBar>
+
+#include <algorithm>
+#include <climits>
+
+namespace {
+constexpr int kGutterPadding = 6;
+constexpr int kTextPadding = 4;
+constexpr int kAutoScrollMs = 40;
+
+void appendCodePoint(QString &out, char32_t codePoint)
+{
+    if (codePoint > 0xFFFF) {
+        out += QChar(QChar::highSurrogate(codePoint));
+        out += QChar(QChar::lowSurrogate(codePoint));
+    } else {
+        out += QChar(static_cast<char16_t>(codePoint));
+    }
+}
+
+int digitsIn(size_t number)
+{
+    int digits = 1;
+    for (; number >= 10; number /= 10)
+        ++digits;
+    return digits;
+}
+} // namespace
+
+TextView::TextView(QWidget *parent) : QAbstractScrollArea(parent)
+{
+    setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    setFocusPolicy(Qt::StrongFocus);
+    viewport()->setCursor(Qt::IBeamCursor);
+    viewport()->setAutoFillBackground(false);
+
+    m_autoScroll.setInterval(kAutoScrollMs);
+    connect(&m_autoScroll, &QTimer::timeout, this, &TextView::autoScrollTick);
+
+    connect(verticalScrollBar(), &QScrollBar::valueChanged, this, [this] { viewport()->update(); });
+    connect(horizontalScrollBar(), &QScrollBar::valueChanged, this, [this] { viewport()->update(); });
+
+    updateMetrics();
+}
+
+void TextView::updateMetrics()
+{
+    const QFontMetricsF metrics(font());
+    m_lineHeight = std::max(1, qCeil(metrics.height()));
+    m_ascent = qRound(metrics.ascent());
+    m_cellWidth = std::max<qreal>(1, metrics.horizontalAdvance(QLatin1Char('M')));
+    updateScrollBars();
+    viewport()->update();
+}
+
+void TextView::changeEvent(QEvent *event)
+{
+    QAbstractScrollArea::changeEvent(event);
+    if (event->type() == QEvent::FontChange)
+        updateMetrics();
+    else if (event->type() == QEvent::PaletteChange)
+        viewport()->update();
+}
+
+void TextView::setRope(const Rope &rope)
+{
+    m_rope = rope;
+    m_anchor = m_cursor = 0;
+    computeLongestLine();
+    updateScrollBars();
+    viewport()->update();
+    emit selectionChanged();
+}
+
+void TextView::setText(const QString &text)
+{
+    const QByteArray utf8 = text.toUtf8();
+    setRope(Rope(std::string_view(utf8.constData(), static_cast<size_t>(utf8.size()))));
+}
+
+void TextView::setLineStyler(LineStyler styler)
+{
+    m_styler = std::move(styler);
+    viewport()->update();
+}
+
+void TextView::setMinimumGutterColumns(int columns)
+{
+    m_minGutterColumns = std::max(0, columns);
+    updateScrollBars();
+    viewport()->update();
+}
+
+void TextView::setTabWidth(int tabWidth)
+{
+    m_tabWidth = std::max(1, tabWidth);
+    computeLongestLine();
+    updateScrollBars();
+    viewport()->update();
+}
+
+// One pass over the text to find how wide it is, for the horizontal scroll bar.
+void TextView::computeLongestLine()
+{
+    size_t longest = 0;
+    size_t column = 0;
+    m_rope.forEachChunk(0, m_rope.size(), [&](std::string_view chunk) {
+        for (size_t i = 0; i < chunk.size();) {
+            const auto byte = static_cast<unsigned char>(chunk[i]);
+            if (byte == '\n') {
+                longest = std::max(longest, column);
+                column = 0;
+                ++i;
+            } else if (byte >= 0x20 && byte < 0x7F) { // plain ASCII, the fast path
+                ++column;
+                ++i;
+            } else {
+                const cell::Decoded d = cell::decode(chunk, i);
+                column += cell::advance(d.codePoint, column, m_tabWidth);
+                i += d.length;
+            }
+        }
+    });
+    m_longestLine = std::max(longest, column);
+}
+
+int TextView::gutterWidth() const
+{
+    const int columns = std::max(m_minGutterColumns, digitsIn(m_rope.lineCount()));
+    return 2 * kGutterPadding + qCeil(columns * m_cellWidth);
+}
+
+size_t TextView::textOriginX() const
+{
+    return static_cast<size_t>(gutterWidth() + kTextPadding);
+}
+
+int TextView::visibleLineCount() const
+{
+    return std::max(1, viewport()->height() / m_lineHeight);
+}
+
+size_t TextView::firstVisibleLine() const
+{
+    return static_cast<size_t>(verticalScrollBar()->value());
+}
+
+void TextView::updateScrollBars()
+{
+    const size_t lines = m_rope.lineCount();
+    const int visible = visibleLineCount();
+    QScrollBar *vertical = verticalScrollBar();
+    vertical->setRange(0, static_cast<int>(std::min<size_t>(INT_MAX, lines > size_t(visible) ? lines - visible : 0)));
+    vertical->setPageStep(visible);
+    vertical->setSingleStep(1);
+
+    const int textWidth = std::max(0, viewport()->width() - int(textOriginX()));
+    const qreal contentWidth = (m_longestLine + 1) * m_cellWidth;
+    QScrollBar *horizontal = horizontalScrollBar();
+    horizontal->setRange(0, std::max(0, qCeil(contentWidth) - textWidth));
+    horizontal->setPageStep(textWidth);
+    horizontal->setSingleStep(std::max(1, qRound(m_cellWidth)));
+}
+
+void TextView::resizeEvent(QResizeEvent *event)
+{
+    QAbstractScrollArea::resizeEvent(event);
+    updateScrollBars();
+}
+
+bool TextView::viewportEvent(QEvent *event)
+{
+    return QAbstractScrollArea::viewportEvent(event);
+}
+
+void TextView::scrollToLine(size_t line)
+{
+    verticalScrollBar()->setValue(static_cast<int>(std::min<size_t>(line, INT_MAX)));
+}
+
+// Reads at most maxBytes of a line, cut on a character boundary.
+std::string TextView::readLine(size_t line, size_t maxBytes, bool *truncated) const
+{
+    const size_t start = m_rope.lineStart(line);
+    const size_t end = m_rope.lineEnd(line);
+    size_t length = end - start;
+    bool cut = false;
+    if (length > maxBytes) {
+        length = maxBytes;
+        while (length > 0 && !m_rope.isCharBoundary(start + length))
+            --length;
+        cut = true;
+    }
+    if (truncated)
+        *truncated = cut;
+    return m_rope.substr(start, length);
+}
+
+QPoint TextView::pointForCell(size_t line, size_t column) const
+{
+    const int x = int(textOriginX()) + qRound(column * m_cellWidth) - horizontalScrollBar()->value();
+    const int y = (int(line) - int(firstVisibleLine())) * m_lineHeight;
+    return {x, y};
+}
+
+size_t TextView::offsetAt(const QPoint &point) const
+{
+    const size_t lines = m_rope.lineCount();
+    const long long row = std::floor(double(point.y()) / m_lineHeight);
+    const long long wanted = static_cast<long long>(firstVisibleLine()) + row;
+    const size_t line = static_cast<size_t>(std::clamp<long long>(wanted, 0, static_cast<long long>(lines) - 1));
+    const size_t start = m_rope.lineStart(line);
+    const size_t end = m_rope.lineEnd(line);
+
+    const double x = point.x() - double(textOriginX()) + horizontalScrollBar()->value();
+    if (x <= 0)
+        return start;
+    // The nearest cell boundary, so a click on the right half of a character lands after it.
+    const size_t column = static_cast<size_t>(std::floor(x / m_cellWidth + 0.5));
+    if (column > (end - start) * 2 + 8)
+        return end; // far beyond any text on this line
+    const std::string text = readLine(line, column * 4 + 16);
+    return start + cell::byteOfColumn(text, column, m_tabWidth);
+}
+
+void TextView::paintEvent(QPaintEvent *event)
+{
+    QPainter painter(viewport());
+    painter.setFont(font());
+    const QRect dirty = event->rect();
+    painter.fillRect(dirty, palette().color(QPalette::Base));
+
+    const size_t first = firstVisibleLine();
+    const size_t lines = m_rope.lineCount();
+    const int rowFrom = std::max(0, dirty.top() / m_lineHeight);
+    const int rowTo = dirty.bottom() / m_lineHeight;
+    for (int row = rowFrom; row <= rowTo; ++row) {
+        const size_t line = first + size_t(row);
+        if (line >= lines)
+            break;
+        paintLine(painter, line, row * m_lineHeight, viewport()->width());
+    }
+}
+
+void TextView::paintLine(QPainter &painter, size_t line, int y, int viewportWidth) const
+{
+    const QPalette &pal = palette();
+    const LineStyle style = m_styler ? m_styler(line) : LineStyle();
+    const int gutter = gutterWidth();
+    const int scrollX = horizontalScrollBar()->value();
+    const qreal originX = double(textOriginX()) - scrollX;
+    const size_t firstColumn = static_cast<size_t>(std::max(0.0, std::floor(scrollX / m_cellWidth)));
+    const size_t lastColumn = firstColumn + static_cast<size_t>((viewportWidth) / m_cellWidth) + 3;
+
+    // Everything in the text area is clipped to it, so scrolled text never covers the gutter.
+    painter.save();
+    painter.setClipRect(QRect(gutter, y, viewportWidth - gutter, m_lineHeight));
+
+    if (style.background.isValid())
+        painter.fillRect(QRect(gutter, y, viewportWidth - gutter, m_lineHeight), style.background);
+
+    const size_t lineStart = m_rope.lineStart(line);
+    const size_t lineEnd = m_rope.lineEnd(line);
+    // Enough bytes to cover every visible cell: a cell is at least one byte.
+    const std::string text = readLine(line, (lastColumn + 4) * 4);
+    const bool textCut = text.size() < lineEnd - lineStart;
+
+    // Selection
+    if (hasSelection() && selectionEnd() > lineStart && selectionStart() <= lineEnd) {
+        auto columnOf = [&](size_t offset) -> size_t {
+            const size_t inLine = offset - lineStart;
+            if (inLine > text.size())
+                return SIZE_MAX / 2; // beyond what we read, so beyond the screen
+            return cell::columnOfByte(text, inLine, m_tabWidth);
+        };
+        const size_t startColumn = selectionStart() <= lineStart ? 0 : columnOf(selectionStart());
+        // A selection that runs past the end of the line includes its newline,
+        // drawn as one extra cell.
+        size_t endColumn;
+        if (selectionEnd() > lineEnd)
+            endColumn = (textCut ? SIZE_MAX / 2 : cell::lineColumns(text, m_tabWidth)) + 1;
+        else
+            endColumn = columnOf(selectionEnd());
+        if (endColumn > startColumn) {
+            const double left = originX + double(startColumn) * m_cellWidth;
+            const double right = endColumn > lastColumn + 8 ? double(viewportWidth)
+                                                            : originX + double(endColumn) * m_cellWidth;
+            QColor color = pal.color(QPalette::Highlight);
+            color.setAlpha(110);
+            painter.fillRect(QRectF(left, y, right - left, m_lineHeight), color);
+        }
+    }
+
+    // Text, drawn in runs of ordinary characters. A run starts at its own cell,
+    // so glyph widths that are not exactly one cell cannot add up to a drift.
+    QFont drawFont = font();
+    drawFont.setBold(style.bold);
+    painter.setFont(drawFont);
+    painter.setPen(style.foreground.isValid() ? style.foreground : pal.color(QPalette::Text));
+
+    const double baseline = y + m_ascent;
+    QString run;
+    size_t runColumn = 0;
+    auto flush = [&] {
+        if (!run.isEmpty())
+            painter.drawText(QPointF(originX + double(runColumn) * m_cellWidth, baseline), run);
+        run.clear();
+    };
+
+    size_t column = 0;
+    for (size_t i = 0; i < text.size();) {
+        const cell::Decoded d = cell::decode(text, i);
+        i += d.length;
+        if (d.codePoint == '\t') {
+            flush();
+            column += cell::advance('\t', column, m_tabWidth);
+            continue;
+        }
+        const int cells = cell::width(d.codePoint);
+        if (cells == 0) {
+            if (!run.isEmpty()) // a combining mark belongs to the character before it
+                appendCodePoint(run, d.codePoint);
+            continue;
+        }
+        if (column + size_t(cells) <= firstColumn) {
+            column += size_t(cells);
+            continue;
+        }
+        if (column >= lastColumn)
+            break;
+        if (cells == 2) {
+            flush();
+            QString wide;
+            appendCodePoint(wide, d.codePoint);
+            painter.drawText(QPointF(originX + double(column) * m_cellWidth, baseline), wide);
+        } else {
+            if (run.isEmpty())
+                runColumn = column;
+            appendCodePoint(run, cell::displayCharacter(d.codePoint));
+        }
+        column += size_t(cells);
+    }
+    flush();
+    painter.restore();
+
+    // Gutter
+    QColor gutterColor = pal.color(QPalette::Window);
+    painter.fillRect(QRect(0, y, gutter, m_lineHeight), gutterColor);
+    if (style.background.isValid()) {
+        QColor tint = style.background;
+        tint.setAlpha(std::min(255, tint.alpha() * 2 / 3));
+        painter.fillRect(QRect(0, y, gutter, m_lineHeight), tint);
+    }
+    painter.setFont(font());
+    painter.setPen(pal.color(QPalette::PlaceholderText));
+    const QString number = style.gutter ? *style.gutter : QString::number(line + 1);
+    painter.drawText(QRect(0, y, gutter - kGutterPadding, m_lineHeight),
+                     Qt::AlignRight | Qt::AlignVCenter, number);
+}
+
+// Selection ------------------------------------------------------------------
+
+QString TextView::selectedText() const
+{
+    if (!hasSelection())
+        return {};
+    const std::string bytes = m_rope.substr(selectionStart(), selectionEnd() - selectionStart());
+    return QString::fromUtf8(bytes.data(), static_cast<qsizetype>(bytes.size()));
+}
+
+void TextView::setSelection(size_t anchor, size_t cursor)
+{
+    if (anchor == m_anchor && cursor == m_cursor)
+        return;
+    m_anchor = anchor;
+    m_cursor = cursor;
+    viewport()->update();
+    emit selectionChanged();
+}
+
+void TextView::select(size_t start, size_t end)
+{
+    const size_t size = m_rope.size();
+    start = std::min(start, size);
+    end = std::min(end, size);
+    // Never start or end inside a character.
+    while (start > 0 && !m_rope.isCharBoundary(start))
+        --start;
+    while (end > 0 && !m_rope.isCharBoundary(end))
+        --end;
+    setSelection(start, end);
+}
+
+void TextView::selectAll()
+{
+    setSelection(0, m_rope.size());
+}
+
+void TextView::clearSelection()
+{
+    setSelection(m_cursor, m_cursor);
+}
+
+void TextView::copy() const
+{
+    if (!hasSelection())
+        return;
+    QApplication::clipboard()->setText(selectedText());
+}
+
+void TextView::selectLineAt(size_t offset)
+{
+    const size_t line = m_rope.lineOfOffset(offset);
+    const size_t start = m_rope.lineStart(line);
+    // The newline is part of the selection, so copying a line copies its end too.
+    const size_t end = line + 1 < m_rope.lineCount() ? m_rope.lineStart(line + 1) : m_rope.lineEnd(line);
+    setSelection(start, end);
+}
+
+void TextView::selectWordAt(size_t offset)
+{
+    const size_t line = m_rope.lineOfOffset(offset);
+    const size_t start = m_rope.lineStart(line);
+    const std::string text = m_rope.substr(start, m_rope.lineEnd(line) - start);
+    if (text.empty()) {
+        setSelection(offset, offset);
+        return;
+    }
+
+    struct Piece {
+        size_t begin;
+        size_t end;
+        int kind; // 0 space, 1 word, 2 other
+    };
+    std::vector<Piece> pieces;
+    for (size_t i = 0; i < text.size();) {
+        const cell::Decoded d = cell::decode(text, i);
+        int kind = 2;
+        if (d.codePoint == ' ' || d.codePoint == '\t')
+            kind = 0;
+        else if (d.codePoint == '_' || QChar::isLetterOrNumber(d.codePoint))
+            kind = 1;
+        pieces.push_back({i, i + d.length, kind});
+        i += d.length;
+    }
+
+    const size_t at = offset - start;
+    size_t index = 0;
+    while (index + 1 < pieces.size() && pieces[index].end <= at)
+        ++index;
+    if (at >= text.size() && !pieces.empty()) // at the end of the line: the last character
+        index = pieces.size() - 1;
+
+    size_t from = index;
+    size_t to = index;
+    while (from > 0 && pieces[from - 1].kind == pieces[index].kind)
+        --from;
+    while (to + 1 < pieces.size() && pieces[to + 1].kind == pieces[index].kind)
+        ++to;
+    setSelection(start + pieces[from].begin, start + pieces[to].end);
+}
+
+// Mouse and keyboard ------------------------------------------------------------
+
+void TextView::mousePressEvent(QMouseEvent *event)
+{
+    if (event->button() != Qt::LeftButton) {
+        QAbstractScrollArea::mousePressEvent(event);
+        return;
+    }
+    setFocus(Qt::MouseFocusReason);
+    m_lastMouse = event->pos();
+    const size_t offset = offsetAt(event->pos());
+
+    const bool tripleClick = m_doubleClickTimer.isValid()
+        && m_doubleClickTimer.elapsed() < QApplication::doubleClickInterval()
+        && (event->pos() - m_doubleClickPoint).manhattanLength() < 6;
+    m_doubleClickTimer.invalidate();
+
+    m_dragging = true;
+    m_selectingLines = false;
+    if (tripleClick || event->pos().x() < gutterWidth()) {
+        m_selectingLines = true;
+        selectLineAt(offset);
+    } else if (event->modifiers() & Qt::ShiftModifier) {
+        setSelection(m_anchor, offset);
+    } else {
+        setSelection(offset, offset);
+    }
+    event->accept();
+}
+
+void TextView::mouseDoubleClickEvent(QMouseEvent *event)
+{
+    if (event->button() != Qt::LeftButton) {
+        QAbstractScrollArea::mouseDoubleClickEvent(event);
+        return;
+    }
+    m_lastMouse = event->pos();
+    m_dragging = true;
+    m_selectingLines = false;
+    selectWordAt(offsetAt(event->pos()));
+    m_doubleClickTimer.start();
+    m_doubleClickPoint = event->pos();
+    event->accept();
+}
+
+void TextView::extendSelectionTo(const QPoint &point)
+{
+    const size_t offset = offsetAt(point);
+    if (m_selectingLines) {
+        // Keep whole lines: grow from the line that was first selected.
+        const size_t anchorLine = m_rope.lineOfOffset(std::min(m_anchor, m_cursor));
+        const size_t line = m_rope.lineOfOffset(offset);
+        const size_t from = std::min(anchorLine, line);
+        const size_t to = std::max(anchorLine, line);
+        const size_t start = m_rope.lineStart(from);
+        const size_t end = to + 1 < m_rope.lineCount() ? m_rope.lineStart(to + 1) : m_rope.lineEnd(to);
+        const bool backwards = line < anchorLine;
+        setSelection(backwards ? end : start, backwards ? start : end);
+        return;
+    }
+    setSelection(m_anchor, offset);
+}
+
+void TextView::mouseMoveEvent(QMouseEvent *event)
+{
+    if (!m_dragging || !(event->buttons() & Qt::LeftButton)) {
+        QAbstractScrollArea::mouseMoveEvent(event);
+        return;
+    }
+    m_lastMouse = event->pos();
+    extendSelectionTo(event->pos());
+
+    const QRect inside = viewport()->rect();
+    const bool outside = event->pos().y() < 0 || event->pos().y() >= inside.height()
+        || event->pos().x() < gutterWidth() || event->pos().x() >= inside.width();
+    if (outside && !m_autoScroll.isActive())
+        m_autoScroll.start();
+    else if (!outside)
+        m_autoScroll.stop();
+}
+
+void TextView::autoScrollTick()
+{
+    const QRect inside = viewport()->rect();
+    const int dy = m_lastMouse.y() < 0 ? m_lastMouse.y() : std::max(0, m_lastMouse.y() - inside.height() + 1);
+    const int dx = m_lastMouse.x() < gutterWidth() ? m_lastMouse.x() - gutterWidth()
+                                                   : std::max(0, m_lastMouse.x() - inside.width() + 1);
+    // The farther outside, the faster, in whole lines and cells.
+    if (dy)
+        verticalScrollBar()->setValue(verticalScrollBar()->value() + (dy < 0 ? -1 : 1) * (1 + std::abs(dy) / m_lineHeight));
+    if (dx)
+        horizontalScrollBar()->setValue(horizontalScrollBar()->value()
+                                        + (dx < 0 ? -1 : 1) * qRound(m_cellWidth) * (1 + std::abs(dx) / 20));
+    extendSelectionTo(m_lastMouse);
+}
+
+void TextView::mouseReleaseEvent(QMouseEvent *event)
+{
+    if (event->button() != Qt::LeftButton) {
+        QAbstractScrollArea::mouseReleaseEvent(event);
+        return;
+    }
+    m_dragging = false;
+    m_autoScroll.stop();
+    // On X11, a finished selection becomes the middle-click paste.
+    QClipboard *clipboard = QApplication::clipboard();
+    if (hasSelection() && clipboard->supportsSelection())
+        clipboard->setText(selectedText(), QClipboard::Selection);
+}
+
+void TextView::keyPressEvent(QKeyEvent *event)
+{
+    QScrollBar *vertical = verticalScrollBar();
+    QScrollBar *horizontal = horizontalScrollBar();
+    if (event->matches(QKeySequence::Copy)) {
+        copy();
+    } else if (event->matches(QKeySequence::SelectAll)) {
+        selectAll();
+    } else if (event->matches(QKeySequence::MoveToStartOfDocument)) {
+        vertical->setValue(vertical->minimum());
+        horizontal->setValue(horizontal->minimum());
+    } else if (event->matches(QKeySequence::MoveToEndOfDocument)) {
+        vertical->setValue(vertical->maximum());
+    } else {
+        switch (event->key()) {
+        case Qt::Key_Up: vertical->setValue(vertical->value() - 1); break;
+        case Qt::Key_Down: vertical->setValue(vertical->value() + 1); break;
+        case Qt::Key_PageUp: vertical->setValue(vertical->value() - std::max(1, visibleLineCount() - 1)); break;
+        case Qt::Key_PageDown: vertical->setValue(vertical->value() + std::max(1, visibleLineCount() - 1)); break;
+        case Qt::Key_Left: horizontal->setValue(horizontal->value() - horizontal->singleStep() * 4); break;
+        case Qt::Key_Right: horizontal->setValue(horizontal->value() + horizontal->singleStep() * 4); break;
+        case Qt::Key_Home: horizontal->setValue(horizontal->minimum()); break;
+        case Qt::Key_End: horizontal->setValue(horizontal->maximum()); break;
+        default: QAbstractScrollArea::keyPressEvent(event); return;
+        }
+    }
+    event->accept();
+}

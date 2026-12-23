@@ -20,7 +20,7 @@ Optional track, not decided yet. Does not block Stages 2 to 6. Weigh it against:
 - [x] Editor interface (text, modified flag, cursor) so `MainWindow` stops using Qt's document API directly (`Editor`, `PlainTextEditor`)
 - [x] `TextBuffer` library with no Qt: persistent rope (`src/text/`), line index in the tree, UTF-8 and UTF-16 positions, undo/redo with typing coalescing and groups
 - [x] Fuzz tests: buffer against a simple reference model (`tests/tst_Rope.cpp`, `tests/tst_TextBuffer.cpp`)
-- [ ] Custom read-only view: paint visible lines only, gutter, line coloring (can double as the Stage 3 diff viewer)
+- [x] Custom read-only view: paint visible lines only, gutter, line coloring (can double as the Stage 3 diff viewer)
 - [ ] Editing: cursor, selections ready for multi-cursor, undo/redo, clipboard
 - [ ] IME (preedit) support
 - [ ] Incremental highlighting (tree-sitter), parsed off the UI thread

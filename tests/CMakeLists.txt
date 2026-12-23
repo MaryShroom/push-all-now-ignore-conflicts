@@ -19,3 +19,9 @@ panic_add_test(tst_TextBuffer)
 panic_add_test(tst_Editor)
 target_link_libraries(tst_Editor PRIVATE panic_editor)
 set_tests_properties(tst_Editor PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+panic_add_test(tst_CellLayout)
+
+panic_add_test(tst_TextView)
+target_link_libraries(tst_TextView PRIVATE panic_editor)
+set_tests_properties(tst_TextView PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
