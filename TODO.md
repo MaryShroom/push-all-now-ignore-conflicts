@@ -59,11 +59,14 @@ Optional track, not decided yet. Does not block Stages 2 to 6. Weigh it against:
 - [x] Show hook output and errors clearly
 - [x] Handle missing `user.name` / `user.email`
 
-## Stage 6: Branches
-- [ ] Show current branch (and detached HEAD)
-- [ ] List local branches
-- [ ] Checkout a branch, with warning on dirty tree
-- [ ] Create a branch
+## Stage 6: Branches and merge
+- [x] Show current branch (and detached HEAD)
+- [x] List local and remote branches (click the branch name)
+- [x] Checkout a branch, with warning on dirty tree
+- [x] Create a branch (from the selection, or track a remote one)
+- [x] Delete a branch (safe delete, confirmed force for unmerged)
+- [x] Merge into the current branch (fast-forward, merge commit, or ff-only)
+- [x] Merge in progress banner, conflicts listed, abort, finish by committing with git's prepared message
 
 ## Later
 - [ ] Commit graph (lazy-loaded pages, custom-painted lanes; consider libgit2 or `git cat-file --batch`)

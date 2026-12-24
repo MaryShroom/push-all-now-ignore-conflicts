@@ -1,4 +1,5 @@
 #include "GitCli.h"
+#include "BranchName.h"
 #include "TestRepo.h"
 
 #include <QtTest>
@@ -567,8 +568,8 @@ private slots:
         repo.commitAll("c");
         GitCli git(repo.path());
 
-        QVERIFY(git.createBranch("topic", false));
-        QVERIFY(git.createBranch("feature/x", true));
+        QVERIFY(git.createBranch("topic", "", false));
+        QVERIFY(git.createBranch("feature/x", "", true));
         auto list = git.branches();
         QVERIFY(list);
         QCOMPARE(list.value().size(), 3);
@@ -579,7 +580,349 @@ private slots:
         QCOMPARE(git.status().value().branch.head, QString("topic"));
         QVERIFY(!git.checkout("nope"));
         QVERIFY(!git.checkout("--detach"));
-        QVERIFY(!git.createBranch("-x", false));
+        QVERIFY(!git.createBranch("-x", "", false));
+    }
+
+    // Two branches that both changed a.txt line 1, so merging "topic" into main conflicts.
+    static void makeConflict(TestRepo &repo)
+    {
+        repo.write("a.txt", "base\n");
+        repo.commitAll("base");
+        repo.git({"switch", "-q", "-c", "topic"});
+        repo.write("a.txt", "topic\n");
+        repo.commitAll("topic change");
+        repo.git({"switch", "-q", "main"});
+        repo.write("a.txt", "main\n");
+        repo.commitAll("main change");
+    }
+
+    void branchesKnowTheirRemoteAndHowFarApart()
+    {
+        TestRepo remote(false);
+        remote.git({"init", "--bare", "-q", "-b", "main"});
+        TestRepo repo;
+        repo.write("a.txt", "1\n");
+        repo.commitAll("one");
+        repo.git({"remote", "add", "origin", remote.path()});
+        repo.git({"push", "-q", "-u", "origin", "main"});
+        repo.write("a.txt", "2\n");
+        repo.commitAll("two");
+        repo.git({"push", "-q", "origin", "main:other"});
+        repo.git({"fetch", "-q", "origin"});
+        repo.write("a.txt", "3\n");
+        repo.commitAll("three");
+
+        GitCli git(repo.path());
+        const auto list = git.branches();
+        QVERIFY(list);
+        const GitBranch *local = nullptr;
+        const GitBranch *other = nullptr;
+        for (const GitBranch &b : list.value()) {
+            QVERIFY2(b.name != "origin/HEAD" && b.name != "origin", qPrintable(b.name));
+            if (b.name == "main")
+                local = &b;
+            if (b.name == "origin/other")
+                other = &b;
+        }
+        QVERIFY(local);
+        QVERIFY(local->current);
+        QVERIFY(!local->remote);
+        QCOMPARE(local->upstream, QString("origin/main"));
+        QCOMPARE(local->ahead, 2);
+        QCOMPARE(local->behind, 0);
+        QCOMPARE(local->subject, QString("three"));
+        QVERIFY(!local->oid.isEmpty());
+        QVERIFY(other);
+        QVERIFY(other->remote);
+        QVERIFY(other->upstream.isEmpty());
+        QVERIFY(!other->current);
+    }
+
+    void aBranchWhoseUpstreamWasDeletedIsMarked()
+    {
+        TestRepo remote(false);
+        remote.git({"init", "--bare", "-q", "-b", "main"});
+        TestRepo repo;
+        repo.write("a.txt", "1\n");
+        repo.commitAll("one");
+        repo.git({"remote", "add", "origin", remote.path()});
+        repo.git({"push", "-q", "-u", "origin", "main"});
+        repo.git({"switch", "-q", "-c", "gone"});
+        repo.git({"push", "-q", "-u", "origin", "gone"});
+        remote.git({"branch", "-q", "-D", "gone"});
+        repo.git({"fetch", "-q", "--prune", "origin"});
+
+        GitCli git(repo.path());
+        const auto all = git.branches();
+        QVERIFY(all);
+        for (const GitBranch &b : all.value()) {
+            if (b.name == "gone") {
+                QVERIFY(b.upstreamGone);
+                QCOMPARE(b.ahead, 0);
+            }
+            if (b.name == "main")
+                QVERIFY(!b.upstreamGone);
+        }
+    }
+
+    void branchOnAnEmptyRepositoryListsNothing()
+    {
+        TestRepo repo;
+        GitCli git(repo.path());
+        const auto list = git.branches();
+        QVERIFY(list);
+        QVERIFY(list.value().isEmpty());
+    }
+
+    void createBranchFromAStartPoint()
+    {
+        TestRepo repo;
+        repo.write("a.txt", "1\n");
+        repo.commitAll("one");
+        repo.write("a.txt", "2\n");
+        repo.commitAll("two");
+        GitCli git(repo.path());
+
+        QVERIFY(git.createBranch("old", "HEAD~1", true));
+        QCOMPARE(QString(repo.git({"show", "-s", "--format=%s", "HEAD"}).trimmed()), QString("one"));
+        QCOMPARE(git.status().value().branch.head, QString("old"));
+        QVERIFY(!git.createBranch("old", "", false)); // exists
+        QVERIFY(!git.createBranch("x", "no-such-commit", false));
+        QVERIFY(!git.createBranch("bad name", "", false));
+        QVERIFY(!git.createBranch("a..b", "", false));
+    }
+
+    void createBranchTrackingARemoteOne()
+    {
+        TestRepo remote(false);
+        remote.git({"init", "--bare", "-q", "-b", "main"});
+        TestRepo repo;
+        repo.write("a.txt", "1\n");
+        repo.commitAll("one");
+        repo.git({"remote", "add", "origin", remote.path()});
+        repo.git({"push", "-q", "origin", "main:feature/y"});
+        repo.git({"fetch", "-q", "origin"});
+
+        GitCli git(repo.path());
+        QVERIFY(git.createBranch("feature/y", "origin/feature/y", true));
+        QCOMPARE(git.status().value().branch.head, QString("feature/y"));
+        QCOMPARE(git.status().value().branch.upstream, QString("origin/feature/y"));
+    }
+
+    void deletingBranches()
+    {
+        TestRepo repo;
+        repo.write("a.txt", "1\n");
+        repo.commitAll("one");
+        GitCli git(repo.path());
+        QVERIFY(git.createBranch("merged", "", false));
+        QVERIFY(git.createBranch("unmerged", "", true));
+        repo.write("a.txt", "2\n");
+        repo.commitAll("only here");
+        QVERIFY(git.checkout("main"));
+
+        QVERIFY(git.deleteBranch("merged", false));
+        const auto refused = git.deleteBranch("unmerged", false);
+        QVERIFY(!refused);
+        QVERIFY2(refused.error().stderrText.contains("not fully merged"), qPrintable(refused.error().stderrText));
+        QVERIFY(git.deleteBranch("unmerged", true));
+        QVERIFY(!git.deleteBranch("main", true)); // checked out
+        QVERIFY(!git.deleteBranch("-D", false));
+        QCOMPARE(git.branches().value().size(), 1);
+    }
+
+    void checkoutRefusesWhenChangesWouldBeLost()
+    {
+        TestRepo repo;
+        repo.write("a.txt", "1\n");
+        repo.commitAll("one");
+        GitCli git(repo.path());
+        QVERIFY(git.createBranch("topic", "", true));
+        repo.write("a.txt", "2\n");
+        repo.commitAll("two");
+        QVERIFY(git.checkout("main"));
+        repo.write("a.txt", "dirty\n");
+        const auto result = git.checkout("topic");
+        QVERIFY(!result);
+        QCOMPARE(git.status().value().branch.head, QString("main"));
+        QCOMPARE(repo.git({"show", ":a.txt"}), QByteArray("1\n"));
+    }
+
+    void mergeFastForwards()
+    {
+        TestRepo repo;
+        repo.write("a.txt", "1\n");
+        repo.commitAll("one");
+        GitCli git(repo.path());
+        QVERIFY(git.createBranch("topic", "", true));
+        repo.write("b.txt", "b\n");
+        repo.commitAll("topic work");
+        QVERIFY(git.checkout("main"));
+
+        const auto result = git.merge("topic", GitMergeMode::FastForwardIfPossible, "");
+        QVERIFY(result);
+        QCOMPARE(repo.git({"rev-parse", "main"}), repo.git({"rev-parse", "topic"}));
+        QVERIFY(!git.status().value().merging);
+    }
+
+    void noFastForwardMakesAMergeCommitWithTheMessage()
+    {
+        TestRepo repo;
+        repo.write("a.txt", "1\n");
+        repo.commitAll("one");
+        GitCli git(repo.path());
+        QVERIFY(git.createBranch("topic", "", true));
+        repo.write("b.txt", "b\n");
+        repo.commitAll("topic work");
+        QVERIFY(git.checkout("main"));
+
+        QVERIFY(git.merge("topic", GitMergeMode::NoFastForward, "Join the topic"));
+        QCOMPARE(QString(repo.git({"show", "-s", "--format=%s", "HEAD"}).trimmed()), QString("Join the topic"));
+        QCOMPARE(QString(repo.git({"rev-list", "--parents", "-n1", "HEAD"}).trimmed()).split(' ').size(), 3);
+
+        // Without a message git writes its own, and never opens an editor.
+        QVERIFY(git.createBranch("t2", "", true));
+        repo.write("c.txt", "c\n");
+        repo.commitAll("t2 work");
+        QVERIFY(git.checkout("main"));
+        QVERIFY(git.merge("t2", GitMergeMode::NoFastForward, ""));
+        QVERIFY(QString(repo.git({"show", "-s", "--format=%s", "HEAD"})).contains("Merge branch 't2'"));
+    }
+
+    void fastForwardOnlyRefusesARealMerge()
+    {
+        TestRepo repo;
+        makeConflict(repo);
+        repo.git({"switch", "-q", "topic"});
+        repo.write("t.txt", "t\n");
+        repo.commitAll("more topic");
+        repo.git({"switch", "-q", "main"});
+        repo.write("m.txt", "m\n");
+        repo.commitAll("more main");
+
+        GitCli git(repo.path());
+        const auto result = git.merge("topic", GitMergeMode::FastForwardOnly, "");
+        QVERIFY(!result);
+        QVERIFY(result.error().kind != GitErrorKind::MergeConflict);
+        QVERIFY(!git.status().value().merging);
+    }
+
+    void mergingTheBranchYouAreOnIsAlreadyUpToDate()
+    {
+        TestRepo repo;
+        repo.write("a.txt", "1\n");
+        repo.commitAll("one");
+        GitCli git(repo.path());
+        QVERIFY(git.createBranch("topic", "", false));
+        const auto result = git.merge("topic", GitMergeMode::FastForwardIfPossible, "");
+        QVERIFY(result);
+        QVERIFY(result.value().stdoutText.contains("Already up to date"));
+    }
+
+    void mergeConflictLeavesTheMergeWaitingAndCanBeAborted()
+    {
+        TestRepo repo;
+        makeConflict(repo);
+        GitCli git(repo.path());
+
+        const auto result = git.merge("topic", GitMergeMode::FastForwardIfPossible, "");
+        QVERIFY(!result);
+        QCOMPARE(result.error().kind, GitErrorKind::MergeConflict);
+        QVERIFY(result.error().stderrText.contains("CONFLICT"));
+
+        auto status = git.status();
+        QVERIFY(status);
+        QVERIFY(status.value().merging);
+        QCOMPARE(status.value().entries.size(), 1);
+        QVERIFY(status.value().entries.first().unmerged);
+
+        const auto message = git.mergeMessage();
+        QVERIFY(message);
+        QVERIFY(message.value().startsWith("Merge branch 'topic'"));
+        QVERIFY(!message.value().contains('#')); // the comment lines are gone
+        QVERIFY(!message.value().endsWith('\n'));
+
+        QVERIFY(git.abortMerge());
+        status = git.status();
+        QVERIFY(!status.value().merging);
+        QVERIFY(status.value().entries.isEmpty());
+        QCOMPARE(repo.git({"show", "HEAD:a.txt"}), QByteArray("main\n"));
+        QVERIFY(git.mergeMessage().value().isEmpty());
+    }
+
+    void aConflictedMergeCanBeFinishedWithACommit()
+    {
+        TestRepo repo;
+        makeConflict(repo);
+        GitCli git(repo.path());
+        QVERIFY(!git.merge("topic", GitMergeMode::FastForwardIfPossible, ""));
+
+        repo.write("a.txt", "both\n");
+        QVERIFY(git.stage({"a.txt"}));
+        const QString message = git.mergeMessage().value();
+        QVERIFY(git.commit(message, false));
+        QVERIFY(!git.status().value().merging);
+        QCOMPARE(QString(repo.git({"rev-list", "--parents", "-n1", "HEAD"}).trimmed()).split(' ').size(), 3);
+    }
+
+    void mergeRefusesToStartOverLocalChangesItWouldTouch()
+    {
+        TestRepo repo;
+        repo.write("a.txt", "1\n");
+        repo.commitAll("one");
+        GitCli git(repo.path());
+        QVERIFY(git.createBranch("topic", "", true));
+        repo.write("a.txt", "2\n");
+        repo.commitAll("topic");
+        QVERIFY(git.checkout("main"));
+        repo.write("a.txt", "dirty\n");
+
+        const auto result = git.merge("topic", GitMergeMode::FastForwardIfPossible, "");
+        QVERIFY(!result);
+        QCOMPARE(result.error().kind, GitErrorKind::CommandFailed);
+        QVERIFY(!git.status().value().merging);
+        QCOMPARE(repo.git({"show", ":a.txt"}), QByteArray("1\n"));
+    }
+
+    void mergeAndBranchNamesCannotBeOptions()
+    {
+        TestRepo repo;
+        repo.write("a.txt", "1\n");
+        repo.commitAll("one");
+        GitCli git(repo.path());
+        QVERIFY(!git.merge("--abort", GitMergeMode::FastForwardIfPossible, ""));
+        QVERIFY(!git.merge("", GitMergeMode::FastForwardIfPossible, ""));
+        QVERIFY(!git.checkout(""));
+        QVERIFY(!git.deleteBranch("", true));
+    }
+
+    void abortWithoutAMergeFails()
+    {
+        TestRepo repo;
+        repo.write("a.txt", "1\n");
+        repo.commitAll("one");
+        GitCli git(repo.path());
+        QVERIFY(!git.abortMerge());
+    }
+
+    void branchNameCheckAgreesWithGit()
+    {
+        // Git allows a branch called "@", but it is another name for HEAD, so we do not.
+        QVERIFY(!gitBranchNameProblem("@").isEmpty());
+        const QStringList names = {
+            "main", "feature/x", "a.b", "a-b", "a_b", "x1", "ünï", "日本", "a@b", "HEAD", "-x", "--detach", "",
+            "a b", "a..b", "a~1", "a^", "a:b", "a?", "a*", "a[", "a\\b", "a//b", "/a", "a/", "a.", ".a", "a/.b",
+            "a.lock", "a/b.lock", "a@{b", "a\tb", "a\x7f", "a/b/c", "a/-b", "ends.lock/x", "{x}", "a{b", "@{",
+            "a...", "a/./b", "x@{u}"};
+        for (const QString &name : names) {
+            QProcess process;
+            process.start("git", {"check-ref-format", "--branch", name});
+            process.waitForFinished(10000);
+            const bool gitSays = process.exitCode() == 0;
+            const bool weSay = gitBranchNameProblem(name).isEmpty();
+            QVERIFY2(gitSays == weSay, qPrintable(QStringLiteral("name '%1': git %2, we %3")
+                                                      .arg(name, gitSays ? "accepts" : "rejects", weSay ? "accept" : "reject")));
+        }
     }
 
     void workTreeDirectoriesSkipIgnored()

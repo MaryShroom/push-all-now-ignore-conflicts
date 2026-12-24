@@ -6,6 +6,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMenu>
+#include <QPushButton>
 #include <QScrollBar>
 #include <QToolButton>
 #include <QTreeWidget>
@@ -55,9 +56,26 @@ QColor letterColor(QChar letter)
 
 GitPanel::GitPanel(QWidget *parent) : QWidget(parent)
 {
-    m_branch = new QLabel(this);
-    m_branch->setMargin(4);
+    m_branch = new QPushButton(this);
+    m_branch->setFlat(true);
+    m_branch->setStyleSheet(QStringLiteral("text-align: left; padding: 4px 6px;"));
     m_branch->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred); // long names get cut
+    m_branch->setCursor(Qt::PointingHandCursor);
+    connect(m_branch, &QPushButton::clicked, this, [this] { emit branchesRequested(); });
+
+    m_mergeBanner = new QWidget(this);
+    auto *bannerLayout = new QHBoxLayout(m_mergeBanner);
+    bannerLayout->setContentsMargins(6, 2, 4, 2);
+    m_mergeText = new QLabel(m_mergeBanner);
+    m_mergeText->setWordWrap(true);
+    auto *abortMerge = new QPushButton(QStringLiteral("Abort merge"), m_mergeBanner);
+    connect(abortMerge, &QPushButton::clicked, this, [this] { emit abortMergeRequested(); });
+    bannerLayout->addWidget(m_mergeText, 1);
+    bannerLayout->addWidget(abortMerge);
+    m_mergeBanner->setAttribute(Qt::WA_StyledBackground, true);
+    m_mergeBanner->setStyleSheet(QStringLiteral("QWidget#mergeBanner { background: rgba(217,154,58,70); }"));
+    m_mergeBanner->setObjectName(QStringLiteral("mergeBanner"));
+    m_mergeBanner->hide();
 
     m_message = new QLabel(this);
     m_message->setAlignment(Qt::AlignCenter);
@@ -132,6 +150,7 @@ GitPanel::GitPanel(QWidget *parent) : QWidget(parent)
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
     layout->addWidget(m_branch);
+    layout->addWidget(m_mergeBanner);
     layout->addWidget(m_buttons);
     layout->addWidget(m_message, 1);
     layout->addWidget(m_tree, 1);
@@ -225,8 +244,9 @@ void GitPanel::showList(bool list)
 void GitPanel::showMessage(const QString &text)
 {
     m_shown.reset();
-    m_branch->clear();
+    m_branch->setText(QString());
     m_branch->hide();
+    m_mergeBanner->hide();
     m_message->setText(text);
     m_tree->clear();
     showList(false);
@@ -259,8 +279,16 @@ void GitPanel::showStatus(const GitStatus &status)
     m_shown = status;
 
     m_branch->setText(branchText(status.branch));
-    m_branch->setToolTip(m_branch->text());
+    m_branch->setToolTip(QStringLiteral("%1\nClick to switch, create or merge branches").arg(m_branch->text()));
     m_branch->show();
+
+    int conflicts = 0;
+    for (const GitStatusEntry &entry : status.entries)
+        conflicts += entry.unmerged ? 1 : 0;
+    m_mergeText->setText(conflicts > 0
+                             ? QStringLiteral("Merge in progress: %1 file(s) with conflicts").arg(conflicts)
+                             : QStringLiteral("Merge in progress: commit to finish it"));
+    m_mergeBanner->setVisible(status.merging);
 
     if (status.entries.isEmpty()) {
         m_message->setText(QStringLiteral("No changes"));

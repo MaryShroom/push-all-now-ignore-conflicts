@@ -39,8 +39,14 @@ public:
                                 std::stop_token stop = {}) override;
     GitResult<QList<GitBranch>> branches(std::stop_token stop = {}) override;
     GitResult<GitOutput> checkout(const QString &branch, std::stop_token stop = {}) override;
-    GitResult<GitOutput> createBranch(const QString &name, bool checkoutAfter,
+    GitResult<GitOutput> createBranch(const QString &name, const QString &startPoint,
+                                      bool checkoutAfter, std::stop_token stop = {}) override;
+    GitResult<GitOutput> deleteBranch(const QString &name, bool force,
                                       std::stop_token stop = {}) override;
+    GitResult<GitOutput> merge(const QString &branch, GitMergeMode mode, const QString &message,
+                               std::stop_token stop = {}) override;
+    GitResult<GitOutput> abortMerge(std::stop_token stop = {}) override;
+    GitResult<QString> mergeMessage(std::stop_token stop = {}) override;
 
 private:
     struct Raw {
@@ -59,8 +65,11 @@ private:
     GitResult<GitOutput> execForOutput(const QStringList &args, const QByteArray *input,
                                        std::stop_token stop);
     GitResult<QString> ensureRoot(std::stop_token stop);
+    // The .git folder (for a worktree or submodule, its own), cached.
+    GitResult<QString> ensureGitDir(std::stop_token stop);
 
     QString m_workDir;
     QString m_program;
     QString m_root; // cached by ensureRoot()
+    QString m_gitDir; // cached by ensureGitDir()
 };

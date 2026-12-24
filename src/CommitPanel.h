@@ -23,7 +23,9 @@ public:
 
     // From each status refresh. `canAmend` is false before the first commit.
     // `amendsPublished` warns that the last commit is already on the upstream.
-    void setState(int stagedFiles, bool canAmend, bool amendsPublished, int conflicts);
+    // `merging`: a merge is waiting to be finished. Committing concludes it, even
+    // with nothing staged, and amending is not possible.
+    void setState(int stagedFiles, bool canAmend, bool amendsPublished, int conflicts, bool merging = false);
 
     // Disables everything while git works.
     void setBusy(bool busy);
@@ -35,6 +37,8 @@ public:
 
     // The message of the commit being amended, answering lastMessageRequested().
     void setAmendMessage(const QString &text);
+    // The message git prepared for the merge, answering mergeMessageRequested().
+    void setMergeMessage(const QString &text);
 
     // Shows what git printed. `success` picks the heading and the color.
     void showResult(bool success, const QString &heading, const QString &details);
@@ -52,6 +56,9 @@ signals:
     // Amend was switched on with an empty box: send the last message back
     // through setAmendMessage().
     void lastMessageRequested();
+    // A merge just began and the box is empty: send git's merge message back
+    // through setMergeMessage().
+    void mergeMessageRequested();
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -73,7 +80,9 @@ private:
     int m_conflicts = 0;
     bool m_canAmend = false;
     bool m_amendsPublished = false;
+    bool m_merging = false;
     bool m_busy = false;
     QString m_draft;         // what was typed before Amend filled the box
     QString m_loadedMessage; // the last commit's message, while it is in the box
+    QString m_mergeLoaded;   // the merge message, while it is in the box
 };

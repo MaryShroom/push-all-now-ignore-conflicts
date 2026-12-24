@@ -1,0 +1,212 @@
+#include "BranchDialog.h"
+
+#include <QComboBox>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QPushButton>
+#include <QSignalSpy>
+#include <QtTest>
+
+Q_DECLARE_METATYPE(GitMergeMode)
+
+namespace {
+GitBranch local(const QString &name, bool current = false)
+{
+    GitBranch b;
+    b.name = name;
+    b.current = current;
+    b.oid = "abc1234";
+    b.subject = "subject of " + name;
+    return b;
+}
+GitBranch remote(const QString &name)
+{
+    GitBranch b = local(name);
+    b.remote = true;
+    return b;
+}
+
+QPushButton *button(QWidget &w, const QString &startsWith)
+{
+    for (auto *b : w.findChildren<QPushButton *>()) {
+        if (b->text().startsWith(startsWith))
+            return b;
+    }
+    return nullptr;
+}
+} // namespace
+
+class tst_BranchDialog : public QObject
+{
+    Q_OBJECT
+
+    static QList<GitBranch> sample()
+    {
+        return {local("main", true), local("feature/login"), local("fix"), remote("origin/main"),
+                remote("origin/feature/login"), remote("origin/only-remote")};
+    }
+
+private slots:
+    void initTestCase()
+    {
+        qRegisterMetaType<GitMergeMode>();
+    }
+
+    void listsLocalThenRemoteAndSelectsAFirstBranch()
+    {
+        BranchDialog dialog(sample());
+        dialog.show();
+        QCOMPARE(dialog.visibleBranchCount(), 6);
+        QVERIFY(!dialog.selectedName().isEmpty());
+        QVERIFY(dialog.select("origin/fix") == false);
+        QVERIFY(dialog.select("fix"));
+        QCOMPARE(dialog.selectedName(), QString("fix"));
+    }
+
+    void filterNarrowsTheListAndKeepsASurvivingSelection()
+    {
+        BranchDialog dialog(sample());
+        dialog.show();
+        QVERIFY(dialog.select("feature/login"));
+        dialog.setFilter("LOGIN");
+        QCOMPARE(dialog.visibleBranchCount(), 2);
+        QCOMPARE(dialog.selectedName(), QString("feature/login"));
+        dialog.setFilter("zzz");
+        QCOMPARE(dialog.visibleBranchCount(), 0);
+        QVERIFY(dialog.selectedName().isEmpty());
+        QVERIFY(!button(dialog, "Switch")->isEnabled());
+        dialog.setFilter("");
+        QCOMPARE(dialog.visibleBranchCount(), 6);
+    }
+
+    void switchingToTheCurrentBranchIsNotOffered()
+    {
+        BranchDialog dialog(sample());
+        dialog.show();
+        QVERIFY(dialog.select("main"));
+        QVERIFY(!button(dialog, "Switch")->isEnabled());
+        QVERIFY(!button(dialog, "Merge")->isEnabled());
+        QVERIFY(!button(dialog, "Delete")->isEnabled());
+    }
+
+    void switchToALocalBranch()
+    {
+        BranchDialog dialog(sample());
+        dialog.show();
+        QSignalSpy spy(&dialog, &BranchDialog::switchRequested);
+        QVERIFY(dialog.select("fix"));
+        button(dialog, "Switch")->click();
+        QCOMPARE(spy.count(), 1);
+        QCOMPARE(spy.first().first().toString(), QString("fix"));
+        QVERIFY(!dialog.isVisible()); // it closes once it has handed over
+    }
+
+    void aRemoteBranchWithALocalTwinSwitchesToTheTwin()
+    {
+        BranchDialog dialog(sample());
+        dialog.show();
+        QSignalSpy sw(&dialog, &BranchDialog::switchRequested);
+        QSignalSpy create(&dialog, &BranchDialog::createRequested);
+        QVERIFY(dialog.select("origin/feature/login"));
+        button(dialog, "Switch")->click();
+        QCOMPARE(create.count(), 0);
+        QCOMPARE(sw.count(), 1);
+        QCOMPARE(sw.first().first().toString(), QString("feature/login"));
+    }
+
+    void aRemoteOnlyBranchBecomesATrackingLocalOne()
+    {
+        BranchDialog dialog(sample());
+        dialog.show();
+        QSignalSpy sw(&dialog, &BranchDialog::switchRequested);
+        QSignalSpy create(&dialog, &BranchDialog::createRequested);
+        QVERIFY(dialog.select("origin/only-remote"));
+        button(dialog, "Switch")->click();
+        QCOMPARE(sw.count(), 0);
+        QCOMPARE(create.count(), 1);
+        QCOMPARE(create.first().at(0).toString(), QString("only-remote"));
+        QCOMPARE(create.first().at(1).toString(), QString("origin/only-remote"));
+        QCOMPARE(create.first().at(2).toBool(), true);
+    }
+
+    void deleteOnlyForOtherLocalBranches()
+    {
+        BranchDialog dialog(sample());
+        dialog.show();
+        QVERIFY(dialog.select("origin/main"));
+        QVERIFY(!button(dialog, "Delete")->isEnabled());
+        QSignalSpy spy(&dialog, &BranchDialog::deleteRequested);
+        QVERIFY(dialog.select("fix"));
+        QVERIFY(button(dialog, "Delete")->isEnabled());
+        button(dialog, "Delete")->click();
+        QCOMPARE(spy.count(), 1);
+        QCOMPARE(spy.first().first().toString(), QString("fix"));
+    }
+
+    void newBranchNameIsCheckedWhileTyping()
+    {
+        BranchDialog dialog(sample());
+        dialog.show();
+        auto *name = dialog.findChild<QLineEdit *>(QString(), Qt::FindChildrenRecursively);
+        QList<QLineEdit *> edits = dialog.findChildren<QLineEdit *>();
+        QLineEdit *newName = nullptr;
+        for (auto *e : edits) {
+            if (e->placeholderText() == "New branch name")
+                newName = e;
+        }
+        Q_UNUSED(name);
+        QVERIFY(newName);
+        QPushButton *create = button(dialog, "Create");
+        QVERIFY(!create->isEnabled()); // nothing typed
+
+        for (const char *bad : {"a b", "-x", "a..b", "HEAD", "fix", "x.lock"}) {
+            newName->setText(bad);
+            QVERIFY2(!create->isEnabled(), bad);
+            QVERIFY2(!dialog.createProblem().isEmpty(), bad);
+        }
+        newName->setText("good/name");
+        QVERIFY(dialog.createProblem().isEmpty());
+        QVERIFY(create->isEnabled());
+    }
+
+    void createStartsAtTheSelectedBranchAndCanStayPut()
+    {
+        BranchDialog dialog(sample());
+        dialog.show();
+        QSignalSpy spy(&dialog, &BranchDialog::createRequested);
+        QLineEdit *newName = nullptr;
+        for (auto *e : dialog.findChildren<QLineEdit *>()) {
+            if (e->placeholderText() == "New branch name")
+                newName = e;
+        }
+        QVERIFY(newName);
+        QVERIFY(dialog.select("fix"));
+        newName->setText("topic");
+        QPushButton *create = button(dialog, "Create and switch");
+        QVERIFY(create);
+        create->click();
+        QCOMPARE(spy.count(), 1);
+        QCOMPARE(spy.first().at(0).toString(), QString("topic"));
+        QCOMPARE(spy.first().at(1).toString(), QString("fix"));
+        QCOMPARE(spy.first().at(2).toBool(), true);
+    }
+
+    void mergeOptionsDialogReportsItsChoices()
+    {
+        MergeOptionsDialog dialog("topic", "main");
+        QCOMPARE(dialog.mode(), GitMergeMode::FastForwardIfPossible);
+        QVERIFY(dialog.message().isEmpty());
+        auto *combo = dialog.findChild<QComboBox *>();
+        QVERIFY(combo);
+        combo->setCurrentIndex(1);
+        QCOMPARE(dialog.mode(), GitMergeMode::NoFastForward);
+        dialog.findChild<QLineEdit *>()->setText("  Join topic  ");
+        QCOMPARE(dialog.message(), QString("Join topic"));
+        combo->setCurrentIndex(2);
+        QCOMPARE(dialog.mode(), GitMergeMode::FastForwardOnly);
+        QVERIFY(dialog.message().isEmpty()); // a fast-forward has no message
+    }
+};
+
+QTEST_MAIN(tst_BranchDialog)
+#include "tst_BranchDialog.moc"

@@ -1,5 +1,6 @@
 #include "MainWindow.h"
 
+#include "BranchDialog.h"
 #include "Editor.h"
 #include "CommitPanel.h"
 #include "DiffView.h"
@@ -146,6 +147,7 @@ void MainWindow::startRepoSession()
         m_commitPanel->hide();
     });
     connect(m_session, &RepoSession::statusReady, this, [this](const GitStatus &status) {
+        m_lastStatus = status;
         m_gitPanel->showStatus(status);
         updateCommitPanel(status);
         if (m_diffView)
@@ -507,8 +509,140 @@ void MainWindow::updateCommitPanel(const GitStatus &status)
     }
     const bool canAmend = !status.branch.oid.isEmpty();
     const bool published = canAmend && !status.branch.upstream.isEmpty() && status.branch.ahead == 0;
-    m_commitPanel->setState(staged, canAmend, published, conflicts);
+    m_commitPanel->setState(staged, canAmend, published, conflicts, status.merging);
     m_commitPanel->show();
+}
+
+bool MainWindow::confirmDirtyTree(const QString &action)
+{
+    int changed = 0;
+    for (const GitStatusEntry &entry : m_lastStatus.entries)
+        changed += entry.untracked ? 0 : 1; // new files never get in the way of a switch
+    if (changed == 0)
+        return true;
+    QMessageBox box(QMessageBox::Warning, action,
+                    QStringLiteral("%1 file(s) have changes that are not committed.\n"
+                                   "Git will refuse if they are in the way, and may carry them over if not.")
+                        .arg(changed),
+                    QMessageBox::NoButton, this);
+    QPushButton *go = box.addButton(QStringLiteral("Go on"), QMessageBox::AcceptRole);
+    box.addButton(QMessageBox::Cancel);
+    box.setDefaultButton(QMessageBox::Cancel);
+    box.exec();
+    return box.clickedButton() == go;
+}
+
+void MainWindow::runBranchCommand(const QString &heading,
+                                  std::function<GitResult<GitOutput>(GitBackend &, std::stop_token)> work,
+                                  std::function<void(const GitResult<GitOutput> &)> after)
+{
+    if (!m_session || !m_session->runner())
+        return;
+    m_session->runner()->submit(std::move(work), this,
+                                [this, heading, after = std::move(after)](GitResult<GitOutput> result) {
+        if (result) {
+            const GitOutput &out = result.value();
+            QString details = out.stdoutText.trimmed();
+            if (!out.stderrText.trimmed().isEmpty())
+                details += (details.isEmpty() ? QString() : QStringLiteral("\n")) + out.stderrText.trimmed();
+            m_commitPanel->showResult(true, heading, details);
+            statusBar()->showMessage(heading, 5000);
+        } else if (result.error().kind != GitErrorKind::Cancelled) {
+            const GitError &error = result.error();
+            const QString details = error.stderrText.trimmed().isEmpty() ? error.message : error.stderrText.trimmed();
+            if (error.kind == GitErrorKind::MergeConflict)
+                m_commitPanel->showResult(false, QStringLiteral("Merge stopped on conflicts"),
+                                          details + QStringLiteral("\n\nFix the files under Merge Conflicts, stage them and commit, or abort the merge."));
+            else
+                m_commitPanel->showResult(false, heading + QStringLiteral(" failed"), details);
+        }
+        if (after)
+            after(result);
+        if (m_session)
+            m_session->refresh();
+    });
+}
+
+void MainWindow::openBranches()
+{
+    if (!m_session || !m_session->runner())
+        return;
+    m_session->runner()->submit(
+        [](GitBackend &git, std::stop_token stop) { return git.branches(stop); }, this,
+        [this](GitResult<QList<GitBranch>> result) {
+            if (!result) {
+                if (result.error().kind != GitErrorKind::Cancelled)
+                    statusBar()->showMessage(QStringLiteral("Could not list branches: %1").arg(result.error().message), 8000);
+                return;
+            }
+            auto *dialog = new BranchDialog(result.value(), this);
+            dialog->setAttribute(Qt::WA_DeleteOnClose);
+            connect(dialog, &BranchDialog::switchRequested, this, [this](const QString &name) {
+                if (!confirmDirtyTree(QStringLiteral("Switch to %1").arg(name)))
+                    return;
+                runBranchCommand(QStringLiteral("Switched to %1").arg(name),
+                                 [name](GitBackend &git, std::stop_token stop) { return git.checkout(name, stop); });
+            });
+            connect(dialog, &BranchDialog::createRequested, this,
+                    [this](const QString &name, const QString &start, bool switchAfter) {
+                        if (switchAfter && !confirmDirtyTree(QStringLiteral("Switch to %1").arg(name)))
+                            return;
+                        runBranchCommand(switchAfter ? QStringLiteral("Created %1 and switched to it").arg(name)
+                                                     : QStringLiteral("Created %1").arg(name),
+                                         [name, start, switchAfter](GitBackend &git, std::stop_token stop) {
+                                             return git.createBranch(name, start, switchAfter, stop);
+                                         });
+                    });
+            connect(dialog, &BranchDialog::mergeRequested, this,
+                    [this](const QString &branch, GitMergeMode mode, const QString &message) {
+                        if (!confirmDirtyTree(QStringLiteral("Merge %1").arg(branch)))
+                            return;
+                        runBranchCommand(QStringLiteral("Merged %1").arg(branch),
+                                         [branch, mode, message](GitBackend &git, std::stop_token stop) {
+                                             return git.merge(branch, mode, message, stop);
+                                         });
+                    });
+            connect(dialog, &BranchDialog::deleteRequested, this, [this](const QString &name) { deleteBranch(name); });
+            dialog->open();
+        });
+}
+
+void MainWindow::deleteBranch(const QString &name)
+{
+    runBranchCommand(
+        QStringLiteral("Deleted %1").arg(name),
+        [name](GitBackend &git, std::stop_token stop) { return git.deleteBranch(name, false, stop); },
+        [this, name](const GitResult<GitOutput> &result) {
+            if (result || !result.error().stderrText.contains(QLatin1String("not fully merged")))
+                return;
+            QMessageBox box(QMessageBox::Warning, QStringLiteral("Delete %1?").arg(name),
+                            QStringLiteral("%1 has commits that are not in any other branch.\n"
+                                           "They will be hard to find again.").arg(name),
+                            QMessageBox::NoButton, this);
+            QPushButton *force = box.addButton(QStringLiteral("Delete anyway"), QMessageBox::DestructiveRole);
+            box.addButton(QMessageBox::Cancel);
+            box.setDefaultButton(QMessageBox::Cancel);
+            box.exec();
+            if (box.clickedButton() == force)
+                runBranchCommand(QStringLiteral("Deleted %1").arg(name),
+                                 [name](GitBackend &git, std::stop_token stop) { return git.deleteBranch(name, true, stop); });
+        });
+}
+
+void MainWindow::abortMerge()
+{
+    QMessageBox box(QMessageBox::Warning, QStringLiteral("Abort the merge?"),
+                    QStringLiteral("Files go back to how they were before the merge started.\n"
+                                   "Conflict fixes you made are lost."),
+                    QMessageBox::NoButton, this);
+    QPushButton *abort = box.addButton(QStringLiteral("Abort merge"), QMessageBox::DestructiveRole);
+    box.addButton(QMessageBox::Cancel);
+    box.setDefaultButton(QMessageBox::Cancel);
+    box.exec();
+    if (box.clickedButton() != abort)
+        return;
+    runBranchCommand(QStringLiteral("Merge aborted"),
+                     [](GitBackend &git, std::stop_token stop) { return git.abortMerge(stop); });
 }
 
 void MainWindow::startCommit(const QString &message, bool amend, std::optional<NewIdentity> identity)
@@ -716,6 +850,19 @@ void MainWindow::createGitPanel()
                     m_commitPanel->setAmendMessage(result.value());
             });
     });
+
+    connect(m_commitPanel, &CommitPanel::mergeMessageRequested, this, [this] {
+        if (!m_session || !m_session->runner())
+            return;
+        m_session->runner()->submit(
+            [](GitBackend &git, std::stop_token stop) { return git.mergeMessage(stop); }, this,
+            [this](GitResult<QString> result) {
+                if (result)
+                    m_commitPanel->setMergeMessage(result.value());
+            });
+    });
+    connect(m_gitPanel, &GitPanel::branchesRequested, this, [this] { openBranches(); });
+    connect(m_gitPanel, &GitPanel::abortMergeRequested, this, [this] { abortMerge(); });
 
     auto *gitColumn = new QWidget(this);
     auto *column = new QVBoxLayout(gitColumn);

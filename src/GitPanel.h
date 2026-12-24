@@ -8,6 +8,7 @@
 #include <optional>
 
 class QLabel;
+class QPushButton;
 class QMenu;
 class QToolButton;
 class QTreeWidget;
@@ -37,6 +38,11 @@ signals:
     // Tracked files get their changes thrown away. Untracked files get deleted.
     void discardRequested(const QStringList &trackedPaths, const QStringList &untrackedPaths);
 
+    // The branch name was clicked.
+    void branchesRequested();
+    // "Abort merge" was clicked while a merge waits to be finished.
+    void abortMergeRequested();
+
 private:
     enum Group { Conflicts, Staged, Unstaged, Untracked, GroupCount };
 
@@ -55,7 +61,9 @@ private:
     void showList(bool list);
     static QString branchText(const GitBranchInfo &branch);
 
-    QLabel *m_branch = nullptr;
+    QPushButton *m_branch = nullptr; // shows the branch, opens the branch list
+    QWidget *m_mergeBanner = nullptr;
+    QLabel *m_mergeText = nullptr;
     QLabel *m_message = nullptr;
     QTreeWidget *m_tree = nullptr;
     QWidget *m_buttons = nullptr;

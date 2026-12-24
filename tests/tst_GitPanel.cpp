@@ -1,5 +1,7 @@
 #include "GitPanel.h"
 
+#include <QLabel>
+#include <QPushButton>
 #include <QSignalSpy>
 #include <QToolButton>
 #include <QTreeWidget>
@@ -272,6 +274,59 @@ private slots:
         panel.showMessage("Not a git repository");
         for (auto *b : panel.findChildren<QToolButton *>())
             QVERIFY(!b->isVisible());
+    }
+
+    void branchButtonAndMergeBanner()
+    {
+        GitPanel panel;
+        panel.resize(300, 400);
+        panel.show();
+        QSignalSpy branches(&panel, &GitPanel::branchesRequested);
+        QSignalSpy abort(&panel, &GitPanel::abortMergeRequested);
+
+        QPushButton *branch = nullptr;
+        QPushButton *abortButton = nullptr;
+        GitStatus status;
+        status.branch.head = "main";
+        status.entries << entry("a.txt", GitFileState::Modified, GitFileState::Unmodified);
+        panel.showStatus(status);
+        for (auto *b : panel.findChildren<QPushButton *>()) {
+            if (b->text().startsWith("main"))
+                branch = b;
+            if (b->text() == "Abort merge")
+                abortButton = b;
+        }
+        QVERIFY(branch);
+        QVERIFY(abortButton);
+        QVERIFY(!abortButton->isVisible()); // no merge, no banner
+        branch->click();
+        QCOMPARE(branches.count(), 1);
+
+        GitStatusEntry conflict;
+        conflict.path = "c.txt";
+        conflict.unmerged = true;
+        status.entries << conflict;
+        status.merging = true;
+        panel.showStatus(status);
+        QVERIFY(abortButton->isVisible());
+        QLabel *banner = panel.findChild<QWidget *>("mergeBanner")->findChild<QLabel *>();
+        QVERIFY(banner->text().contains("1 file(s) with conflicts"));
+        abortButton->click();
+        QCOMPARE(abort.count(), 1);
+
+        status.entries.removeLast();
+        panel.showStatus(status);
+        QVERIFY(banner->text().contains("commit to finish"));
+
+        status.merging = false;
+        panel.showStatus(status);
+        QVERIFY(!abortButton->isVisible());
+
+        status.merging = true;
+        panel.showStatus(status);
+        panel.showMessage("Not a git repository");
+        QVERIFY(!abortButton->isVisible());
+        QVERIFY(!branch->isVisible());
     }
 };
 

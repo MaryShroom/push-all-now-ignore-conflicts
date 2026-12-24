@@ -18,6 +18,7 @@ enum class GitErrorKind {
     InvalidOutput,
     Cancelled,
     IdentityMissing, // git does not know user.name or user.email
+    MergeConflict,   // a merge stopped on conflicts; the repository is now mid-merge
 };
 
 struct GitError {
@@ -99,13 +100,29 @@ struct GitBranchInfo {
 struct GitStatus {
     GitBranchInfo branch;
     QList<GitStatusEntry> entries;
+    bool merging = false; // a merge is waiting to be finished or aborted
 
     bool operator==(const GitStatus &) const = default;
 };
 
 struct GitBranch {
-    QString name;
+    QString name;     // "main", or "origin/main" for a remote-tracking branch
     bool current = false;
+    bool remote = false;
+    QString upstream; // local branches only, empty when none
+    int ahead = 0;
+    int behind = 0;
+    bool upstreamGone = false; // the upstream branch was deleted on the remote
+    QString oid;      // abbreviated commit id
+    QString subject;  // first line of the latest commit message
+
+    bool operator==(const GitBranch &) const = default;
+};
+
+enum class GitMergeMode {
+    FastForwardIfPossible, // git's default: no merge commit when none is needed
+    NoFastForward,         // always make a merge commit
+    FastForwardOnly,       // refuse unless it can fast-forward
 };
 
 enum class GitDiffSide {

@@ -1,7 +1,10 @@
 #include "GitCli.h"
 
+#include "BranchName.h"
 #include "GitStatusParser.h"
 
+#include <QFile>
+#include <QFileInfo>
 #include <QSet>
 
 #include <cerrno>
@@ -135,11 +138,13 @@ QStringList withPaths(QStringList args, const QStringList &paths)
     return args;
 }
 
-// A branch name starting with '-' would be read as an option.
-bool badBranchName(const QString &name)
+// A name git would refuse, or one that would be read as an option.
+GitError badBranchName(const QString &name)
 {
-    return name.isEmpty() || name.startsWith(QLatin1Char('-'));
+    const QString problem = gitBranchNameProblem(name);
+    return makeError(GitErrorKind::CommandFailed, problem.isEmpty() ? QString() : QStringLiteral("Invalid branch name: %1").arg(problem));
 }
+bool isBad(const GitError &error) { return !error.message.isEmpty(); }
 
 } // namespace
 
@@ -417,7 +422,31 @@ GitResult<GitStatus> GitCli::status(std::stop_token stop)
              true, nullptr, stop);
     if (!result)
         return result.error();
-    return parseStatusV2(result.value().out);
+    GitResult<GitStatus> status = parseStatusV2(result.value().out);
+    if (status) {
+        // git status does not say that a merge is waiting, but MERGE_HEAD does.
+        const GitResult<QString> gitDir = ensureGitDir(stop);
+        if (gitDir)
+            status.value().merging = QFileInfo::exists(gitDir.value() + QStringLiteral("/MERGE_HEAD"));
+    }
+    return status;
+}
+
+GitResult<QString> GitCli::ensureGitDir(std::stop_token stop)
+{
+    if (!m_gitDir.isEmpty())
+        return m_gitDir;
+    GitResult<Raw> result = exec({QStringLiteral("rev-parse"), QStringLiteral("--absolute-git-dir")},
+                                 true, nullptr, stop);
+    if (!result)
+        return result.error();
+    QByteArray out = result.value().out;
+    while (out.endsWith('\n') || out.endsWith('\r'))
+        out.chop(1);
+    if (out.isEmpty())
+        return makeError(GitErrorKind::InvalidOutput, QStringLiteral("git did not print a git directory"));
+    m_gitDir = QString::fromUtf8(out);
+    return m_gitDir;
 }
 
 GitResult<QStringList> GitCli::workTreeDirectories(std::stop_token stop)
@@ -596,22 +625,50 @@ GitResult<GitOutput> GitCli::commit(const QString &message, bool amend, std::sto
 
 GitResult<QList<GitBranch>> GitCli::branches(std::stop_token stop)
 {
+    // Fields are separated by 0x1f, which cannot occur in a ref name or a subject line.
     GitResult<Raw> result =
         exec({QStringLiteral("for-each-ref"),
-              QStringLiteral("--format=%(HEAD)%09%(refname:short)"),
-              QStringLiteral("refs/heads")},
+              QStringLiteral("--format=%(HEAD)%1f%(refname)%1f%(upstream:short)%1f"
+                             "%(upstream:track,nobracket)%1f%(objectname:short)%1f%(contents:subject)"),
+              QStringLiteral("refs/heads"), QStringLiteral("refs/remotes")},
              true, nullptr, stop);
     if (!result)
         return result.error();
 
+    const QString localPrefix = QStringLiteral("refs/heads/");
+    const QString remotePrefix = QStringLiteral("refs/remotes/");
     QList<GitBranch> list;
     for (const QByteArray &line : result.value().out.split('\n')) {
-        const qsizetype tab = line.indexOf('\t');
-        if (tab < 0)
+        const QList<QByteArray> fields = line.split('\x1f');
+        if (fields.size() < 6)
             continue;
+        const QString ref = QString::fromUtf8(fields[1]);
         GitBranch branch;
-        branch.current = line.left(tab) == "*";
-        branch.name = QString::fromUtf8(line.mid(tab + 1));
+        if (ref.startsWith(localPrefix)) {
+            branch.name = ref.mid(localPrefix.size());
+        } else if (ref.startsWith(remotePrefix)) {
+            branch.name = ref.mid(remotePrefix.size());
+            branch.remote = true;
+            if (branch.name.endsWith(QLatin1String("/HEAD")))
+                continue; // "origin/HEAD" only points at another branch
+        } else {
+            continue;
+        }
+        branch.current = fields[0] == "*";
+        branch.upstream = QString::fromUtf8(fields[2]);
+        const QString track = QString::fromUtf8(fields[3]);
+        if (track == QLatin1String("gone")) {
+            branch.upstreamGone = true;
+        } else {
+            for (const QString &part : track.split(QLatin1String(", "))) {
+                if (part.startsWith(QLatin1String("ahead ")))
+                    branch.ahead = part.mid(6).toInt();
+                else if (part.startsWith(QLatin1String("behind ")))
+                    branch.behind = part.mid(7).toInt();
+            }
+        }
+        branch.oid = QString::fromLatin1(fields[4]);
+        branch.subject = QString::fromUtf8(fields[5]);
         list.append(std::move(branch));
     }
     return list;
@@ -619,18 +676,102 @@ GitResult<QList<GitBranch>> GitCli::branches(std::stop_token stop)
 
 GitResult<GitOutput> GitCli::checkout(const QString &branch, std::stop_token stop)
 {
-    if (badBranchName(branch))
-        return makeError(GitErrorKind::CommandFailed, QStringLiteral("Invalid branch name"));
+    if (const GitError bad = badBranchName(branch); isBad(bad))
+        return bad;
     return execForOutput({QStringLiteral("switch"), branch}, nullptr, stop);
 }
 
-GitResult<GitOutput> GitCli::createBranch(const QString &name, bool checkoutAfter,
-                                          std::stop_token stop)
+GitResult<GitOutput> GitCli::createBranch(const QString &name, const QString &startPoint,
+                                          bool checkoutAfter, std::stop_token stop)
 {
-    if (badBranchName(name))
-        return makeError(GitErrorKind::CommandFailed, QStringLiteral("Invalid branch name"));
+    if (const GitError bad = badBranchName(name); isBad(bad))
+        return bad;
+    if (startPoint.startsWith(QLatin1Char('-')))
+        return makeError(GitErrorKind::CommandFailed, QStringLiteral("Invalid start point"));
+
+    QStringList args;
     if (checkoutAfter)
-        return execForOutput({QStringLiteral("switch"), QStringLiteral("-c"), name}, nullptr,
-                             stop);
-    return execForOutput({QStringLiteral("branch"), name}, nullptr, stop);
+        args = {QStringLiteral("switch"), QStringLiteral("-c"), name};
+    else
+        args = {QStringLiteral("branch"), name};
+    if (!startPoint.isEmpty())
+        args << startPoint;
+    return execForOutput(args, nullptr, stop);
+}
+
+GitResult<GitOutput> GitCli::deleteBranch(const QString &name, bool force, std::stop_token stop)
+{
+    if (const GitError bad = badBranchName(name); isBad(bad))
+        return bad;
+    return execForOutput({QStringLiteral("branch"), force ? QStringLiteral("-D") : QStringLiteral("-d"), name},
+                         nullptr, stop);
+}
+
+GitResult<GitOutput> GitCli::merge(const QString &branch, GitMergeMode mode, const QString &message,
+                                   std::stop_token stop)
+{
+    if (const GitError bad = badBranchName(branch); isBad(bad))
+        return bad;
+    QStringList args = {QStringLiteral("merge")};
+    switch (mode) {
+    case GitMergeMode::FastForwardIfPossible: args << QStringLiteral("--ff"); break;
+    case GitMergeMode::NoFastForward: args << QStringLiteral("--no-ff"); break;
+    case GitMergeMode::FastForwardOnly: args << QStringLiteral("--ff-only"); break;
+    }
+    // Never open an editor: there is no terminal to show one in.
+    args << QStringLiteral("--no-edit");
+    if (!message.trimmed().isEmpty())
+        args << QStringLiteral("-m") << message;
+    args << branch;
+
+    const GitResult<QString> root = ensureRoot(stop);
+    if (!root)
+        return root.error();
+    // A merge is not stopped half way: it leaves the repository either merged
+    // or waiting on conflicts, and killing git in between helps nobody.
+    GitResult<Raw> result = run(args, false, nullptr, root.value(), {});
+    if (!result)
+        return result.error();
+
+    const Raw &raw = result.value();
+    const QString out = QString::fromUtf8(raw.out);
+    const QString err = QString::fromUtf8(raw.err);
+    if (raw.exitCode == 0)
+        return GitOutput{out, err};
+    if (raw.exitCode == 1 && (out.contains(QLatin1String("CONFLICT"))
+                              || out.contains(QLatin1String("Automatic merge failed")))) {
+        GitError error = makeError(GitErrorKind::MergeConflict,
+                                   QStringLiteral("The merge stopped on conflicts"));
+        error.stderrText = out + err;
+        error.exitCode = raw.exitCode;
+        return error;
+    }
+    return failureFrom(raw.err.isEmpty() ? raw.out : raw.err, raw.exitCode, raw.signal);
+}
+
+GitResult<GitOutput> GitCli::abortMerge(std::stop_token stop)
+{
+    return execForOutput({QStringLiteral("merge"), QStringLiteral("--abort")}, nullptr, stop);
+}
+
+GitResult<QString> GitCli::mergeMessage(std::stop_token stop)
+{
+    const GitResult<QString> gitDir = ensureGitDir(stop);
+    if (!gitDir)
+        return gitDir.error();
+    QFile file(gitDir.value() + QStringLiteral("/MERGE_MSG"));
+    if (!file.open(QIODevice::ReadOnly))
+        return QString();
+    QString text = QString::fromUtf8(file.readAll());
+    // Git adds a comment block ("# Conflicts:" ...) for the editor. A commit
+    // box has no use for it, and commit would strip it anyway.
+    QStringList kept;
+    for (const QString &line : text.split(QLatin1Char('\n'))) {
+        if (!line.startsWith(QLatin1Char('#')))
+            kept << line;
+    }
+    text = kept.join(QLatin1Char('\n'));
+    while (text.endsWith(QLatin1Char('\n')) || text.endsWith(QLatin1Char('\r')))
+        text.chop(1);
+    return text;
 }

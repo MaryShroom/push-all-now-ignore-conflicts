@@ -76,8 +76,32 @@ public:
     virtual GitResult<GitOutput> commit(const QString &message, bool amend,
                                         std::stop_token stop = {}) = 0;
 
+    // Local and remote-tracking branches. Remote ones have remote = true and
+    // never include "origin/HEAD".
     virtual GitResult<QList<GitBranch>> branches(std::stop_token stop = {}) = 0;
+
+    // Switches to an existing local branch. Git carries uncommitted changes
+    // along when it can and refuses when they would be overwritten.
     virtual GitResult<GitOutput> checkout(const QString &branch, std::stop_token stop = {}) = 0;
-    virtual GitResult<GitOutput> createBranch(const QString &name, bool checkoutAfter,
+
+    // Makes a branch at startPoint (HEAD when empty), optionally switching to
+    // it. Starting from "origin/foo" makes a local branch that tracks it.
+    virtual GitResult<GitOutput> createBranch(const QString &name, const QString &startPoint,
+                                              bool checkoutAfter, std::stop_token stop = {}) = 0;
+
+    // Without force, only a branch that is fully merged can go.
+    virtual GitResult<GitOutput> deleteBranch(const QString &name, bool force,
                                               std::stop_token stop = {}) = 0;
+
+    // Merges a branch into the current one. Conflicts are reported as
+    // GitErrorKind::MergeConflict, and leave the merge waiting in the
+    // repository (see GitStatus::merging).
+    virtual GitResult<GitOutput> merge(const QString &branch, GitMergeMode mode,
+                                       const QString &message, std::stop_token stop = {}) = 0;
+
+    virtual GitResult<GitOutput> abortMerge(std::stop_token stop = {}) = 0;
+
+    // The message git prepared for the merge in progress, or empty when there
+    // is none.
+    virtual GitResult<QString> mergeMessage(std::stop_token stop = {}) = 0;
 };

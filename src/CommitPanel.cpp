@@ -82,8 +82,11 @@ bool CommitPanel::eventFilter(QObject *watched, QEvent *event)
     return QWidget::eventFilter(watched, event);
 }
 
-void CommitPanel::setState(int stagedFiles, bool canAmend, bool amendsPublished, int conflicts)
+void CommitPanel::setState(int stagedFiles, bool canAmend, bool amendsPublished, int conflicts, bool merging)
 {
+    const bool wasMerging = m_merging;
+    m_merging = merging;
+    canAmend = canAmend && !merging; // git refuses to amend in the middle of a merge
     m_staged = stagedFiles;
     m_canAmend = canAmend;
     m_amendsPublished = amendsPublished;
@@ -91,6 +94,24 @@ void CommitPanel::setState(int stagedFiles, bool canAmend, bool amendsPublished,
     if (!canAmend && m_amend->isChecked())
         m_amend->setChecked(false); // the branch has no commit to amend
     update();
+
+    if (merging && !wasMerging && m_text->toPlainText().trimmed().isEmpty())
+        emit mergeMessageRequested();
+    if (!merging && wasMerging && !m_mergeLoaded.isEmpty()) {
+        // The merge is over (finished or aborted). Do not leave its message behind
+        // unless the user wrote something of their own.
+        if (m_text->toPlainText() == m_mergeLoaded)
+            m_text->clear();
+        m_mergeLoaded.clear();
+    }
+}
+
+void CommitPanel::setMergeMessage(const QString &text)
+{
+    if (!m_merging || !m_text->toPlainText().trimmed().isEmpty() || text.trimmed().isEmpty())
+        return;
+    m_mergeLoaded = text;
+    m_text->setPlainText(text);
 }
 
 void CommitPanel::setBusy(bool busy)
@@ -109,7 +130,7 @@ bool CommitPanel::canCommit() const
 {
     if (m_busy || m_text->toPlainText().trimmed().isEmpty())
         return false;
-    return m_staged > 0 || m_amend->isChecked();
+    return m_staged > 0 || m_amend->isChecked() || m_merging;
 }
 
 void CommitPanel::onAmendToggled(bool on)
@@ -150,6 +171,8 @@ void CommitPanel::update()
         info = QStringLiteral("Committing...");
     else if (m_conflicts > 0)
         info = QStringLiteral("%1 file(s) still have conflicts. Resolve and stage them first.").arg(m_conflicts);
+    else if (m_merging)
+        info = QStringLiteral("Merge in progress. Committing finishes the merge.");
     else if (amend && m_amendsPublished)
         info = QStringLiteral("This commit is already on the remote. Amending it means a forced push.");
     else if (m_staged == 0 && !amend)
@@ -204,6 +227,7 @@ void CommitPanel::clearAfterCommit()
     m_amend->setChecked(false);
     m_draft.clear();
     m_loadedMessage.clear();
+    m_mergeLoaded.clear();
     m_text->clear();
     update();
 }

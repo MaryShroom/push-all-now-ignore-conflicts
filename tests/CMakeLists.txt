@@ -39,3 +39,7 @@ set_tests_properties(tst_GitPanel PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscr
 panic_add_test(tst_CommitPanel)
 target_link_libraries(tst_CommitPanel PRIVATE panic_gitui)
 set_tests_properties(tst_CommitPanel PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+panic_add_test(tst_BranchDialog)
+target_link_libraries(tst_BranchDialog PRIVATE panic_gitui)
+set_tests_properties(tst_BranchDialog PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

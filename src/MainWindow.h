@@ -57,6 +57,15 @@ private:
     void finishCommit(const GitResult<GitOutput> &result, const QString &message, bool amend);
     std::optional<NewIdentity> askIdentity();
     void updateCommitPanel(const GitStatus &status);
+    void openBranches();
+    // True when the user accepts going on although tracked files have changes.
+    bool confirmDirtyTree(const QString &action);
+    // Runs a branch or merge command and reports how it went in the commit panel.
+    void runBranchCommand(const QString &heading,
+                          std::function<GitResult<GitOutput>(GitBackend &, std::stop_token)> work,
+                          std::function<void(const GitResult<GitOutput> &)> after = {});
+    void deleteBranch(const QString &name);
+    void abortMerge();
     bool confirmDiscard(const QString &what, const QString &detail);
     void createTabActions();
 
@@ -94,4 +103,5 @@ private:
     CommitPanel *m_commitPanel = nullptr;
     DiffView *m_diffView = nullptr; // one tab, reused for whichever file is picked
     RepoSession *m_session = nullptr;
+    GitStatus m_lastStatus;
 };

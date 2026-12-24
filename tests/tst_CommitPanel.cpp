@@ -240,6 +240,86 @@ private slots:
         amendBox(panel)->setChecked(true);
         QVERIFY(info->text().contains("forced push"));
     }
+
+    void aMergeFillsTheBoxAndCommitsWithNothingStaged()
+    {
+        CommitPanel panel;
+        panel.show();
+        QSignalSpy asked(&panel, &CommitPanel::mergeMessageRequested);
+        auto *button = commitButton(panel);
+        panel.setState(0, true, false, 0, false);
+        QCOMPARE(asked.count(), 0);
+        panel.setState(0, true, false, 0, true);
+        QCOMPARE(asked.count(), 1);
+        panel.setState(0, true, false, 0, true); // a refresh must not ask again
+        QCOMPARE(asked.count(), 1);
+
+        panel.setMergeMessage("Merge branch 'topic'");
+        QCOMPARE(messageBox(panel)->toPlainText(), QString("Merge branch 'topic'"));
+        QVERIFY(button->isEnabled()); // nothing staged, but the merge needs its commit
+        QVERIFY(!amendBox(panel)->isEnabled());
+    }
+
+    void aMergeMessageNeverReplacesWhatWasTyped()
+    {
+        CommitPanel panel;
+        panel.show();
+        QSignalSpy asked(&panel, &CommitPanel::mergeMessageRequested);
+        messageBox(panel)->setPlainText("my own words");
+        panel.setState(0, true, false, 0, true);
+        QCOMPARE(asked.count(), 0);
+        panel.setMergeMessage("Merge branch 'topic'");
+        QCOMPARE(messageBox(panel)->toPlainText(), QString("my own words"));
+
+        // Nor does a late answer arrive after the merge is gone.
+        CommitPanel other;
+        other.setState(0, true, false, 0, true);
+        other.setState(0, true, false, 0, false);
+        other.setMergeMessage("Merge branch 'late'");
+        QVERIFY(messageBox(other)->toPlainText().isEmpty());
+    }
+
+    void theMergeMessageGoesWhenTheMergeEndsUnlessEdited()
+    {
+        CommitPanel panel;
+        panel.show();
+        panel.setState(0, true, false, 0, true);
+        panel.setMergeMessage("Merge branch 'topic'");
+        panel.setState(0, true, false, 0, false); // aborted
+        QVERIFY(messageBox(panel)->toPlainText().isEmpty());
+
+        panel.setState(0, true, false, 0, true);
+        panel.setMergeMessage("Merge branch 'topic'");
+        messageBox(panel)->appendPlainText("\nextra");
+        panel.setState(0, true, false, 0, false);
+        QVERIFY(messageBox(panel)->toPlainText().contains("extra"));
+    }
+
+    void amendingIsOfferedAgainAfterTheMerge()
+    {
+        CommitPanel panel;
+        panel.show();
+        panel.setState(0, true, false, 0, true);
+        QVERIFY(!amendBox(panel)->isEnabled());
+        panel.setState(0, true, false, 0, false);
+        QVERIFY(amendBox(panel)->isEnabled());
+    }
+
+    void infoLineMentionsTheMerge()
+    {
+        CommitPanel panel;
+        panel.show();
+        QLabel *info = nullptr;
+        for (auto *l : panel.findChildren<QLabel *>()) {
+            if (l->wordWrap())
+                info = l;
+        }
+        QVERIFY(info);
+        panel.setState(0, true, false, 0, true);
+        QVERIFY(info->text().contains("Merge in progress"));
+        panel.setState(0, true, false, 2, true);
+        QVERIFY(info->text().contains("conflicts")); // the conflicts matter more
+    }
 };
 
 QTEST_MAIN(tst_CommitPanel)
