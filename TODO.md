@@ -48,7 +48,7 @@ Optional track, not decided yet. Does not block Stages 2 to 6. Weigh it against:
 ## Stage 4: Stage / unstage
 - [x] File-level stage and unstage (`git add`, `git restore --staged`)
 - [x] Hunk-level staging via generated patch + `git apply --cached`
-- [ ] Line-level staging (optional, after hunks work)
+- [x] Line-level staging: select lines in the diff, then Stage / Unstage / Discard lines
 - [x] Discard changes with confirmation
 - [x] Tests for patch generation
 
@@ -67,6 +67,16 @@ Optional track, not decided yet. Does not block Stages 2 to 6. Weigh it against:
 - [x] Delete a branch (safe delete, confirmed force for unmerged)
 - [x] Merge into the current branch (fast-forward, merge commit, or ff-only)
 - [x] Merge in progress banner, conflicts listed, abort, finish by committing with git's prepared message
+
+## Stage 7: Remotes (fetch, pull, push)
+- [ ] Remotes list (`git remote`), default remote per branch
+- [ ] Fetch (all remotes, or one), with progress and cancel
+- [ ] Pull: fast-forward only, or merge; stop clearly on conflicts (reuses the merge banner)
+- [ ] Push the current branch; set upstream on first push (`-u`)
+- [ ] Force push only as `--force-with-lease`, behind a confirmation (amended commits)
+- [ ] Credentials: SSH keys and credential helpers work; in-app dialog for password prompts (git prompts are off)
+- [ ] Show ahead/behind per remote branch, refresh after fetch
+- [ ] Tests against local bare repositories
 
 ## Later
 - [ ] Commit graph (lazy-loaded pages, custom-painted lanes; consider libgit2 or `git cat-file --batch`)

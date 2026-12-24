@@ -3,6 +3,7 @@
 #include "GitJobRunner.h"
 #include "TestRepo.h"
 
+#include <QPushButton>
 #include <QScrollBar>
 #include <QSignalSpy>
 #include <QtTest>
@@ -264,6 +265,188 @@ private slots:
                           view.textView()->actionRect(hunks[0], 0).center());
         QCOMPARE(spy.count(), 1);
         QVERIFY(spy.at(0).at(0).value<DiffView::PatchAction>() == DiffView::PatchAction::Unstage);
+    }
+
+    static QPushButton *buttonWith(DiffView &view, const QString &startsWith)
+    {
+        for (auto *b : view.findChildren<QPushButton *>()) {
+            if (b->text().startsWith(startsWith) && b->isVisible())
+                return b;
+        }
+        return nullptr;
+    }
+    // Selects whole lines first..last (view line numbers), the way a drag over them would.
+    static void selectLines(DiffView &view, size_t first, size_t last, bool throughNextLineStart = false)
+    {
+        const Rope &rope = view.textView()->rope();
+        const size_t end = throughNextLineStart ? rope.lineStart(last + 1) : rope.lineEnd(last);
+        view.textView()->select(rope.lineStart(first), end);
+    }
+    static size_t lineWith(DiffView &view, const QByteArray &text)
+    {
+        const Rope &rope = view.textView()->rope();
+        for (size_t l = 0; l < rope.lineCount(); ++l) {
+            if (rope.substr(rope.lineStart(l), rope.lineEnd(l) - rope.lineStart(l)) == text.toStdString())
+                return l;
+        }
+        return SIZE_MAX;
+    }
+
+    void lineButtonsFollowTheSelection()
+    {
+        TestRepo repo;
+        repo.write("a.txt", twoHunkFile(false));
+        repo.commitAll("c");
+        repo.write("a.txt", twoHunkFile(true));
+        GitJobRunner runner(cli(repo.path()));
+        DiffView view;
+        view.resize(700, 400);
+        view.show();
+        view.load(&runner, {"a.txt", {}, GitDiffSide::Unstaged});
+        QTRY_VERIFY(view.showsDiff());
+
+        QPushButton *stage = buttonWith(view, "Stage");
+        QPushButton *discard = buttonWith(view, "Discard");
+        QVERIFY(stage);
+        QVERIFY(discard);
+        QVERIFY(!stage->isEnabled()); // nothing selected
+        QVERIFY(!discard->isEnabled());
+
+        const size_t removed = lineWith(view, "-line 5");
+        const size_t added = lineWith(view, "+CHANGED 5");
+        QVERIFY(removed != SIZE_MAX && added == removed + 1);
+        selectLines(view, removed, removed);
+        QTRY_COMPARE(stage->text(), QString("Stage 1 line"));
+        QVERIFY(stage->isEnabled());
+        selectLines(view, removed, added);
+        QCOMPARE(stage->text(), QString("Stage 2 lines"));
+        QCOMPARE(discard->text(), QString("Discard 2 lines"));
+
+        // Only context selected: nothing to act on.
+        const size_t context = removed - 1;
+        selectLines(view, context, context);
+        QVERIFY(!stage->isEnabled());
+        QCOMPARE(stage->text(), QString("Stage lines"));
+
+        // A selection that ends at the start of the next line does not include that line.
+        selectLines(view, context, removed - 1, true);
+        QVERIFY(!stage->isEnabled());
+        selectLines(view, removed, removed, true);
+        QCOMPARE(stage->text(), QString("Stage 1 line"));
+        view.textView()->clearSelection();
+        QVERIFY(!stage->isEnabled());
+    }
+
+    void stagingSelectedLinesSendsAPatchWithJustThem()
+    {
+        TestRepo repo;
+        repo.write("a.txt", twoHunkFile(false));
+        repo.commitAll("c");
+        repo.write("a.txt", twoHunkFile(true));
+        GitJobRunner runner(cli(repo.path()));
+        DiffView view;
+        view.resize(700, 400);
+        view.show();
+        view.load(&runner, {"a.txt", {}, GitDiffSide::Unstaged});
+        QTRY_VERIFY(view.showsDiff());
+
+        QSignalSpy spy(&view, &DiffView::patchRequested);
+        selectLines(view, lineWith(view, "+CHANGED 50"), lineWith(view, "+CHANGED 50"));
+        buttonWith(view, "Stage")->click();
+        QCOMPARE(spy.count(), 1);
+        QVERIFY(spy.at(0).at(0).value<DiffView::PatchAction>() == DiffView::PatchAction::Stage);
+        const QByteArray patch = spy.at(0).at(1).toByteArray();
+        QCOMPARE(spy.at(0).at(2).toString(), QString("1 line"));
+        QVERIFY(patch.contains("+CHANGED 50\n"));
+        QVERIFY(patch.contains("\n line 50\n")); // the replaced line is context now
+        QVERIFY(!patch.contains("-line 50\n"));
+        QVERIFY(!patch.contains("CHANGED 5\n"));
+
+        // Across both hunks, and for discard.
+        selectLines(view, lineWith(view, "-line 5"), lineWith(view, "+CHANGED 50"));
+        buttonWith(view, "Discard")->click();
+        QCOMPARE(spy.count(), 2);
+        QVERIFY(spy.at(1).at(0).value<DiffView::PatchAction>() == DiffView::PatchAction::Discard);
+        QCOMPARE(spy.at(1).at(2).toString(), QString("4 lines"));
+        const QByteArray both = spy.at(1).at(1).toByteArray();
+        QVERIFY(both.contains("+CHANGED 5\n") && both.contains("+CHANGED 50\n"));
+        QCOMPARE(both.count("\n@@"), 2);
+
+        // Discard works on the new side too: the unchosen "-" line is not in the file.
+        const size_t only = lineWith(view, "+CHANGED 5");
+        selectLines(view, only, only);
+        buttonWith(view, "Discard")->click();
+        QCOMPARE(spy.count(), 3);
+        const QByteArray one = spy.at(2).at(1).toByteArray();
+        QVERIFY(one.contains("+CHANGED 5\n"));
+        QVERIFY(!one.contains("\n line 5\n"));
+    }
+
+    void stagedSideOffersUnstageLinesOnly()
+    {
+        TestRepo repo;
+        repo.write("a.txt", twoHunkFile(false));
+        repo.commitAll("c");
+        repo.write("a.txt", twoHunkFile(true));
+        repo.git({"add", "a.txt"});
+        GitJobRunner runner(cli(repo.path()));
+        DiffView view;
+        view.resize(700, 400);
+        view.show();
+        view.load(&runner, {"a.txt", {}, GitDiffSide::Staged});
+        QTRY_VERIFY(view.showsDiff());
+        QVERIFY(buttonWith(view, "Unstage"));
+        QVERIFY(!buttonWith(view, "Discard")); // the working tree is not involved
+        QSignalSpy spy(&view, &DiffView::patchRequested);
+        const size_t line = lineWith(view, "+CHANGED 5");
+        selectLines(view, line, line);
+        buttonWith(view, "Unstage")->click();
+        QCOMPARE(spy.count(), 1);
+        QVERIFY(spy.at(0).at(0).value<DiffView::PatchAction>() == DiffView::PatchAction::Unstage);
+        // Unchosen "-" line is gone from a reverse patch: only the "+" line and context remain.
+        const QByteArray patch = spy.at(0).at(1).toByteArray();
+        QVERIFY(!patch.contains("-line 5\n"));
+        QVERIFY(!patch.contains("\n line 5\n")); // it would be context in a forward patch
+        QVERIFY(patch.contains("+CHANGED 5\n"));
+    }
+
+    void noLineButtonsForUntrackedFiles()
+    {
+        TestRepo repo;
+        repo.write("a.txt", "x\n");
+        repo.commitAll("c");
+        repo.write("u.txt", "1\n2\n");
+        GitJobRunner runner(cli(repo.path()));
+        DiffView view;
+        view.resize(700, 300);
+        view.show();
+        view.load(&runner, {"u.txt", {}, GitDiffSide::Untracked});
+        QTRY_VERIFY(view.showsDiff());
+        QVERIFY(!buttonWith(view, "Stage"));
+        QVERIFY(!buttonWith(view, "Discard"));
+    }
+
+    void aWholeNewFileCannotBeSplitByLines()
+    {
+        TestRepo repo;
+        repo.write("a.txt", "x\n");
+        repo.commitAll("c");
+        repo.write("n.txt", "1\n2\n3\n");
+        repo.git({"add", "n.txt"});
+        GitJobRunner runner(cli(repo.path()));
+        DiffView view;
+        view.resize(700, 300);
+        view.show();
+        view.load(&runner, {"n.txt", {}, GitDiffSide::Staged});
+        QTRY_VERIFY(view.showsDiff());
+        QSignalSpy spy(&view, &DiffView::patchRequested);
+        const size_t one = lineWith(view, "+2");
+        selectLines(view, one, one);
+        buttonWith(view, "Unstage")->click();
+        QCOMPARE(spy.count(), 0); // refused: use the hunk button for the whole file
+        selectLines(view, lineWith(view, "+1"), lineWith(view, "+3"));
+        buttonWith(view, "Unstage")->click();
+        QCOMPARE(spy.count(), 1);
     }
 
     void noHunkButtonsForUntrackedFiles()

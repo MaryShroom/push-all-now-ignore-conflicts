@@ -12,6 +12,7 @@
 #include <vector>
 
 class QLabel;
+class QPushButton;
 class QStackedWidget;
 
 // A diff, read from git and parsed, ready to show. Built on the git worker
@@ -62,12 +63,16 @@ public:
     TextView *textView() const { return m_text; }
     QString titleText() const;
     QString messageText() const;
+    // The diff lines (numbers in the parsed text) in the selection that are
+    // changes, and which file they belong to. Empty when none.
+    std::vector<size_t> selectedChangedLines() const;
     bool showsDiff() const;
     TextView::LineStyle styleForLine(size_t line) const;
 
 signals:
     // The user clicked a hunk's button. `patch` applies with `git apply`.
-    void patchRequested(DiffView::PatchAction action, const QByteArray &patch);
+    // `what` says how much it covers, for messages: "hunk", "1 line", "3 lines".
+    void patchRequested(DiffView::PatchAction action, const QByteArray &patch, const QString &what);
 
 private:
     struct HunkRef {
@@ -79,6 +84,8 @@ private:
     const HunkRef *hunkAtLine(size_t line) const;
     QStringList actionsForHunks() const;
     void triggerAction(size_t line, int index);
+    void triggerLineAction(PatchAction action);
+    void updateLineButtons();
     void request();
     void apply(GitResult<std::shared_ptr<const DiffDocument>> result);
     void showMessage(const QString &text);
@@ -96,6 +103,9 @@ private:
 
     QLabel *m_title = nullptr;
     QLabel *m_message = nullptr;
+    QWidget *m_lineBar = nullptr;
+    QPushButton *m_stageLines = nullptr;   // "Stage lines" / "Unstage lines"
+    QPushButton *m_discardLines = nullptr;
     QStackedWidget *m_stack = nullptr;
     TextView *m_text = nullptr;
 };

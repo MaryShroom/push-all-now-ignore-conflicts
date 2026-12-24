@@ -1,6 +1,8 @@
 #include "DiffView.h"
 
+#include <QHBoxLayout>
 #include <QLabel>
+#include <QPushButton>
 #include <QPalette>
 #include <QStackedWidget>
 #include <QVBoxLayout>
@@ -75,6 +77,25 @@ DiffView::DiffView(QWidget *parent) : QWidget(parent)
     connect(m_text, &TextView::lineActionTriggered, this,
             [this](size_t line, int index) { triggerAction(line, index); });
 
+    m_lineBar = new QWidget(this);
+    auto *bar = new QHBoxLayout(m_lineBar);
+    bar->setContentsMargins(4, 0, 4, 2);
+    m_stageLines = new QPushButton(this);
+    m_discardLines = new QPushButton(QStringLiteral("Discard lines"), this);
+    m_stageLines->setAutoDefault(false);
+    m_discardLines->setAutoDefault(false);
+    m_stageLines->setFocusPolicy(Qt::NoFocus); // clicking must not take the selection's focus
+    m_discardLines->setFocusPolicy(Qt::NoFocus);
+    bar->addWidget(m_stageLines);
+    bar->addWidget(m_discardLines);
+    bar->addStretch(1);
+    m_lineBar->hide();
+    connect(m_stageLines, &QPushButton::clicked, this, [this] {
+        triggerLineAction(m_shownTarget.side == GitDiffSide::Staged ? PatchAction::Unstage : PatchAction::Stage);
+    });
+    connect(m_discardLines, &QPushButton::clicked, this, [this] { triggerLineAction(PatchAction::Discard); });
+    connect(m_text, &TextView::selectionChanged, this, [this] { updateLineButtons(); });
+
     m_stack = new QStackedWidget(this);
     m_stack->addWidget(m_message);
     m_stack->addWidget(m_text);
@@ -83,6 +104,7 @@ DiffView::DiffView(QWidget *parent) : QWidget(parent)
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
     layout->addWidget(m_title);
+    layout->addWidget(m_lineBar);
     layout->addWidget(m_stack, 1);
 
     showMessage(QStringLiteral("No file selected"));
@@ -98,6 +120,7 @@ void DiffView::showMessage(const QString &text)
     m_hunks.clear();
     m_message->setText(text);
     m_stack->setCurrentWidget(m_message);
+    updateLineButtons();
 }
 
 void DiffView::updateTitle()
@@ -208,6 +231,7 @@ void DiffView::apply(GitResult<std::shared_ptr<const DiffDocument>> result)
     m_text->scrollToLine(scroll);
     m_stack->setCurrentWidget(m_text);
     updateTitle();
+    updateLineButtons();
 }
 
 const DiffView::HunkRef *DiffView::hunkAtLine(size_t line) const
@@ -247,7 +271,78 @@ void DiffView::triggerAction(size_t line, int index)
     const std::string patch = diff::buildPatch(
         std::string_view(m_doc->raw.constData(), size_t(m_doc->raw.size())), file, {ref->hunk});
     if (!patch.empty())
-        emit patchRequested(action, QByteArray::fromStdString(patch));
+        emit patchRequested(action, QByteArray::fromStdString(patch), QStringLiteral("hunk"));
+}
+
+std::vector<size_t> DiffView::selectedChangedLines() const
+{
+    std::vector<size_t> lines;
+    if (!m_doc || !showsDiff() || !m_text->hasSelection())
+        return lines;
+    const Rope &rope = m_doc->text;
+    const size_t start = m_text->selectionStart();
+    const size_t end = m_text->selectionEnd();
+    const size_t first = rope.lineOfOffset(start);
+    size_t last = rope.lineOfOffset(end);
+    if (last > first && end == rope.lineStart(last))
+        --last; // the selection ends at the very start of a line: that line is not in it
+    for (size_t l = first; l <= last && l < m_doc->parsed.lines.size(); ++l) {
+        const diff::LineKind kind = m_doc->parsed.lines[l].kind;
+        if (kind == diff::LineKind::Added || kind == diff::LineKind::Removed)
+            lines.push_back(l);
+    }
+    return lines;
+}
+
+void DiffView::updateLineButtons()
+{
+    const QStringList hunkActions = actionsForHunks();
+    bool usable = !hunkActions.isEmpty() && showsDiff();
+    if (usable) {
+        for (const diff::File &file : m_doc->parsed.files)
+            usable = usable && !file.combined && !file.binary;
+    }
+    m_lineBar->setVisible(usable);
+    if (!usable)
+        return;
+
+    const bool staged = m_shownTarget.side == GitDiffSide::Staged;
+    const size_t count = selectedChangedLines().size();
+    const QString noun = count == 1 ? QStringLiteral("line") : QStringLiteral("lines");
+    const QString number = count ? QStringLiteral("%1 ").arg(count) : QString();
+    m_stageLines->setText(QStringLiteral("%1 %2%3").arg(staged ? "Unstage" : "Stage", number, noun));
+    m_discardLines->setText(QStringLiteral("Discard %1%2").arg(number, noun));
+    m_discardLines->setVisible(!staged);
+    m_stageLines->setEnabled(count > 0);
+    m_discardLines->setEnabled(count > 0);
+    const QString hint = count ? QString() : QStringLiteral("Select some changed lines in the diff first");
+    m_stageLines->setToolTip(hint);
+    m_discardLines->setToolTip(hint);
+}
+
+void DiffView::triggerLineAction(PatchAction action)
+{
+    const std::vector<size_t> lines = selectedChangedLines();
+    if (lines.empty() || !m_doc)
+        return;
+    // Every file with chosen lines gets its own patch, but a target is one file.
+    const diff::File *chosen = nullptr;
+    for (const diff::File &file : m_doc->parsed.files) {
+        if (lines.front() >= file.firstLine && lines.front() < file.firstLine + file.lineCount)
+            chosen = &file;
+    }
+    if (!chosen)
+        return;
+    // Stage works on the old side, Unstage and Discard on the new side.
+    const std::string patch = diff::buildLinePatch(
+        std::string_view(m_doc->raw.constData(), size_t(m_doc->raw.size())), *chosen, lines,
+        action != PatchAction::Stage);
+    if (patch.empty()) {
+        m_title->setToolTip(QStringLiteral("This file can only be taken whole: use the hunk button."));
+        return;
+    }
+    const QString what = lines.size() == 1 ? QStringLiteral("1 line") : QStringLiteral("%1 lines").arg(lines.size());
+    emit patchRequested(action, QByteArray::fromStdString(patch), what);
 }
 
 TextView::LineStyle DiffView::styleForLine(size_t line) const

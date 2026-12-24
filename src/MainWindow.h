@@ -47,7 +47,7 @@ private:
     // `failure` starts the message shown if git refuses.
     void runGit(const QString &failure,
                 std::function<GitResult<GitOutput>(GitBackend &, std::stop_token)> work);
-    void applyPatchFromDiff(int action, const QByteArray &patch);
+    void applyPatchFromDiff(int action, const QByteArray &patch, const QString &what);
     struct NewIdentity {
         QString name;
         QString email;

@@ -433,8 +433,8 @@ void MainWindow::showDiff(const GitDiffTarget &target)
         m_diffView = new DiffView;
         connect(m_diffView, &QObject::destroyed, this, [this] { m_diffView = nullptr; });
         connect(m_diffView, &DiffView::patchRequested, this,
-                [this](DiffView::PatchAction action, const QByteArray &patch) {
-                    applyPatchFromDiff(int(action), patch);
+                [this](DiffView::PatchAction action, const QByteArray &patch, const QString &what) {
+                    applyPatchFromDiff(int(action), patch, what);
                 });
     }
     int index = m_tabs->indexOf(m_diffView);
@@ -474,23 +474,26 @@ bool MainWindow::confirmDiscard(const QString &what, const QString &detail)
     return box.clickedButton() == discard;
 }
 
-void MainWindow::applyPatchFromDiff(int actionValue, const QByteArray &patch)
+void MainWindow::applyPatchFromDiff(int actionValue, const QByteArray &patch, const QString &what)
 {
     switch (static_cast<DiffView::PatchAction>(actionValue)) {
     case DiffView::PatchAction::Stage:
-        runGit(QStringLiteral("Could not stage the hunk"), [patch](GitBackend &git, std::stop_token stop) {
+        runGit(QStringLiteral("Could not stage the %1").arg(what), [patch](GitBackend &git, std::stop_token stop) {
             return git.applyToIndex(patch, GitPatchDirection::Apply, stop);
         });
         break;
     case DiffView::PatchAction::Unstage:
-        runGit(QStringLiteral("Could not unstage the hunk"), [patch](GitBackend &git, std::stop_token stop) {
+        runGit(QStringLiteral("Could not unstage the %1").arg(what), [patch](GitBackend &git, std::stop_token stop) {
             return git.applyToIndex(patch, GitPatchDirection::Reverse, stop);
         });
         break;
     case DiffView::PatchAction::Discard:
-        if (!confirmDiscard(QStringLiteral("Discard this hunk?"), QStringLiteral("The hunk will be removed from the file.")))
+        if (!confirmDiscard(QStringLiteral("Discard %1?").arg(what == QLatin1String("hunk") ? QStringLiteral("this hunk")
+                                                                                              : QStringLiteral("the selected %1").arg(what)),
+                            what == QLatin1String("hunk") ? QStringLiteral("The hunk will be removed from the file.")
+                                                          : QStringLiteral("The %1 will be taken out of the file.").arg(what)))
             return;
-        runGit(QStringLiteral("Could not discard the hunk"), [patch](GitBackend &git, std::stop_token stop) {
+        runGit(QStringLiteral("Could not discard the %1").arg(what), [patch](GitBackend &git, std::stop_token stop) {
             return git.applyToWorktree(patch, GitPatchDirection::Reverse, stop);
         });
         break;

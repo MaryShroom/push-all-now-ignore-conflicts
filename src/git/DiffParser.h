@@ -70,4 +70,22 @@ Parsed parse(std::string_view raw);
 // out of range. The result applies with `git apply`.
 std::string buildPatch(std::string_view raw, const File &file, const std::vector<size_t> &hunks);
 
+// A patch with only some of the changed lines. `lines` are line numbers of
+// `raw` (Parsed::lines), and only Added and Removed ones count. Hunks with no
+// chosen line are left out.
+//
+// A line that is not chosen stays as it is on the side the patch is applied
+// to, so it has to be written differently depending on where that is:
+//  - reverse = false: for `git apply` on the old side (stage a change from the
+//    working tree diff). An unchosen "-" line is still there, so it becomes
+//    context. An unchosen "+" line does not exist yet, so it is dropped.
+//  - reverse = true: for `git apply --reverse` on the new side (unstage, or
+//    discard). An unchosen "+" line is there, so it becomes context. An
+//    unchosen "-" line is gone, so it is dropped.
+// Hunk headers are recounted. Empty when nothing usable is chosen, when `file`
+// is a merge diff, and for a new or deleted file unless every change in it is
+// chosen (a half-added file has no old side to apply to).
+std::string buildLinePatch(std::string_view raw, const File &file, const std::vector<size_t> &lines,
+                           bool reverse);
+
 } // namespace diff

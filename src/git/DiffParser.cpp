@@ -304,4 +304,161 @@ std::string buildPatch(sv raw, const File &file, const std::vector<size_t> &hunk
     return patch;
 }
 
+std::string buildLinePatch(sv raw, const File &file, const std::vector<size_t> &lines, bool reverse)
+{
+    if (file.hunks.empty() || lines.empty() || file.combined || file.binary)
+        return {};
+
+    std::vector<size_t> chosen = lines;
+    std::sort(chosen.begin(), chosen.end());
+    chosen.erase(std::unique(chosen.begin(), chosen.end()), chosen.end());
+    auto isChosen = [&](size_t line) { return std::binary_search(chosen.begin(), chosen.end(), line); };
+
+    // Where each line starts, as in buildPatch.
+    const size_t fileEnd = file.firstLine + file.lineCount;
+    std::vector<size_t> starts;
+    starts.reserve(fileEnd + 1);
+    for (size_t pos = 0; pos < raw.size() && starts.size() <= fileEnd;) {
+        starts.push_back(pos);
+        const size_t nl = raw.find('\n', pos);
+        pos = nl == sv::npos ? raw.size() : nl + 1;
+    }
+    starts.push_back(raw.size());
+    if (starts.size() <= file.hunks.front().firstLine)
+        return {};
+    auto lineText = [&](size_t line) {
+        const size_t begin = starts[std::min(line, starts.size() - 1)];
+        size_t end = starts[std::min(line + 1, starts.size() - 1)];
+        sv text = raw.substr(begin, end - begin);
+        while (!text.empty() && text.back() == '\n')
+            text.remove_suffix(1);
+        return text;
+    };
+
+    // A whole new or deleted file can only be taken whole.
+    if (file.status == FileStatus::Added || file.status == FileStatus::Deleted) {
+        for (const Hunk &h : file.hunks) {
+            for (size_t l = h.firstLine + 1; l < h.firstLine + h.lineCount; ++l) {
+                const sv t = lineText(l);
+                if (!t.empty() && (t[0] == '+' || t[0] == '-') && !isChosen(l))
+                    return {};
+            }
+        }
+    }
+
+    std::string patch;
+    if (file.status == FileStatus::Renamed || file.status == FileStatus::Copied) {
+        // Applied as it is, the header would undo the rename. Only the lines change.
+        const std::string &path = file.newPath;
+        for (char c : path) {
+            if (c == '"' || c == '\\' || static_cast<unsigned char>(c) < 0x20)
+                return {}; // git would quote this name: not worth getting wrong
+        }
+        patch += "diff --git a/" + path + " b/" + path + "\n--- a/" + path + "\n+++ b/" + path + "\n";
+    } else {
+        const sv header = raw.substr(starts[file.firstLine],
+                                      starts[std::min(file.hunks.front().firstLine, starts.size() - 1)] - starts[file.firstLine]);
+        patch += header;
+        if (!patch.empty() && patch.back() != '\n')
+            patch += '\n';
+    }
+
+    int delta = 0; // new lines minus old lines in the hunks written so far
+    bool any = false;
+    for (const Hunk &h : file.hunks) {
+        bool touched = false;
+        for (size_t l = h.firstLine + 1; l < h.firstLine + h.lineCount && !touched; ++l) {
+            const sv t = lineText(l);
+            touched = !t.empty() && (t[0] == '+' || t[0] == '-') && isChosen(l);
+        }
+        if (!touched)
+            continue;
+
+        std::string body;
+        int oldCount = 0;
+        int newCount = 0;
+        bool lastKept = false;           // for a "\ No newline" note: did the line before it stay?
+        bool lastMadeContext = false;    // ...and was it a change that we turned into context?
+        bool endsWithoutNewline = false; // such a line, with its note, is where the file ends
+        bool refused = false;
+        for (size_t l = h.firstLine + 1; l < h.firstLine + h.lineCount; ++l) {
+            const sv t = lineText(l);
+            const char c = t.empty() ? ' ' : t[0];
+            auto emit = [&](char mark) {
+                if (mark != ' ' && endsWithoutNewline)
+                    refused = true; // a change after a line that has no end: it cannot be told apart from adding to it
+                body += mark;
+                body += t.empty() ? sv() : t.substr(1);
+                body += '\n';
+                lastKept = true;
+                lastMadeContext = mark == ' ' && c != ' ';
+            };
+            if (c == '\\') {
+                if (lastKept) {
+                    body += t;
+                    body += '\n';
+                    if (lastMadeContext)
+                        endsWithoutNewline = true;
+                }
+            } else if (c == '+') {
+                if (isChosen(l)) {
+                    emit('+');
+                    ++newCount;
+                } else if (reverse) {
+                    emit(' ');
+                    ++oldCount;
+                    ++newCount;
+                } else {
+                    lastKept = false;
+                }
+            } else if (c == '-') {
+                if (isChosen(l)) {
+                    emit('-');
+                    ++oldCount;
+                } else if (!reverse) {
+                    emit(' ');
+                    ++oldCount;
+                    ++newCount;
+                } else {
+                    lastKept = false;
+                }
+            } else {
+                emit(' ');
+                ++oldCount;
+                ++newCount;
+            }
+        }
+        if (refused)
+            return {};
+
+        // Numbers: a start is the first line, or the line before when the count is 0.
+        const int oldFirst = h.oldCount > 0 ? h.oldStart : h.oldStart + 1;
+        const int newFirst = h.newCount > 0 ? h.newStart : h.newStart + 1;
+        int oldStart;
+        int newStart;
+        if (!reverse) {
+            const int first = oldFirst;
+            oldStart = oldCount > 0 ? first : first - 1;
+            newStart = newCount > 0 ? first + delta : first + delta - 1;
+        } else {
+            const int first = newFirst;
+            newStart = newCount > 0 ? first : first - 1;
+            oldStart = oldCount > 0 ? first - delta : first - delta - 1;
+        }
+        delta += newCount - oldCount;
+
+        // Keep git's "function name" text after the second "@@".
+        const sv original = lineText(h.firstLine);
+        const size_t close = original.find("@@", 2);
+        const sv tail = close == sv::npos ? sv() : original.substr(close + 2);
+        patch += "@@ -" + std::to_string(oldStart) + "," + std::to_string(oldCount) + " +" + std::to_string(newStart)
+            + "," + std::to_string(newCount) + " @@";
+        patch += tail;
+        patch += '\n';
+        patch += body;
+        any = true;
+    }
+    return any ? patch : std::string();
+}
+
 } // namespace diff
