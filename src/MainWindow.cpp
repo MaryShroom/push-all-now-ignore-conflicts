@@ -1,22 +1,28 @@
 #include "MainWindow.h"
 
 #include "Editor.h"
+#include "CommitPanel.h"
 #include "DiffView.h"
 #include "GitPanel.h"
 #include "git/GitCli.h"
 #include "git/RepoSession.h"
 
 #include <QAction>
+#include <QCheckBox>
 #include <QCloseEvent>
+#include <QDialog>
 #include <QDateTime>
 #include <QDir>
 #include <QDockWidget>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QDialogButtonBox>
 #include <QFileSystemModel>
+#include <QFormLayout>
 #include <QKeySequence>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
@@ -26,6 +32,7 @@
 #include <QStringDecoder>
 #include <QTabWidget>
 #include <QTreeView>
+#include <QVBoxLayout>
 
 namespace {
 constexpr qint64 kMaxFileBytes = 10 * 1024 * 1024;
@@ -136,14 +143,17 @@ void MainWindow::startRepoSession()
 
     connect(m_session, &RepoSession::notARepository, this, [this] {
         m_gitPanel->showMessage("Not a git repository");
+        m_commitPanel->hide();
     });
     connect(m_session, &RepoSession::statusReady, this, [this](const GitStatus &status) {
         m_gitPanel->showStatus(status);
+        updateCommitPanel(status);
         if (m_diffView)
             m_diffView->reload();
     });
     connect(m_session, &RepoSession::failed, this, [this](const GitError &error) {
         m_gitPanel->showMessage(error.message);
+        m_commitPanel->hide();
         statusBar()->showMessage(error.message, 8000);
     });
     connect(m_session, &RepoSession::watchLimitReached, this, [this] {
@@ -154,6 +164,9 @@ void MainWindow::startRepoSession()
     });
 
     m_gitPanel->showMessage("Looking for a git repository...");
+    m_commitPanel->hide();
+    m_commitPanel->hideResult();
+    m_commitPanel->setBusy(false);
     m_session->start();
 }
 
@@ -482,6 +495,108 @@ void MainWindow::applyPatchFromDiff(int actionValue, const QByteArray &patch)
     }
 }
 
+void MainWindow::updateCommitPanel(const GitStatus &status)
+{
+    int staged = 0;
+    int conflicts = 0;
+    for (const GitStatusEntry &entry : status.entries) {
+        if (entry.unmerged)
+            ++conflicts;
+        else if (!entry.untracked && entry.index != GitFileState::Unmodified)
+            ++staged;
+    }
+    const bool canAmend = !status.branch.oid.isEmpty();
+    const bool published = canAmend && !status.branch.upstream.isEmpty() && status.branch.ahead == 0;
+    m_commitPanel->setState(staged, canAmend, published, conflicts);
+    m_commitPanel->show();
+}
+
+void MainWindow::startCommit(const QString &message, bool amend, std::optional<NewIdentity> identity)
+{
+    if (!m_session || !m_session->runner())
+        return;
+    m_commitPanel->hideResult();
+    m_commitPanel->setBusy(true);
+    m_session->runner()->submit(
+        [message, amend, identity](GitBackend &git, std::stop_token stop) -> GitResult<GitOutput> {
+            if (identity) {
+                if (GitResult<GitOutput> r = git.setIdentity(identity->name, identity->email, identity->global, stop); !r)
+                    return r;
+            }
+            return git.commit(message, amend, stop);
+        },
+        this,
+        [this, message, amend](GitResult<GitOutput> result) { finishCommit(result, message, amend); });
+}
+
+void MainWindow::finishCommit(const GitResult<GitOutput> &result, const QString &message, bool amend)
+{
+    m_commitPanel->setBusy(false);
+    if (result) {
+        // Hooks print to stderr, git's own summary goes to stdout.
+        const GitOutput &out = result.value();
+        QString details = out.stderrText.trimmed();
+        if (!details.isEmpty() && !out.stdoutText.trimmed().isEmpty())
+            details += QStringLiteral("\n\n");
+        details += out.stdoutText.trimmed();
+        m_commitPanel->showResult(true, amend ? QStringLiteral("Amended") : QStringLiteral("Committed"), details);
+        m_commitPanel->clearAfterCommit();
+        statusBar()->showMessage(amend ? QStringLiteral("Amended the last commit")
+                                       : QStringLiteral("Committed"),
+                                 5000);
+        if (m_session)
+            m_session->refresh();
+        return;
+    }
+
+    const GitError &error = result.error();
+    if (error.kind == GitErrorKind::Cancelled)
+        return;
+    if (error.kind == GitErrorKind::IdentityMissing) {
+        if (const std::optional<NewIdentity> identity = askIdentity()) {
+            startCommit(message, amend, identity);
+            return;
+        }
+        m_commitPanel->showResult(false, QStringLiteral("Not committed"),
+                                  QStringLiteral("Git needs your name and email to make a commit."));
+        return;
+    }
+    m_commitPanel->showResult(false, amend ? QStringLiteral("Amend failed") : QStringLiteral("Commit failed"),
+                              error.stderrText.trimmed().isEmpty() ? error.message : error.stderrText.trimmed());
+    if (m_session)
+        m_session->refresh(); // a hook may have changed files
+}
+
+std::optional<MainWindow::NewIdentity> MainWindow::askIdentity()
+{
+    QDialog dialog(this);
+    dialog.setWindowTitle(QStringLiteral("Who are you?"));
+    auto *form = new QFormLayout(&dialog);
+    form->addRow(new QLabel(QStringLiteral("Git puts a name and an email on every commit,\nand has none for you yet."), &dialog));
+    auto *name = new QLineEdit(&dialog);
+    auto *email = new QLineEdit(&dialog);
+    auto *global = new QCheckBox(QStringLiteral("Use for all my repositories"), &dialog);
+    global->setChecked(true);
+    form->addRow(QStringLiteral("Name"), name);
+    form->addRow(QStringLiteral("Email"), email);
+    form->addRow(global);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, &dialog);
+    QPushButton *save = buttons->addButton(QStringLiteral("Save and commit"), QDialogButtonBox::AcceptRole);
+    save->setEnabled(false);
+    form->addRow(buttons);
+    auto check = [=] {
+        save->setEnabled(!name->text().trimmed().isEmpty() && email->text().contains(QLatin1Char('@'))
+                         && !name->text().startsWith(QLatin1Char('-')) && !email->text().startsWith(QLatin1Char('-')));
+    };
+    connect(name, &QLineEdit::textChanged, &dialog, check);
+    connect(email, &QLineEdit::textChanged, &dialog, check);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    if (dialog.exec() != QDialog::Accepted)
+        return std::nullopt;
+    return NewIdentity{name->text().trimmed(), email->text().trimmed(), global->isChecked()};
+}
+
 void MainWindow::closeDiffTab()
 {
     if (!m_diffView)
@@ -587,9 +702,31 @@ void MainWindow::createGitPanel()
                });
     });
 
+    m_commitPanel = new CommitPanel(this);
+    m_commitPanel->hide(); // until there is a repository
+    connect(m_commitPanel, &CommitPanel::commitRequested, this,
+            [this](const QString &message, bool amend) { startCommit(message, amend); });
+    connect(m_commitPanel, &CommitPanel::lastMessageRequested, this, [this] {
+        if (!m_session || !m_session->runner())
+            return;
+        m_session->runner()->submit(
+            [](GitBackend &git, std::stop_token stop) { return git.lastCommitMessage(stop); }, this,
+            [this](GitResult<QString> result) {
+                if (result)
+                    m_commitPanel->setAmendMessage(result.value());
+            });
+    });
+
+    auto *gitColumn = new QWidget(this);
+    auto *column = new QVBoxLayout(gitColumn);
+    column->setContentsMargins(0, 0, 0, 0);
+    column->setSpacing(0);
+    column->addWidget(m_gitPanel, 1);
+    column->addWidget(m_commitPanel);
+
     m_gitDock = new QDockWidget("Git", this);
     m_gitDock->setObjectName("gitDock");
-    m_gitDock->setWidget(m_gitPanel);
+    m_gitDock->setWidget(gitColumn);
     addDockWidget(Qt::RightDockWidgetArea, m_gitDock);
 
     m_viewMenu->addAction(m_gitDock->toggleViewAction());

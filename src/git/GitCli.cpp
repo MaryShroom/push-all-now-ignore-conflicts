@@ -119,6 +119,11 @@ GitError failureFrom(const QByteArray &err, int exitCode, int signal)
     if (error.stderrText.contains(QLatin1String("not a git repository"))
         || error.stderrText.contains(QLatin1String("must be run in a work tree")))
         error.kind = GitErrorKind::NotARepository;
+    else if (error.stderrText.contains(QLatin1String("Author identity unknown"))
+             || error.stderrText.contains(QLatin1String("Committer identity unknown"))
+             || error.stderrText.contains(QLatin1String("unable to auto-detect email address"))
+             || error.stderrText.contains(QLatin1String("empty ident name")))
+        error.kind = GitErrorKind::IdentityMissing;
     return error;
 }
 
@@ -541,6 +546,42 @@ GitResult<GitOutput> GitCli::applyToIndex(const QByteArray &patch, GitPatchDirec
         args << QStringLiteral("--reverse");
     args << QStringLiteral("-");
     return execForOutput(args, &patch, stop);
+}
+
+GitResult<QString> GitCli::lastCommitMessage(std::stop_token stop)
+{
+    GitResult<Raw> result = exec({QStringLiteral("log"), QStringLiteral("-1"),
+                                  QStringLiteral("--format=%B")},
+                                 true, nullptr, stop);
+    if (!result)
+        return result.error();
+    QString text = QString::fromUtf8(result.value().out);
+    while (text.endsWith(QLatin1Char('\n')) || text.endsWith(QLatin1Char('\r')))
+        text.chop(1);
+    return text;
+}
+
+GitResult<GitOutput> GitCli::setIdentity(const QString &name, const QString &email, bool global,
+                                         std::stop_token stop)
+{
+    // A value starting with '-' would be read as an option.
+    if (name.trimmed().isEmpty() || email.trimmed().isEmpty() || name.startsWith(QLatin1Char('-'))
+        || email.startsWith(QLatin1Char('-')))
+        return makeError(GitErrorKind::CommandFailed,
+                         QStringLiteral("A name and an email are needed, and neither may start with '-'"));
+
+    const QString scope = global ? QStringLiteral("--global") : QStringLiteral("--local");
+    GitOutput all;
+    const QList<QPair<QString, QString>> settings = {{QStringLiteral("user.name"), name.trimmed()},
+                                                     {QStringLiteral("user.email"), email.trimmed()}};
+    for (const auto &[key, value] : settings) {
+        GitResult<GitOutput> result =
+            execForOutput({QStringLiteral("config"), scope, key, value}, nullptr, stop);
+        if (!result)
+            return result;
+        all.stderrText += result.value().stderrText;
+    }
+    return all;
 }
 
 GitResult<GitOutput> GitCli::commit(const QString &message, bool amend, std::stop_token stop)

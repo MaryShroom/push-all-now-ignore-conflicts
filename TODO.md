@@ -53,11 +53,11 @@ Optional track, not decided yet. Does not block Stages 2 to 6. Weigh it against:
 - [x] Tests for patch generation
 
 ## Stage 5: Commit
-- [ ] Commit message box
-- [ ] Commit via `git commit -F -`
-- [ ] Amend last commit
-- [ ] Show hook output and errors clearly
-- [ ] Handle missing `user.name` / `user.email`
+- [x] Commit message box
+- [x] Commit via `git commit -F -`
+- [x] Amend last commit
+- [x] Show hook output and errors clearly
+- [x] Handle missing `user.name` / `user.email`
 
 ## Stage 6: Branches
 - [ ] Show current branch (and detached HEAD)

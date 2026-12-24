@@ -61,6 +61,8 @@ target_link_libraries(panic_editor PUBLIC Qt6::Widgets panic_text)
 
 # The git panel and the diff view: widgets that show what git reports.
 add_library(panic_gitui STATIC
+    src/CommitPanel.cpp
+    src/CommitPanel.h
     src/DiffView.cpp
     src/DiffView.h
     src/GitPanel.cpp

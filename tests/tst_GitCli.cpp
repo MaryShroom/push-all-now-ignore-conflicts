@@ -155,6 +155,190 @@ private slots:
         QVERIFY(!result.error().message.isEmpty());
     }
 
+    void lastCommitMessageIsTheWholeMessage()
+    {
+        TestRepo repo;
+        repo.write("a.txt", "1");
+        GitCli git(repo.path());
+        QVERIFY(!git.lastCommitMessage()); // no commits yet
+        QVERIFY(git.stage({"a.txt"}));
+        QVERIFY(git.commit(QString::fromUtf8("subject \u00E9\n\nbody line 1\nbody line 2\n\n\n"), false));
+        const auto message = git.lastCommitMessage();
+        QVERIFY(message);
+        QCOMPARE(message.value(), QString::fromUtf8("subject \u00E9\n\nbody line 1\nbody line 2"));
+    }
+
+    void amendWithNothingStagedOnlyChangesTheMessage()
+    {
+        TestRepo repo;
+        repo.write("a.txt", "1");
+        repo.commitAll("old message");
+        const QByteArray before = repo.git({"rev-parse", "HEAD^{tree}"});
+        GitCli git(repo.path());
+        QVERIFY(git.commit("new message", true));
+        QCOMPARE(repo.git({"rev-parse", "HEAD^{tree}"}), before);
+        QCOMPARE(repo.git({"rev-list", "--count", "HEAD"}).trimmed(), QByteArray("1"));
+        QCOMPARE(git.lastCommitMessage().value(), QString("new message"));
+    }
+
+    void amendBeforeTheFirstCommitFails()
+    {
+        TestRepo repo;
+        repo.write("a.txt", "1");
+        GitCli git(repo.path());
+        QVERIFY(git.stage({"a.txt"}));
+        QVERIFY(!git.commit("x", true));
+    }
+
+    void emptyMessageIsRefused()
+    {
+        TestRepo repo;
+        repo.write("a.txt", "1");
+        GitCli git(repo.path());
+        QVERIFY(git.stage({"a.txt"}));
+        QVERIFY(!git.commit("", false));
+        QVERIFY(!git.commit("  \n\n", false));
+        QVERIFY(repo.git({"rev-list", "--all", "--count"}).trimmed() == "0");
+    }
+
+    void hookOutputComesBackOnSuccess()
+    {
+        TestRepo repo;
+        repo.write("a.txt", "1");
+        repo.write(".git/hooks/pre-commit", "#!/bin/sh\necho 'lint: all good' >&2\necho 'lint says hello'\nexit 0\n");
+        QFile::setPermissions(repo.file(".git/hooks/pre-commit"), QFile::permissions(repo.file(".git/hooks/pre-commit")) | QFile::ExeOwner);
+        GitCli git(repo.path());
+        QVERIFY(git.stage({"a.txt"}));
+        const auto result = git.commit("with hook", false);
+        QVERIFY(result);
+        QVERIFY2((result.value().stderrText + result.value().stdoutText).contains("lint: all good"),
+                 qPrintable(result.value().stderrText));
+        QVERIFY((result.value().stderrText + result.value().stdoutText).contains("lint says hello"));
+        QVERIFY(result.value().stdoutText.contains("with hook")); // git's own summary
+    }
+
+    void failingHookStopsTheCommitAndExplainsWhy()
+    {
+        TestRepo repo;
+        repo.write("a.txt", "1");
+        repo.write(".git/hooks/pre-commit", "#!/bin/sh\necho 'error: trailing whitespace in a.txt' >&2\nexit 1\n");
+        QFile::setPermissions(repo.file(".git/hooks/pre-commit"), QFile::permissions(repo.file(".git/hooks/pre-commit")) | QFile::ExeOwner);
+        GitCli git(repo.path());
+        QVERIFY(git.stage({"a.txt"}));
+        const auto result = git.commit("blocked", false);
+        QVERIFY(!result);
+        QCOMPARE(result.error().kind, GitErrorKind::CommandFailed);
+        QVERIFY(result.error().stderrText.contains("trailing whitespace in a.txt"));
+        QCOMPARE(repo.git({"rev-list", "--all", "--count"}).trimmed(), QByteArray("0"));
+    }
+
+    void commitMsgHookCanRejectTheMessage()
+    {
+        TestRepo repo;
+        repo.write("a.txt", "1");
+        repo.write(".git/hooks/commit-msg", "#!/bin/sh\ngrep -q '^feat:' \"$1\" || { echo 'message must start with feat:' >&2; exit 1; }\n");
+        QFile::setPermissions(repo.file(".git/hooks/commit-msg"), QFile::permissions(repo.file(".git/hooks/commit-msg")) | QFile::ExeOwner);
+        GitCli git(repo.path());
+        QVERIFY(git.stage({"a.txt"}));
+        const auto bad = git.commit("oops", false);
+        QVERIFY(!bad);
+        QVERIFY(bad.error().stderrText.contains("must start with feat:"));
+        QVERIFY(git.commit("feat: ok", false));
+    }
+
+    void missingIdentityIsRecognisedAndFixable()
+    {
+        // The global config is a scratch file, so a bug that writes to it cannot
+        // touch the real one (or /dev/null, which is what the other tests point at).
+        QTemporaryDir globalDir;
+        const QString globalFile = globalDir.filePath("gitconfig");
+        struct EnvGuard {
+            QList<QPair<QByteArray, QByteArray>> saved;
+            ~EnvGuard()
+            {
+                for (const auto &[name, value] : saved) {
+                    if (value.isNull())
+                        qunsetenv(name.constData());
+                    else
+                        qputenv(name.constData(), value);
+                }
+            }
+        } guard;
+        for (const char *name : {"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME",
+                                 "GIT_COMMITTER_EMAIL", "EMAIL"}) {
+            guard.saved.append({name, qEnvironmentVariableIsSet(name) ? qgetenv(name) : QByteArray()});
+            qunsetenv(name);
+        }
+        guard.saved.append({"GIT_CONFIG_GLOBAL", qgetenv("GIT_CONFIG_GLOBAL")});
+        qputenv("GIT_CONFIG_GLOBAL", globalFile.toUtf8());
+
+        TestRepo repo;
+        repo.git({"config", "user.useConfigOnly", "true"}); // never guess from the hostname
+        repo.write("a.txt", "1");
+        GitCli git(repo.path());
+        QVERIFY(git.stage({"a.txt"}));
+
+        const auto refused = git.commit("no identity", false);
+        QVERIFY(!refused);
+        QCOMPARE(refused.error().kind, GitErrorKind::IdentityMissing);
+        QCOMPARE(repo.git({"rev-list", "--all", "--count"}).trimmed(), QByteArray("0"));
+
+        QVERIFY(!git.setIdentity("", "a@b.c", false));
+        QVERIFY(!git.setIdentity("-x", "a@b.c", false));
+        QVERIFY(!git.setIdentity("Ada", "-a@b.c", false));
+
+        QVERIFY(git.setIdentity("Ada Lovelace", "ada@example.com", false));
+        QVERIFY(git.commit("with identity", false));
+        QCOMPARE(QString::fromUtf8(repo.git({"log", "-1", "--format=%an <%ae>"}).trimmed()),
+                 QString("Ada Lovelace <ada@example.com>"));
+        QVERIFY(!QFileInfo::exists(globalFile)); // a repository-only identity stays out of the global file
+    }
+
+    void missingCommitterIdentityIsRecognisedToo()
+    {
+        const QByteArray name = qgetenv("GIT_COMMITTER_NAME"), email = qgetenv("GIT_COMMITTER_EMAIL");
+        const QByteArray mail = qgetenv("EMAIL");
+        qunsetenv("GIT_COMMITTER_NAME");
+        qunsetenv("GIT_COMMITTER_EMAIL");
+        qunsetenv("EMAIL");
+
+        TestRepo repo; // the author comes from GIT_AUTHOR_*, the committer from nowhere
+        repo.git({"config", "user.useConfigOnly", "true"});
+        repo.write("a.txt", "1");
+        GitCli git(repo.path());
+        QVERIFY(git.stage({"a.txt"}));
+        const auto result = git.commit("x", false);
+        qputenv("GIT_COMMITTER_NAME", name);
+        qputenv("GIT_COMMITTER_EMAIL", email);
+        if (!mail.isNull())
+            qputenv("EMAIL", mail);
+        QVERIFY(!result);
+        QCOMPARE(result.error().kind, GitErrorKind::IdentityMissing);
+        QVERIFY(result.error().stderrText.contains("Committer identity unknown"));
+    }
+
+    void globalIdentityGoesToTheGlobalFile()
+    {
+        QTemporaryDir dir;
+        const QString configFile = dir.filePath("gitconfig");
+        const QByteArray old = qgetenv("GIT_CONFIG_GLOBAL");
+        qputenv("GIT_CONFIG_GLOBAL", configFile.toUtf8());
+
+        TestRepo repo;
+        GitCli git(repo.path());
+        const auto result = git.setIdentity("Grace Hopper", "grace@example.com", true);
+        qputenv("GIT_CONFIG_GLOBAL", old);
+        QVERIFY(result);
+
+        QFile f(configFile);
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        const QByteArray text = f.readAll();
+        QVERIFY(text.contains("Grace Hopper"));
+        QVERIFY(text.contains("grace@example.com"));
+        // Nothing was written into the repository itself.
+        QVERIFY(!repo.git({"config", "--local", "--get", "user.name"}).contains("Grace"));
+    }
+
     void commitMessageKeepsUnicode()
     {
         TestRepo repo;

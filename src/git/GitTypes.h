@@ -17,6 +17,7 @@ enum class GitErrorKind {
     CommandFailed,
     InvalidOutput,
     Cancelled,
+    IdentityMissing, // git does not know user.name or user.email
 };
 
 struct GitError {

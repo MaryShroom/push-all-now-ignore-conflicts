@@ -32,6 +32,9 @@ public:
                                          std::stop_token stop = {}) override;
     GitResult<GitOutput> applyToWorktree(const QByteArray &patch, GitPatchDirection direction,
                                          std::stop_token stop = {}) override;
+    GitResult<QString> lastCommitMessage(std::stop_token stop = {}) override;
+    GitResult<GitOutput> setIdentity(const QString &name, const QString &email, bool global,
+                                     std::stop_token stop = {}) override;
     GitResult<GitOutput> commit(const QString &message, bool amend,
                                 std::stop_token stop = {}) override;
     GitResult<QList<GitBranch>> branches(std::stop_token stop = {}) override;

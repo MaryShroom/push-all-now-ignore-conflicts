@@ -63,6 +63,15 @@ public:
                                                  GitPatchDirection direction,
                                                  std::stop_token stop = {}) = 0;
 
+    // The full message of the latest commit, without trailing blank lines.
+    // Fails on a branch with no commits.
+    virtual GitResult<QString> lastCommitMessage(std::stop_token stop = {}) = 0;
+
+    // Sets user.name and user.email, for this repository or for every
+    // repository of the user (--global).
+    virtual GitResult<GitOutput> setIdentity(const QString &name, const QString &email,
+                                             bool global, std::stop_token stop = {}) = 0;
+
     // Commits what is staged. Hook output comes back in GitOutput.
     virtual GitResult<GitOutput> commit(const QString &message, bool amend,
                                         std::stop_token stop = {}) = 0;

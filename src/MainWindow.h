@@ -7,8 +7,10 @@
 #include "git/GitTypes.h"
 
 #include <functional>
+#include <optional>
 #include <stop_token>
 
+class CommitPanel;
 class DiffView;
 class GitBackend;
 class Editor;
@@ -46,6 +48,15 @@ private:
     void runGit(const QString &failure,
                 std::function<GitResult<GitOutput>(GitBackend &, std::stop_token)> work);
     void applyPatchFromDiff(int action, const QByteArray &patch);
+    struct NewIdentity {
+        QString name;
+        QString email;
+        bool global = true;
+    };
+    void startCommit(const QString &message, bool amend, std::optional<NewIdentity> identity = std::nullopt);
+    void finishCommit(const GitResult<GitOutput> &result, const QString &message, bool amend);
+    std::optional<NewIdentity> askIdentity();
+    void updateCommitPanel(const GitStatus &status);
     bool confirmDiscard(const QString &what, const QString &detail);
     void createTabActions();
 
@@ -80,6 +91,7 @@ private:
     QDockWidget *m_filesDock = nullptr;
     QDockWidget *m_gitDock = nullptr;
     GitPanel *m_gitPanel = nullptr;
+    CommitPanel *m_commitPanel = nullptr;
     DiffView *m_diffView = nullptr; // one tab, reused for whichever file is picked
     RepoSession *m_session = nullptr;
 };
