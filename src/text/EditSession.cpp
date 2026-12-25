@@ -1,0 +1,702 @@
+#include "EditSession.h"
+
+#include "CellLayout.h"
+
+#include <algorithm>
+
+namespace {
+
+enum class Kind { Space, Word, Other };
+
+Kind kindOf(char32_t c)
+{
+    if (c == ' ' || c == '\t')
+        return Kind::Space;
+    if (c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))
+        return Kind::Word;
+    if (c < 0x80)
+        return Kind::Other;
+    // Beyond ASCII: letters and digits of every script count as word characters.
+    // Spaces and punctuation blocks do not.
+    if (c == 0xA0 || (c >= 0x2000 && c <= 0x206F) || (c >= 0x3000 && c <= 0x303F) || (c >= 0xFF00 && c <= 0xFF0F))
+        return c == 0xA0 || (c >= 0x2000 && c <= 0x200A) || c == 0x3000 ? Kind::Space : Kind::Other;
+    return Kind::Word;
+}
+
+size_t prevCharStart(const std::string &s, size_t i)
+{
+    do {
+        --i;
+    } while (i > 0 && (static_cast<unsigned char>(s[i]) & 0xC0) == 0x80);
+    return i;
+}
+
+} // namespace
+
+void EditSession::reset(std::string_view text)
+{
+    m_buffer.reset(text);
+    m_history.clear();
+    m_selections = SelectionSet();
+}
+
+void EditSession::setSelections(SelectionSet selections)
+{
+    const Rope &rope = m_buffer.rope();
+    selections.clamp(rope.size(), [&](size_t offset) {
+        while (offset > 0 && !rope.isCharBoundary(offset))
+            --offset;
+        return offset;
+    });
+    if (!(selections == m_selections))
+        m_buffer.breakUndoCoalescing();
+    m_selections = std::move(selections);
+}
+
+// ---- offsets through edits ----------------------------------------------------
+
+// Where `offset` ends up after all `intents` (ascending, not overlapping, in the
+// coordinates of the text before) are applied. An insertion exactly at `offset`
+// pushes it along unless `stayBefore`. An offset inside replaced text goes to
+// the start of the replacement (after it, unless `stayBefore`).
+size_t EditSession::mapOffset(const std::vector<Intent> &intents, size_t offset, bool stayBefore)
+{
+    long long delta = 0;
+    for (const Intent &e : intents) {
+        const size_t end = e.start + e.length;
+        const long long change = static_cast<long long>(e.text.size()) - static_cast<long long>(e.length);
+        if (end < offset) {
+            delta += change;
+        } else if (end == offset) {
+            if (e.length == 0 && stayBefore)
+                break;
+            delta += change;
+        } else if (e.start < offset) {
+            return static_cast<size_t>(static_cast<long long>(e.start) + delta + (stayBefore ? 0 : static_cast<long long>(e.text.size())));
+        } else {
+            break;
+        }
+    }
+    return static_cast<size_t>(static_cast<long long>(offset) + delta);
+}
+
+// Every selection becomes a caret after the text that replaced it.
+SelectionSet EditSession::cursorsAfter(const std::vector<Intent> &intents) const
+{
+    std::vector<Selection> out;
+    for (const Selection &s : m_selections.items()) {
+        const size_t p = mapOffset(intents, s.end(), false);
+        out.push_back({p, p, std::nullopt});
+    }
+    return SelectionSet(std::move(out), m_selections.primaryIndex());
+}
+
+void EditSession::commit(const std::vector<Intent> &intents, SelectionSet after)
+{
+    if (intents.empty()) {
+        m_selections = std::move(after);
+        return;
+    }
+    const SelectionSet before = m_selections;
+    const uint64_t stepBefore = m_buffer.undoStepId();
+    const bool several = intents.size() > 1;
+    if (several)
+        m_buffer.beginGroup();
+    for (size_t i = intents.size(); i-- > 0;)
+        m_buffer.replace(intents[i].start, intents[i].length, intents[i].text);
+    if (several)
+        m_buffer.endGroup();
+    m_selections = std::move(after);
+    const uint64_t step = m_buffer.undoStepId();
+    if (step != 0) {
+        StepSelections &remembered = m_history[step];
+        if (step != stepBefore)
+            remembered.before = before;
+        remembered.after = m_selections;
+    }
+}
+
+// ---- moving -------------------------------------------------------------------
+
+size_t EditSession::columnAt(size_t offset) const
+{
+    const Rope &rope = m_buffer.rope();
+    const size_t line = rope.lineOfOffset(offset);
+    return cell::columnOfByte(m_buffer.lineText(line), offset - rope.lineStart(line), m_tabWidth);
+}
+
+size_t EditSession::offsetAtColumn(size_t line, size_t column) const
+{
+    return m_buffer.rope().lineStart(line) + cell::byteOfColumn(m_buffer.lineText(line), column, m_tabWidth);
+}
+
+size_t EditSession::wordBoundary(size_t offset, bool forward) const
+{
+    const Rope &rope = m_buffer.rope();
+    const size_t line = rope.lineOfOffset(offset);
+    const size_t lineStart = rope.lineStart(line);
+    const std::string text = m_buffer.lineText(line);
+    size_t i = offset - lineStart;
+    if (forward) {
+        if (i >= text.size())
+            return line + 1 < rope.lineCount() ? offset + 1 : offset;
+        auto kindAt = [&](size_t at) { return kindOf(cell::decode(text, at).codePoint); };
+        auto step = [&](size_t at) { return at + cell::decode(text, at).length; };
+        while (i < text.size() && kindAt(i) == Kind::Space)
+            i = step(i);
+        if (i < text.size()) {
+            const Kind k = kindAt(i);
+            while (i < text.size() && kindAt(i) == k)
+                i = step(i);
+        }
+    } else {
+        if (i == 0)
+            return line > 0 ? offset - 1 : offset;
+        auto kindBefore = [&](size_t at) { return kindOf(cell::decode(text, prevCharStart(text, at)).codePoint); };
+        while (i > 0 && kindBefore(i) == Kind::Space)
+            i = prevCharStart(text, i);
+        if (i > 0) {
+            const Kind k = kindBefore(i);
+            while (i > 0 && kindBefore(i) == k)
+                i = prevCharStart(text, i);
+        }
+    }
+    return lineStart + i;
+}
+
+size_t EditSession::headForMove(const Selection &s, Move how, size_t lines, std::optional<size_t> *goal) const
+{
+    const Rope &rope = m_buffer.rope();
+    const size_t head = s.head;
+    const size_t line = rope.lineOfOffset(head);
+    switch (how) {
+    case Move::Left:
+        return head == 0 ? 0 : rope.prevCharBoundary(head);
+    case Move::Right:
+        return head >= rope.size() ? head : rope.nextCharBoundary(head);
+    case Move::Up:
+    case Move::Down:
+    case Move::PageUp:
+    case Move::PageDown: {
+        const bool up = how == Move::Up || how == Move::PageUp;
+        const size_t step = how == Move::Up || how == Move::Down ? 1 : std::max<size_t>(1, lines);
+        const size_t column = s.goalColumn ? *s.goalColumn : columnAt(head);
+        *goal = column;
+        if (up) {
+            if (line == 0)
+                return 0;
+            return offsetAtColumn(line > step ? line - step : 0, column);
+        }
+        if (line + 1 >= rope.lineCount())
+            return rope.size();
+        return offsetAtColumn(std::min(line + step, rope.lineCount() - 1), column);
+    }
+    case Move::WordLeft:
+        return wordBoundary(head, false);
+    case Move::WordRight:
+        return wordBoundary(head, true);
+    case Move::LineStart: {
+        const size_t start = rope.lineStart(line);
+        const std::string text = m_buffer.lineText(line);
+        size_t blank = 0;
+        while (blank < text.size() && (text[blank] == ' ' || text[blank] == '\t'))
+            ++blank;
+        const size_t firstText = start + blank;
+        return head == firstText ? start : firstText;
+    }
+    case Move::LineEnd:
+        return rope.lineEnd(line);
+    case Move::DocumentStart:
+        return 0;
+    case Move::DocumentEnd:
+        return rope.size();
+    }
+    return head;
+}
+
+void EditSession::finishMove(std::vector<Selection> items)
+{
+    SelectionSet next(std::move(items), m_selections.primaryIndex());
+    if (!(next == m_selections))
+        m_buffer.breakUndoCoalescing();
+    m_selections = std::move(next);
+}
+
+void EditSession::move(Move how, bool extend, size_t lines)
+{
+    std::vector<Selection> out;
+    out.reserve(m_selections.size());
+    for (const Selection &s : m_selections.items()) {
+        Selection next;
+        if (!extend && !s.empty() && (how == Move::Left || how == Move::Right)) {
+            next.anchor = next.head = how == Move::Left ? s.start() : s.end();
+        } else {
+            std::optional<size_t> goal;
+            next.head = headForMove(s, how, lines, &goal);
+            next.anchor = extend ? s.anchor : next.head;
+            next.goalColumn = goal;
+        }
+        out.push_back(next);
+    }
+    finishMove(std::move(out));
+}
+
+void EditSession::selectAll()
+{
+    finishMove({Selection{0, m_buffer.size(), std::nullopt}});
+}
+
+bool EditSession::addCaret(int lineDelta)
+{
+    const Rope &rope = m_buffer.rope();
+    const Selection &from = lineDelta < 0 ? m_selections.items().front() : m_selections.items().back();
+    const size_t line = rope.lineOfOffset(from.head);
+    if (lineDelta < 0 ? line == 0 : line + 1 >= rope.lineCount())
+        return false;
+    const size_t column = from.goalColumn ? *from.goalColumn : columnAt(from.head);
+    const size_t target = lineDelta < 0 ? line - 1 : line + 1;
+    const size_t at = offsetAtColumn(target, column);
+    SelectionSet next = m_selections;
+    next.add({at, at, column}, true);
+    m_buffer.breakUndoCoalescing();
+    m_selections = std::move(next);
+    return true;
+}
+
+bool EditSession::selectNextOccurrence()
+{
+    const Rope &rope = m_buffer.rope();
+    const Selection primary = m_selections.primary();
+    if (primary.empty()) {
+        const size_t line = rope.lineOfOffset(primary.head);
+        const size_t lineStart = rope.lineStart(line);
+        const std::string text = m_buffer.lineText(line);
+        const size_t at = primary.head - lineStart;
+        auto kindAt = [&](size_t i) { return kindOf(cell::decode(text, i).codePoint); };
+        size_t from = at;
+        size_t to = at;
+        if (to < text.size() && kindAt(to) == Kind::Word) {
+            // inside or at the start of a word
+        } else if (from > 0 && kindOf(cell::decode(text, prevCharStart(text, from)).codePoint) == Kind::Word) {
+            to = from; // just after a word
+        } else {
+            return false;
+        }
+        while (from > 0 && kindOf(cell::decode(text, prevCharStart(text, from)).codePoint) == Kind::Word)
+            from = prevCharStart(text, from);
+        while (to < text.size() && kindAt(to) == Kind::Word)
+            to += cell::decode(text, to).length;
+        std::vector<Selection> items = m_selections.items();
+        items[m_selections.primaryIndex()] = {lineStart + from, lineStart + to, std::nullopt};
+        m_buffer.breakUndoCoalescing();
+        m_selections = SelectionSet(std::move(items), m_selections.primaryIndex());
+        return true;
+    }
+
+    const std::string needle = m_buffer.text(primary.start(), primary.end() - primary.start());
+    const std::string all = m_buffer.text();
+    auto taken = [&](size_t at) {
+        return std::any_of(m_selections.items().begin(), m_selections.items().end(),
+                           [&](const Selection &s) { return s.start() == at && s.end() == at + needle.size(); });
+    };
+    size_t at = all.find(needle, primary.end());
+    for (size_t attempts = 0; attempts <= m_selections.size() + 1; ++attempts) {
+        if (at == std::string::npos)
+            at = all.find(needle, 0);
+        if (at == std::string::npos)
+            return false;
+        if (!taken(at)) {
+            SelectionSet next = m_selections;
+            next.add({at, at + needle.size(), std::nullopt}, true);
+            m_buffer.breakUndoCoalescing();
+            m_selections = std::move(next);
+            return true;
+        }
+        at = all.find(needle, at + 1);
+    }
+    return false;
+}
+
+// ---- editing ------------------------------------------------------------------
+
+bool EditSession::insertText(std::string_view text)
+{
+    std::vector<Intent> intents;
+    for (const Selection &s : m_selections.items()) {
+        if (s.empty() && text.empty())
+            continue;
+        intents.push_back({s.start(), s.end() - s.start(), std::string(text)});
+    }
+    if (intents.empty())
+        return false;
+    commit(intents, cursorsAfter(intents));
+    return true;
+}
+
+bool EditSession::insertNewline()
+{
+    const Rope &rope = m_buffer.rope();
+    std::vector<Intent> intents;
+    for (const Selection &s : m_selections.items()) {
+        const size_t line = rope.lineOfOffset(s.start());
+        const size_t lineStart = rope.lineStart(line);
+        const std::string text = m_buffer.lineText(line);
+        const size_t limit = s.start() - lineStart; // only the indentation before the caret is kept
+        size_t blank = 0;
+        while (blank < text.size() && blank < limit && (text[blank] == ' ' || text[blank] == '\t'))
+            ++blank;
+        intents.push_back({s.start(), s.end() - s.start(), "\n" + text.substr(0, blank)});
+    }
+    commit(intents, cursorsAfter(intents));
+    return true;
+}
+
+namespace {
+// Sorts, and joins ranges that overlap, so deleting around several carets
+// never asks the buffer for the same text twice.
+template<class Intent>
+void mergeOverlapping(std::vector<Intent> &intents)
+{
+    std::sort(intents.begin(), intents.end(), [](const Intent &a, const Intent &b) { return a.start < b.start; });
+    std::vector<Intent> merged;
+    for (Intent &e : intents) {
+        if (!merged.empty() && e.start < merged.back().start + merged.back().length) {
+            const size_t end = std::max(merged.back().start + merged.back().length, e.start + e.length);
+            merged.back().length = end - merged.back().start;
+        } else {
+            merged.push_back(std::move(e));
+        }
+    }
+    intents = std::move(merged);
+}
+} // namespace
+
+bool EditSession::backspace()
+{
+    const Rope &rope = m_buffer.rope();
+    std::vector<Intent> intents;
+    for (const Selection &s : m_selections.items()) {
+        if (!s.empty())
+            intents.push_back({s.start(), s.end() - s.start(), {}});
+        else if (s.head > 0)
+            intents.push_back({rope.prevCharBoundary(s.head), s.head - rope.prevCharBoundary(s.head), {}});
+    }
+    if (intents.empty())
+        return false;
+    mergeOverlapping(intents);
+    std::vector<Selection> out;
+    for (const Selection &s : m_selections.items()) {
+        const size_t point = !s.empty() ? s.start() : (s.head > 0 ? rope.prevCharBoundary(s.head) : 0);
+        const size_t p = mapOffset(intents, point, true);
+        out.push_back({p, p, std::nullopt});
+    }
+    commit(intents, SelectionSet(std::move(out), m_selections.primaryIndex()));
+    return true;
+}
+
+bool EditSession::deleteForward()
+{
+    const Rope &rope = m_buffer.rope();
+    std::vector<Intent> intents;
+    for (const Selection &s : m_selections.items()) {
+        if (!s.empty())
+            intents.push_back({s.start(), s.end() - s.start(), {}});
+        else if (s.head < rope.size())
+            intents.push_back({s.head, rope.nextCharBoundary(s.head) - s.head, {}});
+    }
+    if (intents.empty())
+        return false;
+    mergeOverlapping(intents);
+    std::vector<Selection> out;
+    for (const Selection &s : m_selections.items()) {
+        const size_t p = mapOffset(intents, s.start(), true);
+        out.push_back({p, p, std::nullopt});
+    }
+    commit(intents, SelectionSet(std::move(out), m_selections.primaryIndex()));
+    return true;
+}
+
+bool EditSession::deleteWordBackward()
+{
+    std::vector<Intent> intents;
+    for (const Selection &s : m_selections.items()) {
+        const size_t from = s.empty() ? wordBoundary(s.head, false) : s.start();
+        const size_t to = s.empty() ? s.head : s.end();
+        if (to > from)
+            intents.push_back({from, to - from, {}});
+    }
+    if (intents.empty())
+        return false;
+    mergeOverlapping(intents);
+    std::vector<Selection> out;
+    for (const Selection &s : m_selections.items()) {
+        const size_t point = s.empty() ? wordBoundary(s.head, false) : s.start();
+        const size_t p = mapOffset(intents, point, true);
+        out.push_back({p, p, std::nullopt});
+    }
+    commit(intents, SelectionSet(std::move(out), m_selections.primaryIndex()));
+    return true;
+}
+
+bool EditSession::deleteWordForward()
+{
+    std::vector<Intent> intents;
+    for (const Selection &s : m_selections.items()) {
+        const size_t from = s.empty() ? s.head : s.start();
+        const size_t to = s.empty() ? wordBoundary(s.head, true) : s.end();
+        if (to > from)
+            intents.push_back({from, to - from, {}});
+    }
+    if (intents.empty())
+        return false;
+    mergeOverlapping(intents);
+    std::vector<Selection> out;
+    for (const Selection &s : m_selections.items()) {
+        const size_t p = mapOffset(intents, s.start(), true);
+        out.push_back({p, p, std::nullopt});
+    }
+    commit(intents, SelectionSet(std::move(out), m_selections.primaryIndex()));
+    return true;
+}
+
+namespace {
+// The lines a selection covers. A selection that ends at the very start of a
+// line does not include that line, as in every editor.
+std::pair<size_t, size_t> coveredLines(const Rope &rope, const Selection &s)
+{
+    const size_t first = rope.lineOfOffset(s.start());
+    size_t last = rope.lineOfOffset(s.end());
+    if (!s.empty() && last > first && s.end() == rope.lineStart(last))
+        --last;
+    return {first, last};
+}
+} // namespace
+
+bool EditSession::indent()
+{
+    const Rope &rope = m_buffer.rope();
+    const bool multiLine = std::any_of(m_selections.items().begin(), m_selections.items().end(), [&](const Selection &s) {
+        const auto [first, last] = coveredLines(rope, s);
+        return last > first;
+    });
+    std::vector<Intent> intents;
+    if (!multiLine) {
+        // Tab inside a line: replace the selection with spaces up to the next stop, or a tab.
+        for (const Selection &s : m_selections.items()) {
+            std::string unit = m_indentUnit;
+            if (unit[0] != '\t') {
+                const size_t width = unit.size();
+                const size_t column = columnAt(s.start());
+                unit.assign(width - column % width, ' ');
+            }
+            intents.push_back({s.start(), s.end() - s.start(), unit});
+        }
+        commit(intents, cursorsAfter(intents));
+        return true;
+    }
+
+    std::vector<size_t> lines;
+    for (const Selection &s : m_selections.items()) {
+        const auto [first, last] = coveredLines(rope, s);
+        for (size_t line = first; line <= last; ++line)
+            lines.push_back(line);
+    }
+    std::sort(lines.begin(), lines.end());
+    lines.erase(std::unique(lines.begin(), lines.end()), lines.end());
+    for (size_t line : lines) {
+        if (rope.lineEnd(line) > rope.lineStart(line)) // blank lines stay blank
+            intents.push_back({rope.lineStart(line), 0, m_indentUnit});
+    }
+    std::vector<Selection> out;
+    for (const Selection &s : m_selections.items()) {
+        const bool range = !s.empty();
+        const size_t a = mapOffset(intents, s.anchor, range && s.anchor == s.start());
+        const size_t h = mapOffset(intents, s.head, range && s.head == s.start());
+        out.push_back({a, h, std::nullopt});
+    }
+    commit(intents, SelectionSet(std::move(out), m_selections.primaryIndex()));
+    return true;
+}
+
+bool EditSession::outdent()
+{
+    const Rope &rope = m_buffer.rope();
+    std::vector<size_t> lines;
+    for (const Selection &s : m_selections.items()) {
+        const auto [first, last] = coveredLines(rope, s);
+        for (size_t line = first; line <= last; ++line)
+            lines.push_back(line);
+    }
+    std::sort(lines.begin(), lines.end());
+    lines.erase(std::unique(lines.begin(), lines.end()), lines.end());
+    const size_t width = m_indentUnit[0] == '\t' ? static_cast<size_t>(m_tabWidth) : m_indentUnit.size();
+    std::vector<Intent> intents;
+    for (size_t line : lines) {
+        const std::string text = m_buffer.lineText(line);
+        size_t remove = 0;
+        if (!text.empty() && text[0] == '\t') {
+            remove = 1;
+        } else {
+            while (remove < text.size() && remove < width && text[remove] == ' ')
+                ++remove;
+        }
+        if (remove)
+            intents.push_back({rope.lineStart(line), remove, {}});
+    }
+    if (intents.empty())
+        return false;
+    std::vector<Selection> out;
+    for (const Selection &s : m_selections.items()) {
+        out.push_back({mapOffset(intents, s.anchor, true), mapOffset(intents, s.head, true), std::nullopt});
+    }
+    commit(intents, SelectionSet(std::move(out), m_selections.primaryIndex()));
+    return true;
+}
+
+// ---- clipboard ----------------------------------------------------------------
+
+EditSession::ClipboardText EditSession::copyText() const
+{
+    const Rope &rope = m_buffer.rope();
+    ClipboardText out;
+    if (!m_selections.hasRange()) {
+        size_t previous = SIZE_MAX;
+        for (const Selection &s : m_selections.items()) {
+            const size_t line = rope.lineOfOffset(s.head);
+            if (line == previous)
+                continue;
+            previous = line;
+            out.text += m_buffer.lineText(line);
+            out.text += '\n';
+        }
+        out.lines = true;
+        return out;
+    }
+    bool first = true;
+    for (const Selection &s : m_selections.items()) {
+        if (s.empty())
+            continue;
+        if (!first)
+            out.text += '\n';
+        first = false;
+        out.text += m_buffer.text(s.start(), s.end() - s.start());
+    }
+    return out;
+}
+
+EditSession::ClipboardText EditSession::cut()
+{
+    ClipboardText taken = copyText();
+    const Rope &rope = m_buffer.rope();
+    std::vector<Intent> intents;
+    std::vector<size_t> points;
+    if (taken.lines) {
+        size_t previous = SIZE_MAX;
+        for (const Selection &s : m_selections.items()) {
+            const size_t line = rope.lineOfOffset(s.head);
+            if (line == previous)
+                continue;
+            previous = line;
+            const size_t start = rope.lineStart(line);
+            if (line + 1 < rope.lineCount()) {
+                intents.push_back({start, rope.lineStart(line + 1) - start, {}});
+            } else if (line > 0) { // the last line: take the newline before it
+                intents.push_back({rope.lineEnd(line - 1), rope.lineEnd(line) - rope.lineEnd(line - 1), {}});
+            } else {
+                intents.push_back({0, rope.lineEnd(0), {}});
+            }
+            points.push_back(intents.back().start);
+        }
+    } else {
+        for (const Selection &s : m_selections.items()) {
+            if (!s.empty())
+                intents.push_back({s.start(), s.end() - s.start(), {}});
+        }
+    }
+    if (intents.empty())
+        return taken;
+    mergeOverlapping(intents);
+    std::vector<Selection> out;
+    for (const Selection &s : m_selections.items()) {
+        const size_t point = taken.lines ? rope.lineStart(rope.lineOfOffset(s.head)) : s.start();
+        const size_t p = mapOffset(intents, point, true);
+        out.push_back({p, p, std::nullopt});
+    }
+    commit(intents, SelectionSet(std::move(out), m_selections.primaryIndex()));
+    return taken;
+}
+
+bool EditSession::paste(std::string_view text, bool lines)
+{
+    const Rope &rope = m_buffer.rope();
+    if (text.empty())
+        return false;
+    std::vector<Intent> intents;
+    if (lines && !m_selections.hasRange()) {
+        size_t previous = SIZE_MAX;
+        for (const Selection &s : m_selections.items()) {
+            const size_t line = rope.lineOfOffset(s.head);
+            if (line == previous)
+                continue;
+            previous = line;
+            intents.push_back({rope.lineStart(line), 0, std::string(text)});
+        }
+        std::vector<Selection> out;
+        for (const Selection &s : m_selections.items()) {
+            const size_t p = mapOffset(intents, s.head, false);
+            out.push_back({p, p, std::nullopt});
+        }
+        commit(intents, SelectionSet(std::move(out), m_selections.primaryIndex()));
+        return true;
+    }
+
+    std::vector<std::string_view> pieces;
+    for (size_t from = 0;;) {
+        const size_t at = text.find('\n', from);
+        if (at == std::string_view::npos) {
+            pieces.push_back(text.substr(from));
+            break;
+        }
+        pieces.push_back(text.substr(from, at - from));
+        from = at + 1;
+    }
+    const bool distribute = m_selections.size() > 1 && pieces.size() == m_selections.size();
+    size_t index = 0;
+    for (const Selection &s : m_selections.items()) {
+        intents.push_back({s.start(), s.end() - s.start(), std::string(distribute ? pieces[index] : text)});
+        ++index;
+    }
+    commit(intents, cursorsAfter(intents));
+    return true;
+}
+
+// ---- history ------------------------------------------------------------------
+
+void EditSession::restore(SelectionSet selections)
+{
+    const Rope &rope = m_buffer.rope();
+    selections.clamp(rope.size(), [&](size_t offset) {
+        while (offset > 0 && !rope.isCharBoundary(offset))
+            --offset;
+        return offset;
+    });
+    m_selections = std::move(selections);
+}
+
+bool EditSession::undo()
+{
+    const uint64_t step = m_buffer.undoStepId();
+    if (step == 0 || !m_buffer.undo())
+        return false;
+    restore(m_history[step].before);
+    return true;
+}
+
+bool EditSession::redo()
+{
+    const uint64_t step = m_buffer.redoStepId();
+    if (step == 0 || !m_buffer.redo())
+        return false;
+    restore(m_history[step].after);
+    return true;
+}

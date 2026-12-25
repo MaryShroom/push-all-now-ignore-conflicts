@@ -78,11 +78,56 @@ void TextView::changeEvent(QEvent *event)
 void TextView::setRope(const Rope &rope)
 {
     m_rope = rope;
-    m_anchor = m_cursor = 0;
+    m_selections = SelectionSet();
+    m_additive = false;
     computeLongestLine();
     updateScrollBars();
     viewport()->update();
     emit selectionChanged();
+}
+
+void TextView::setRopeAfterEdit(const Rope &rope, size_t longestLine)
+{
+    m_rope = rope;
+    m_longestLine = std::max(m_longestLine, longestLine);
+    updateScrollBars();
+    viewport()->update();
+}
+
+void TextView::setCaretVisible(bool visible)
+{
+    m_caretVisible = visible;
+    viewport()->update();
+}
+
+void TextView::setSelections(const SelectionSet &selections)
+{
+    if (selections == m_selections)
+        return;
+    m_selections = selections;
+    viewport()->update();
+    emit selectionChanged();
+}
+
+void TextView::ensureOffsetVisible(size_t offset)
+{
+    const size_t line = m_rope.lineOfOffset(std::min(offset, m_rope.size()));
+    QScrollBar *vertical = verticalScrollBar();
+    const size_t first = firstVisibleLine();
+    const size_t visible = size_t(visibleLineCount());
+    if (line < first)
+        vertical->setValue(int(line));
+    else if (line >= first + visible)
+        vertical->setValue(int(line - visible + 1));
+
+    const size_t column = cell::lineColumns(m_rope.substr(m_rope.lineStart(line), offset - m_rope.lineStart(line)), m_tabWidth);
+    QScrollBar *horizontal = horizontalScrollBar();
+    const int textWidth = std::max(1, viewport()->width() - int(textOriginX()));
+    const int x = qRound(double(column) * m_cellWidth);
+    if (x < horizontal->value())
+        horizontal->setValue(x);
+    else if (x + qCeil(m_cellWidth) + 2 > horizontal->value() + textWidth)
+        horizontal->setValue(x + qCeil(m_cellWidth) + 2 - textWidth);
 }
 
 void TextView::setText(const QString &text)
@@ -281,22 +326,30 @@ void TextView::paintLine(QPainter &painter, size_t line, int y, int viewportWidt
     const std::string text = readLine(line, (lastColumn + 4) * 4);
     const bool textCut = text.size() < lineEnd - lineStart;
 
-    // Selection
-    if (hasSelection() && selectionEnd() > lineStart && selectionStart() <= lineEnd) {
-        auto columnOf = [&](size_t offset) -> size_t {
-            const size_t inLine = offset - lineStart;
-            if (inLine > text.size())
-                return SIZE_MAX / 2; // beyond what we read, so beyond the screen
-            return cell::columnOfByte(text, inLine, m_tabWidth);
-        };
-        const size_t startColumn = selectionStart() <= lineStart ? 0 : columnOf(selectionStart());
+    // Columns of offsets on this line, for the selections and the carets.
+    auto columnOf = [&](size_t offset) -> size_t {
+        const size_t inLine = offset - lineStart;
+        if (inLine > text.size())
+            return SIZE_MAX / 2; // beyond what we read, so beyond the screen
+        return cell::columnOfByte(text, inLine, m_tabWidth);
+    };
+    const size_t firstSelection = m_selections.firstEndingAtOrAfter(lineStart);
+
+    // Selections
+    for (size_t index = firstSelection; index < m_selections.size(); ++index) {
+        const Selection &sel = m_selections[index];
+        if (sel.start() > lineEnd)
+            break;
+        if (sel.empty() || sel.end() <= lineStart)
+            continue;
+        const size_t startColumn = sel.start() <= lineStart ? 0 : columnOf(sel.start());
         // A selection that runs past the end of the line includes its newline,
         // drawn as one extra cell.
         size_t endColumn;
-        if (selectionEnd() > lineEnd)
+        if (sel.end() > lineEnd)
             endColumn = (textCut ? SIZE_MAX / 2 : cell::lineColumns(text, m_tabWidth)) + 1;
         else
-            endColumn = columnOf(selectionEnd());
+            endColumn = columnOf(sel.end());
         if (endColumn > startColumn) {
             const double left = originX + double(startColumn) * m_cellWidth;
             const double right = endColumn > lastColumn + 8 ? double(viewportWidth)
@@ -357,6 +410,22 @@ void TextView::paintLine(QPainter &painter, size_t line, int y, int viewportWidt
         column += size_t(cells);
     }
     flush();
+
+    // Carets, over the text.
+    if (m_caretVisible && hasFocus()) {
+        for (size_t index = firstSelection; index < m_selections.size(); ++index) {
+            const Selection &sel = m_selections[index];
+            if (sel.start() > lineEnd)
+                break;
+            if (sel.head < lineStart || sel.head > lineEnd)
+                continue;
+            const size_t column = columnOf(sel.head);
+            if (column > lastColumn + 8)
+                continue;
+            painter.fillRect(QRectF(originX + double(column) * m_cellWidth, y, 2, m_lineHeight),
+                             pal.color(QPalette::Text));
+        }
+    }
     painter.restore();
 
     // Gutter
@@ -425,20 +494,31 @@ QRect TextView::actionRect(size_t line, int index) const
 
 QString TextView::selectedText() const
 {
-    if (!hasSelection())
-        return {};
-    const std::string bytes = m_rope.substr(selectionStart(), selectionEnd() - selectionStart());
-    return QString::fromUtf8(bytes.data(), static_cast<qsizetype>(bytes.size()));
+    QString text;
+    bool first = true;
+    for (const Selection &s : m_selections.items()) {
+        if (s.empty())
+            continue;
+        const std::string bytes = m_rope.substr(s.start(), s.end() - s.start());
+        if (!first)
+            text += QLatin1Char('\n');
+        first = false;
+        text += QString::fromUtf8(bytes.data(), static_cast<qsizetype>(bytes.size()));
+    }
+    return text;
 }
 
+// Sets the selection the mouse is working on. Normally it is the only one; during an
+// Alt+drag it is added to the ones that were there when the drag began.
 void TextView::setSelection(size_t anchor, size_t cursor)
 {
-    if (anchor == m_anchor && cursor == m_cursor)
+    if (m_additive) {
+        SelectionSet next = m_baseSelections;
+        next.add({anchor, cursor, std::nullopt}, true);
+        setSelections(next);
         return;
-    m_anchor = anchor;
-    m_cursor = cursor;
-    viewport()->update();
-    emit selectionChanged();
+    }
+    setSelections(SelectionSet(Selection{anchor, cursor, std::nullopt}));
 }
 
 void TextView::select(size_t start, size_t end)
@@ -461,7 +541,8 @@ void TextView::selectAll()
 
 void TextView::clearSelection()
 {
-    setSelection(m_cursor, m_cursor);
+    const size_t head = m_selections.primary().head;
+    setSelection(head, head);
 }
 
 void TextView::copy() const
@@ -549,11 +630,15 @@ void TextView::mousePressEvent(QMouseEvent *event)
 
     m_dragging = true;
     m_selectingLines = false;
-    if (tripleClick || event->pos().x() < gutterWidth()) {
+    m_additive = m_multiCursorMouse && (event->modifiers() & Qt::AltModifier) && event->pos().x() >= gutterWidth();
+    if (m_additive) {
+        m_baseSelections = m_selections;
+        setSelection(offset, offset);
+    } else if (tripleClick || event->pos().x() < gutterWidth()) {
         m_selectingLines = true;
         selectLineAt(offset);
     } else if (event->modifiers() & Qt::ShiftModifier) {
-        setSelection(m_anchor, offset);
+        setSelection(anchorOffset(), offset);
     } else {
         setSelection(offset, offset);
     }
@@ -580,7 +665,7 @@ void TextView::extendSelectionTo(const QPoint &point)
     const size_t offset = offsetAt(point);
     if (m_selectingLines) {
         // Keep whole lines: grow from the line that was first selected.
-        const size_t anchorLine = m_rope.lineOfOffset(std::min(m_anchor, m_cursor));
+        const size_t anchorLine = m_rope.lineOfOffset(m_selections.primary().start());
         const size_t line = m_rope.lineOfOffset(offset);
         const size_t from = std::min(anchorLine, line);
         const size_t to = std::max(anchorLine, line);
@@ -590,7 +675,7 @@ void TextView::extendSelectionTo(const QPoint &point)
         setSelection(backwards ? end : start, backwards ? start : end);
         return;
     }
-    setSelection(m_anchor, offset);
+    setSelection(anchorOffset(), offset);
 }
 
 void TextView::mouseMoveEvent(QMouseEvent *event)
@@ -635,6 +720,7 @@ void TextView::mouseReleaseEvent(QMouseEvent *event)
         return;
     }
     m_dragging = false;
+    m_additive = false;
     m_autoScroll.stop();
     // On X11, a finished selection becomes the middle-click paste.
     QClipboard *clipboard = QApplication::clipboard();

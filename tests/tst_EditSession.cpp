@@ -1,0 +1,728 @@
+#include "EditSession.h"
+
+#include <QtTest>
+
+#include <random>
+
+namespace {
+
+// A tiny notation so a test reads like the editor: `|` is a caret, `[ab]` a
+// selection with the caret at its end, `{ab}` one with the caret at its start.
+// The last selection written is the primary one.
+void load(EditSession &s, const std::string &marked)
+{
+    std::string text;
+    std::vector<Selection> items;
+    size_t open = 0;
+    bool backward = false;
+    for (char c : marked) {
+        if (c == '|') {
+            items.push_back({text.size(), text.size(), std::nullopt});
+        } else if (c == '[' || c == '{') {
+            open = text.size();
+            backward = c == '{';
+        } else if (c == ']' || c == '}') {
+            items.push_back(backward ? Selection{text.size(), open, std::nullopt} : Selection{open, text.size(), std::nullopt});
+        } else {
+            text += c;
+        }
+    }
+    s.reset(text);
+    if (items.empty())
+        items.push_back({0, 0, std::nullopt});
+    s.setSelections(SelectionSet(items, items.size() - 1));
+    s.buffer().markSaved();
+}
+
+std::string show(const EditSession &s)
+{
+    const std::string text = s.buffer().text();
+    std::string out;
+    for (size_t i = 0; i <= text.size(); ++i) {
+        for (const Selection &sel : s.selections().items()) {
+            if (sel.empty() && sel.head == i)
+                out += '|';
+            else if (!sel.empty() && sel.start() == i)
+                out += sel.reversed() ? '{' : '[';
+        }
+        for (const Selection &sel : s.selections().items()) {
+            if (!sel.empty() && sel.end() == i)
+                out += sel.reversed() ? '}' : ']';
+        }
+        if (i < text.size())
+            out += text[i];
+    }
+    return out;
+}
+
+#define SHOWS(session, expected) QCOMPARE(QString::fromStdString(show(session)), QString(expected))
+
+} // namespace
+
+class tst_EditSession : public QObject
+{
+    Q_OBJECT
+
+private slots:
+    void notationRoundTrips()
+    {
+        EditSession s;
+        load(s, "ab[cd]e{fg}h|");
+        SHOWS(s, "ab[cd]e{fg}h|");
+        QCOMPARE(s.selections().size(), size_t(3));
+        QCOMPARE(s.selections().primaryIndex(), size_t(2));
+    }
+
+    // ---- typing and the history ----
+
+    void typingReplacesTheSelectionAndLeavesACaret()
+    {
+        EditSession s;
+        load(s, "he[llo] world");
+        QVERIFY(s.insertText("y"));
+        SHOWS(s, "hey| world");
+        QVERIFY(!s.insertText("")); // nothing to insert at a caret
+        QCOMPARE(QString::fromStdString(s.buffer().text()), QString("hey world"));
+    }
+
+    void typingOneStepPerRunAndUndoRestoresTheCaret()
+    {
+        EditSession s;
+        load(s, "ab|");
+        for (char c : std::string("xyz"))
+            s.insertText(std::string_view(&c, 1));
+        SHOWS(s, "abxyz|");
+        QVERIFY(s.undo()); // one step for the run
+        SHOWS(s, "ab|");
+        QVERIFY(!s.buffer().canUndo());
+        QVERIFY(s.redo());
+        SHOWS(s, "abxyz|");
+        QVERIFY(!s.redo());
+    }
+
+    void undoRestoresTheSelectionThatWasReplaced()
+    {
+        EditSession s;
+        load(s, "one {two} three");
+        s.insertText("2");
+        SHOWS(s, "one 2| three");
+        QVERIFY(s.undo());
+        SHOWS(s, "one {two} three");
+        QVERIFY(s.redo());
+        SHOWS(s, "one 2| three");
+    }
+
+    void movingTheCaretStartsANewUndoStep()
+    {
+        EditSession s;
+        load(s, "|ab");
+        s.insertText("1");
+        s.move(EditSession::Move::Right, false);
+        s.insertText("2");
+        SHOWS(s, "1a2|b");
+        QVERIFY(s.undo());
+        SHOWS(s, "1a|b");
+        QVERIFY(s.undo());
+        SHOWS(s, "|ab");
+    }
+
+    void settingSelectionsFromTheViewAlsoBreaksTyping()
+    {
+        EditSession s;
+        load(s, "|ab");
+        s.insertText("1");
+        s.setSelections(SelectionSet(Selection{0, 1, std::nullopt}));
+        s.setSelections(SelectionSet(Selection{1, 1, std::nullopt})); // back where it was, but the view moved it
+        s.insertText("2");
+        QCOMPARE(QString::fromStdString(s.buffer().text()), QString("12ab"));
+        QVERIFY(s.undo()); // the "2" alone: it did not join the "1"
+        QCOMPARE(QString::fromStdString(s.buffer().text()), QString("1ab"));
+        // The view may hand over offsets that are too big or inside a character.
+        load(s, "\xC3\xA9x|");
+        s.setSelections(SelectionSet(Selection{1, 99, std::nullopt}));
+        QCOMPARE(s.selections().primary().anchor, size_t(0));
+        QCOMPARE(s.selections().primary().head, size_t(3));
+    }
+
+    void undoOfASelectionedStepAfterOtherEditsStillClamps()
+    {
+        EditSession s;
+        load(s, "abc|");
+        s.insertText("d");
+        s.buffer().breakUndoCoalescing();
+        s.insertText("e");
+        QVERIFY(s.undo());
+        QVERIFY(s.undo());
+        SHOWS(s, "abc|");
+        QVERIFY(!s.undo());
+    }
+
+    // ---- several carets ----
+
+    void everyCaretTypesAndOneUndoPutsThemAllBack()
+    {
+        EditSession s;
+        load(s, "a|b|c|");
+        s.insertText("-");
+        SHOWS(s, "a-|b-|c-|");
+        QVERIFY(s.undo());
+        SHOWS(s, "a|b|c|");
+        QVERIFY(!s.buffer().canUndo());
+        QVERIFY(s.redo());
+        SHOWS(s, "a-|b-|c-|");
+    }
+
+    void severalCaretsKeepTheirPrimary()
+    {
+        EditSession s;
+        load(s, "|a|b|c"); // the last one is primary
+        QCOMPARE(s.selections().primaryIndex(), size_t(2));
+        s.insertText("x");
+        QCOMPARE(s.selections().primaryIndex(), size_t(2));
+        SHOWS(s, "x|ax|bx|c");
+    }
+
+    void selectionsAndCaretsMixed()
+    {
+        EditSession s;
+        load(s, "[ab]c|d[ef]");
+        s.insertText("_");
+        SHOWS(s, "_|c_|d_|");
+    }
+
+    void backspaceAcrossManyCaretsAndOverlappingReach()
+    {
+        EditSession s;
+        load(s, "ab|c|d");
+        s.backspace();
+        SHOWS(s, "a|d"); // the two deletions touch, nothing is deleted twice
+        load(s, "abc|d|e");
+        s.deleteWordBackward();
+        SHOWS(s, "|e");
+    }
+
+    // ---- deleting ----
+
+    void backspace()
+    {
+        EditSession s;
+        load(s, "ab|c");
+        s.backspace();
+        SHOWS(s, "a|c");
+        load(s, "a\n|b");
+        s.backspace();
+        SHOWS(s, "a|b");
+        load(s, "|ab");
+        QVERIFY(!s.backspace());
+        load(s, "x[yz]w");
+        s.backspace();
+        SHOWS(s, "x|w");
+        load(s, "\xE6\x97\xA5|"); // a three-byte character goes whole
+        s.backspace();
+        SHOWS(s, "|");
+        QCOMPARE(s.buffer().size(), size_t(0));
+    }
+
+    void deleteForward()
+    {
+        EditSession s;
+        load(s, "a|bc");
+        s.deleteForward();
+        SHOWS(s, "a|c");
+        load(s, "a|\nb");
+        s.deleteForward();
+        SHOWS(s, "a|b");
+        load(s, "ab|");
+        QVERIFY(!s.deleteForward());
+        load(s, "|\xF0\x9F\x98\x80x"); // an emoji goes whole
+        s.deleteForward();
+        SHOWS(s, "|x");
+    }
+
+    void wordDeletes()
+    {
+        EditSession s;
+        load(s, "foo bar|");
+        s.deleteWordBackward();
+        SHOWS(s, "foo |");
+        s.deleteWordBackward();
+        SHOWS(s, "|");
+        load(s, "|foo bar");
+        s.deleteWordForward();
+        SHOWS(s, "| bar");
+        load(s, "a\n|b");
+        s.deleteWordBackward(); // at a line start it takes the newline
+        SHOWS(s, "a|b");
+        load(s, "foo(|bar)");
+        s.deleteWordBackward(); // punctuation is its own word
+        SHOWS(s, "foo|bar)");
+    }
+
+    // ---- moving ----
+
+    void leftAndRightCollapseASelectionToItsEdges()
+    {
+        EditSession s;
+        load(s, "ab[cd]ef");
+        s.move(EditSession::Move::Left, false);
+        SHOWS(s, "ab|cdef");
+        load(s, "ab[cd]ef");
+        s.move(EditSession::Move::Right, false);
+        SHOWS(s, "abcd|ef");
+        load(s, "ab{cd}ef");
+        s.move(EditSession::Move::Right, false);
+        SHOWS(s, "abcd|ef");
+        load(s, "a|b");
+        s.move(EditSession::Move::Left, false);
+        s.move(EditSession::Move::Left, false);
+        SHOWS(s, "|ab");
+        s.move(EditSession::Move::Right, false);
+        s.move(EditSession::Move::Right, false);
+        s.move(EditSession::Move::Right, false);
+        SHOWS(s, "ab|");
+    }
+
+    void extendingKeepsTheAnchor()
+    {
+        EditSession s;
+        load(s, "a|bcd");
+        s.move(EditSession::Move::Right, true);
+        s.move(EditSession::Move::Right, true);
+        SHOWS(s, "a[bc]d");
+        s.move(EditSession::Move::Left, true);
+        s.move(EditSession::Move::Left, true);
+        s.move(EditSession::Move::Left, true);
+        SHOWS(s, "{a}bcd");
+        QVERIFY(s.selections().primary().reversed());
+    }
+
+    void movesStepOverWholeCharacters()
+    {
+        EditSession s;
+        load(s, "|\xC3\xA9\xE6\x97\xA5\xF0\x9F\x98\x80");
+        s.move(EditSession::Move::Right, false);
+        QCOMPARE(s.selections().primary().head, size_t(2));
+        s.move(EditSession::Move::Right, false);
+        QCOMPARE(s.selections().primary().head, size_t(5));
+        s.move(EditSession::Move::Right, false);
+        QCOMPARE(s.selections().primary().head, size_t(9));
+        s.move(EditSession::Move::Left, false);
+        QCOMPARE(s.selections().primary().head, size_t(5));
+    }
+
+    void upAndDownRememberTheColumnAcrossShortLines()
+    {
+        EditSession s;
+        load(s, "abcdef\nab\nabcdef");
+        s.setSelections(SelectionSet(Selection{4, 4, std::nullopt}));
+        s.move(EditSession::Move::Down, false);
+        SHOWS(s, "abcdef\nab|\nabcdef");
+        s.move(EditSession::Move::Down, false);
+        SHOWS(s, "abcdef\nab\nabcd|ef"); // back to column 4
+        s.move(EditSession::Move::Up, false);
+        s.move(EditSession::Move::Up, false);
+        SHOWS(s, "abcd|ef\nab\nabcdef");
+        // A move sideways forgets the wanted column.
+        s.move(EditSession::Move::Down, false);
+        SHOWS(s, "abcdef\nab|\nabcdef");
+        s.move(EditSession::Move::Right, false);
+        SHOWS(s, "abcdef\nab\n|abcdef");
+        s.move(EditSession::Move::Up, false);
+        SHOWS(s, "abcdef\n|ab\nabcdef"); // column 0, not the old column 4
+    }
+
+    void upOnTheFirstLineGoesToTheStartAndDownOnTheLastToTheEnd()
+    {
+        EditSession s;
+        load(s, "ab\ncd|");
+        s.move(EditSession::Move::Down, false);
+        SHOWS(s, "ab\ncd|");
+        s.move(EditSession::Move::Up, false);
+        s.move(EditSession::Move::Up, false);
+        SHOWS(s, "|ab\ncd");
+    }
+
+    void columnsCountCellsNotBytes()
+    {
+        EditSession s;
+        // A wide character is two cells, so column 4 on the second line is after "ab" + one wide char...
+        load(s, "\xE6\x97\xA5\xE6\x97\xA5xy\n12345678|");
+        s.move(EditSession::Move::Up, false);
+        // On the first line, cells: 2 + 2 + 1 + 1 = 6, so column 8 is past the end.
+        QCOMPARE(s.selections().primary().head, size_t(8));
+        s.move(EditSession::Move::Down, false);
+        QCOMPARE(s.selections().primary().head, size_t(8 + 1 + 8)); // the goal column 8 comes back
+        load(s, "\txy\n12345678|");
+        s.setTabWidth(4);
+        s.move(EditSession::Move::Up, false);
+        SHOWS(s, "\txy|\n12345678"); // tab 4 cells + x + y = column 6
+        s.move(EditSession::Move::Up, false);
+        SHOWS(s, "|\txy\n12345678");
+    }
+
+    void pageMovesBySeveralLines()
+    {
+        EditSession s;
+        load(s, "1\n2\n3\n4\n5\n6|");
+        s.move(EditSession::Move::PageUp, false, 3);
+        QCOMPARE(s.rope().lineOfOffset(s.selections().primary().head), size_t(2));
+        s.move(EditSession::Move::PageDown, true, 10);
+        QCOMPARE(s.selections().primary().head, s.buffer().size());
+        QCOMPARE(s.selections().primary().anchor, s.rope().lineStart(2) + 1); // where the first move left it
+    }
+
+    void homeToggles()
+    {
+        EditSession s;
+        load(s, "  foo|bar");
+        s.move(EditSession::Move::LineStart, false);
+        SHOWS(s, "  |foobar");
+        s.move(EditSession::Move::LineStart, false);
+        SHOWS(s, "|  foobar");
+        s.move(EditSession::Move::LineStart, false);
+        SHOWS(s, "  |foobar");
+        s.move(EditSession::Move::LineEnd, false);
+        SHOWS(s, "  foobar|");
+        s.move(EditSession::Move::DocumentStart, true);
+        SHOWS(s, "{  foobar}");
+        s.move(EditSession::Move::DocumentEnd, false);
+        SHOWS(s, "  foobar|");
+    }
+
+    void wordMoves()
+    {
+        EditSession s;
+        load(s, "|foo.bar  baz\nqux");
+        const char *forward[] = {"foo|.bar  baz\nqux", "foo.|bar  baz\nqux", "foo.bar|  baz\nqux",
+                                 "foo.bar  baz|\nqux", "foo.bar  baz\n|qux", "foo.bar  baz\nqux|"};
+        for (const char *expected : forward) {
+            s.move(EditSession::Move::WordRight, false);
+            SHOWS(s, expected);
+        }
+        const char *backward[] = {"foo.bar  baz\n|qux", "foo.bar  baz|\nqux", "foo.bar  |baz\nqux",
+                                  "foo.|bar  baz\nqux", "foo|.bar  baz\nqux", "|foo.bar  baz\nqux"};
+        for (const char *expected : backward) {
+            s.move(EditSession::Move::WordLeft, false);
+            SHOWS(s, expected);
+        }
+        QVERIFY(!QString::fromStdString(show(s)).isEmpty());
+        load(s, "\xE6\x97\xA5\xE6\x9C\xAC x|"); // non-ASCII letters are word characters
+        s.move(EditSession::Move::WordLeft, false);
+        s.move(EditSession::Move::WordLeft, false);
+        SHOWS(s, "|\xE6\x97\xA5\xE6\x9C\xAC x");
+    }
+
+    void selectAllAndCarets()
+    {
+        EditSession s;
+        load(s, "a|b\ncd");
+        s.selectAll();
+        SHOWS(s, "[ab\ncd]");
+        load(s, "ab|cd\nef\nghijkl");
+        QVERIFY(s.addCaret(+1));
+        SHOWS(s, "ab|cd\nef|\nghijkl"); // short line: caret at its end
+        QVERIFY(s.addCaret(+1));
+        SHOWS(s, "ab|cd\nef|\ngh|ijkl"); // the wanted column comes back
+        QVERIFY(!s.addCaret(+1));
+        QVERIFY(!s.addCaret(-1)); // the topmost is on the first line
+        QCOMPARE(s.selections().size(), size_t(3));
+        s.insertText("!");
+        QCOMPARE(QString::fromStdString(s.buffer().text()), QString("ab!cd\nef!\ngh!ijkl"));
+        load(s, "ab\ncd|");
+        QVERIFY(s.addCaret(-1));
+        SHOWS(s, "ab|\ncd|"); // column 2 of the line above
+    }
+
+    void nextOccurrence()
+    {
+        EditSession s;
+        load(s, "foo bar foo|bar foo");
+        QVERIFY(s.selectNextOccurrence()); // a caret: select the word
+        SHOWS(s, "foo bar [foobar] foo");
+        load(s, "x |foo y foo z foo");
+        QVERIFY(s.selectNextOccurrence());
+        SHOWS(s, "x [foo] y foo z foo");
+        QVERIFY(s.selectNextOccurrence());
+        SHOWS(s, "x [foo] y [foo] z foo");
+        QVERIFY(s.selectNextOccurrence());
+        QVERIFY(!s.selectNextOccurrence()); // all of them are selected
+        QCOMPARE(s.selections().size(), size_t(3));
+        s.insertText("bar");
+        QCOMPARE(QString::fromStdString(s.buffer().text()), QString("x bar y bar z bar"));
+        // Wraps round to find ones before.
+        load(s, "foo a [foo]");
+        QVERIFY(s.selectNextOccurrence());
+        SHOWS(s, "[foo] a [foo]");
+        load(s, "  | ");
+        QVERIFY(!s.selectNextOccurrence()); // no word under the caret
+    }
+
+    // ---- newline and indentation ----
+
+    void newlineKeepsTheIndentationBeforeTheCaret()
+    {
+        EditSession s;
+        load(s, "    foo|bar");
+        s.insertNewline();
+        SHOWS(s, "    foo\n    |bar");
+        load(s, "\t\tx|");
+        s.insertNewline();
+        SHOWS(s, "\t\tx\n\t\t|");
+        load(s, "  |  x"); // only the part before the caret
+        s.insertNewline();
+        SHOWS(s, "  \n  |  x");
+        load(s, "  a[bc]d");
+        s.insertNewline();
+        SHOWS(s, "  a\n  |d");
+    }
+
+    void tabInsertsToTheNextStopOrATab()
+    {
+        EditSession s;
+        load(s, "ab|c");
+        s.indent();
+        SHOWS(s, "ab  |c"); // 4 wide: from column 2 to 4
+        s.setIndentUnit("\t");
+        s.indent();
+        SHOWS(s, "ab  \t|c");
+        s.setIndentUnit("    ");
+        load(s, "[ab]c"); // within one line: replaces the selection
+        s.indent();
+        SHOWS(s, "    |c");
+    }
+
+    void tabOnSeveralLinesIndentsThem()
+    {
+        EditSession s;
+        load(s, "a[b\n\ncd\ne]f");
+        s.indent();
+        SHOWS(s, "    a[b\n\n    cd\n    e]f"); // not the blank line; the selection stays on the same text
+        s.outdent();
+        SHOWS(s, "a[b\n\ncd\ne]f");
+        QVERIFY(!s.outdent());
+    }
+
+    void indentIgnoresALineTheSelectionOnlyTouches()
+    {
+        EditSession s;
+        load(s, "[a\nb\n]c");
+        s.indent();
+        SHOWS(s, "[    a\n    b\n]c");
+    }
+
+    void outdentTabsAndPartialSpaces()
+    {
+        EditSession s;
+        load(s, "\tx|\n  y\n      z");
+        s.setTabWidth(4);
+        s.selectAll();
+        s.outdent();
+        QCOMPARE(QString::fromStdString(s.buffer().text()), QString("x\ny\n  z"));
+        load(s, "      |z");
+        s.outdent();
+        SHOWS(s, "  |z");
+    }
+
+    void indentOfSeveralCaretsOnTheSameLine()
+    {
+        EditSession s;
+        load(s, "|a|b\ncd");
+        s.indent();
+        QCOMPARE(QString::fromStdString(s.buffer().text()), QString("    a   b\ncd")); // each caret inserts up to its own tab stop
+        QVERIFY(s.undo());
+        QCOMPARE(QString::fromStdString(s.buffer().text()), QString("ab\ncd"));
+    }
+
+    // ---- clipboard ----
+
+    void copyJoinsSelectionsAndFallsBackToLines()
+    {
+        EditSession s;
+        load(s, "[ab]c[de]");
+        auto copied = s.copyText();
+        QCOMPARE(QString::fromStdString(copied.text), QString("ab\nde"));
+        QVERIFY(!copied.lines);
+        load(s, "ab|c\nde|f\nghi");
+        copied = s.copyText();
+        QCOMPARE(QString::fromStdString(copied.text), QString("abc\ndef\n"));
+        QVERIFY(copied.lines);
+        load(s, "a|b\nc|d\ne");
+        s.addCaret(-1);
+        load(s, "x|y|z"); // two carets on one line copy that line once
+        QCOMPARE(QString::fromStdString(s.copyText().text), QString("xyz\n"));
+    }
+
+    void cutTakesSelectionsOrWholeLines()
+    {
+        EditSession s;
+        load(s, "a[bc]d");
+        auto cut = s.cut();
+        QCOMPARE(QString::fromStdString(cut.text), QString("bc"));
+        SHOWS(s, "a|d");
+        load(s, "one\nt|wo\nthree");
+        cut = s.cut();
+        QCOMPARE(QString::fromStdString(cut.text), QString("two\n"));
+        QVERIFY(cut.lines);
+        SHOWS(s, "one\n|three");
+        load(s, "one\ntwo|");
+        cut = s.cut(); // the last line takes the newline before it
+        QCOMPARE(QString::fromStdString(cut.text), QString("two\n"));
+        QCOMPARE(QString::fromStdString(s.buffer().text()), QString("one"));
+        load(s, "only|");
+        s.cut();
+        QCOMPARE(s.buffer().size(), size_t(0));
+        QVERIFY(s.undo());
+        QCOMPARE(QString::fromStdString(s.buffer().text()), QString("only"));
+    }
+
+    void pasteIntoSelectionsAndAcrossCarets()
+    {
+        EditSession s;
+        load(s, "a[bc]d");
+        s.paste("XY");
+        SHOWS(s, "aXY|d");
+        load(s, "|a|b|c");
+        s.paste("1\n2\n3"); // three carets, three lines: one each
+        SHOWS(s, "1|a2|b3|c");
+        load(s, "|a|b");
+        s.paste("1\n2\n3"); // not as many: all of it at each
+        QCOMPARE(QString::fromStdString(s.buffer().text()), QString("1\n2\n3a1\n2\n3b"));
+        load(s, "x|");
+        QVERIFY(!s.paste(""));
+    }
+
+    void pasteWholeLinesGoesAboveTheLine()
+    {
+        EditSession s;
+        load(s, "one\ntw|o\nthree");
+        s.paste("new\n", true);
+        SHOWS(s, "one\nnew\ntw|o\nthree");
+        QVERIFY(s.undo());
+        SHOWS(s, "one\ntw|o\nthree");
+        // With a selection it is ordinary text.
+        load(s, "one\n[tw]o");
+        s.paste("new\n", true);
+        SHOWS(s, "one\nnew\n|o");
+    }
+
+    // ---- history details ----
+
+    void aMultiEditCommandIsOneUndoStep()
+    {
+        EditSession s;
+        load(s, "a\nb\nc|");
+        s.selectAll();
+        s.indent();
+        QVERIFY(s.undo());
+        QCOMPARE(QString::fromStdString(s.buffer().text()), QString("a\nb\nc"));
+        QVERIFY(!s.buffer().canUndo());
+        SHOWS(s, "[a\nb\nc]");
+    }
+
+    void modifiedFlagFollowsUndo()
+    {
+        EditSession s;
+        load(s, "ab|");
+        QVERIFY(!s.buffer().isModified());
+        s.insertText("c");
+        QVERIFY(s.buffer().isModified());
+        s.undo();
+        QVERIFY(!s.buffer().isModified());
+    }
+
+    // ---- a reference model ----
+
+    // Several carets, ASCII only, typing and deleting. The model edits a plain
+    // string by hand and must end up with the same text and carets.
+    void fuzzCaretsAgainstAReferenceModel()
+    {
+        for (unsigned seed = 1; seed <= 200; ++seed) {
+            std::mt19937 rng(seed);
+            std::string text;
+            const size_t length = rng() % 20;
+            for (size_t i = 0; i < length; ++i)
+                text += "ab \n"[rng() % 4];
+            EditSession s;
+            s.reset(text);
+            std::vector<size_t> carets; // the model
+            std::vector<Selection> items;
+            const size_t count = 1 + rng() % 4;
+            for (size_t i = 0; i < count; ++i) {
+                const size_t at = rng() % (text.size() + 1);
+                items.push_back({at, at, std::nullopt});
+            }
+            s.setSelections(SelectionSet(items, 0));
+            for (const Selection &sel : s.selections().items())
+                carets.push_back(sel.head);
+
+            std::vector<std::string> texts{text};
+            for (int step = 0; step < 25; ++step) {
+                std::string model = s.buffer().text();
+                const int op = int(rng() % 5);
+                if (op == 0) { // type a character
+                    const char c = "xyz"[rng() % 3];
+                    s.insertText(std::string_view(&c, 1));
+                    for (size_t i = carets.size(); i-- > 0;)
+                        model.insert(carets[i], 1, c);
+                    for (size_t i = 0; i < carets.size(); ++i)
+                        carets[i] += i + 1;
+                } else if (op == 1) { // backspace
+                    s.backspace();
+                    std::vector<size_t> deleted;
+                    for (size_t c : carets) {
+                        if (c > 0)
+                            deleted.push_back(c - 1);
+                    }
+                    std::sort(deleted.begin(), deleted.end());
+                    deleted.erase(std::unique(deleted.begin(), deleted.end()), deleted.end());
+                    for (size_t i = deleted.size(); i-- > 0;)
+                        model.erase(deleted[i], 1);
+                    for (size_t &c : carets)
+                        c -= size_t(std::count_if(deleted.begin(), deleted.end(), [&](size_t d) { return d < c; }));
+                } else if (op == 2) { // delete forward
+                    s.deleteForward();
+                    std::vector<size_t> deleted;
+                    for (size_t c : carets) {
+                        if (c < model.size())
+                            deleted.push_back(c);
+                    }
+                    std::sort(deleted.begin(), deleted.end());
+                    deleted.erase(std::unique(deleted.begin(), deleted.end()), deleted.end());
+                    for (size_t i = deleted.size(); i-- > 0;)
+                        model.erase(deleted[i], 1);
+                    for (size_t &c : carets)
+                        c -= size_t(std::count_if(deleted.begin(), deleted.end(), [&](size_t d) { return d < c; }));
+                } else if (op == 3) { // left
+                    s.move(EditSession::Move::Left, false);
+                    for (size_t &c : carets)
+                        c = c > 0 ? c - 1 : 0;
+                } else { // right
+                    s.move(EditSession::Move::Right, false);
+                    for (size_t &c : carets)
+                        c = std::min(c + 1, model.size());
+                }
+                std::sort(carets.begin(), carets.end());
+                carets.erase(std::unique(carets.begin(), carets.end()), carets.end());
+
+                QCOMPARE(QString::fromStdString(s.buffer().text()), QString::fromStdString(model));
+                std::vector<size_t> actual;
+                for (const Selection &sel : s.selections().items()) {
+                    QVERIFY(sel.empty());
+                    actual.push_back(sel.head);
+                }
+                QCOMPARE(actual, carets);
+                texts.push_back(model);
+            }
+            // Undo all the way and redo all the way.
+            while (s.undo()) {
+            }
+            QCOMPARE(QString::fromStdString(s.buffer().text()), QString::fromStdString(texts.front()));
+            while (s.redo()) {
+            }
+            QCOMPARE(QString::fromStdString(s.buffer().text()), QString::fromStdString(texts.back()));
+        }
+    }
+};
+
+QTEST_APPLESS_MAIN(tst_EditSession)
+#include "tst_EditSession.moc"

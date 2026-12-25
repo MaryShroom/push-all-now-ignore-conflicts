@@ -18,8 +18,12 @@ find_package(Qt6 6.4 QUIET OPTIONAL_COMPONENTS Test)
 add_library(panic_text STATIC
     src/text/CellLayout.cpp
     src/text/CellLayout.h
+    src/text/EditSession.cpp
+    src/text/EditSession.h
     src/text/Rope.cpp
     src/text/Rope.h
+    src/text/SelectionSet.cpp
+    src/text/SelectionSet.h
     src/text/TextBuffer.cpp
     src/text/TextBuffer.h
 )
@@ -51,6 +55,8 @@ add_library(panic_editor STATIC
     src/CodeEditor.h
     src/Editor.cpp
     src/Editor.h
+    src/EditView.cpp
+    src/EditView.h
     src/PlainTextEditor.cpp
     src/PlainTextEditor.h
     src/TextView.cpp

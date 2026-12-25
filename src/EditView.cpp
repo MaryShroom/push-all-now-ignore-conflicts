@@ -1,0 +1,358 @@
+#include "EditView.h"
+
+#include "CellLayout.h"
+
+#include <QApplication>
+#include <QClipboard>
+#include <QFocusEvent>
+#include <QKeyEvent>
+#include <QMimeData>
+#include <QMouseEvent>
+
+#include <algorithm>
+
+namespace {
+const char kLinesMime[] = "application/x-panic-lines";
+
+std::string toUtf8(const QString &text)
+{
+    const QByteArray bytes = text.toUtf8();
+    return std::string(bytes.constData(), static_cast<size_t>(bytes.size()));
+}
+} // namespace
+
+EditView::EditView(QWidget *parent) : TextView(parent)
+{
+    setCaretVisible(true);
+    setMultiCursorMouse(true);
+    m_observer = m_session.buffer().addObserver([this](const TextChange &change) { noteChange(change); });
+    connect(this, &TextView::selectionChanged, this, [this] { viewChangedSelection(); });
+}
+
+// The observer runs right after each edit, with the buffer as it is then, so
+// the lines it touched can be measured here. The scroll range only grows.
+void EditView::noteChange(const TextChange &change)
+{
+    const Rope &rope = m_session.rope();
+    const size_t first = rope.lineOfOffset(std::min(change.offset, rope.size()));
+    const size_t last = rope.lineOfOffset(std::min(change.offset + change.newLength, rope.size()));
+    for (size_t line = first; line <= last; ++line) {
+        const std::string text = rope.substr(rope.lineStart(line), rope.lineEnd(line) - rope.lineStart(line));
+        m_pendingLongest = std::max(m_pendingLongest, cell::lineColumns(text, tabWidth()));
+    }
+}
+
+void EditView::setPlainText(const QString &text)
+{
+    m_syncing = true;
+    m_session.reset(toUtf8(text));
+    setRope(m_session.rope());
+    m_syncing = false;
+    m_pendingLongest = 0;
+    m_lastModified = false;
+    emit textChanged();
+    emit modifiedChanged(false);
+    emit cursorPositionChanged();
+}
+
+QString EditView::toPlainText() const
+{
+    const std::string text = m_session.buffer().text();
+    return QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size()));
+}
+
+void EditView::setReadOnly(bool readOnly)
+{
+    m_readOnly = readOnly;
+}
+
+void EditView::setModified(bool modified)
+{
+    if (modified) // there is no way to mark text changed without changing it
+        return;
+    m_session.buffer().markSaved();
+    if (m_lastModified) {
+        m_lastModified = false;
+        emit modifiedChanged(false);
+    }
+}
+
+void EditView::setIndentUnit(const QString &unit)
+{
+    m_session.setIndentUnit(toUtf8(unit));
+}
+
+void EditView::setTabWidth(int tabWidth)
+{
+    m_session.setTabWidth(tabWidth);
+    TextView::setTabWidth(tabWidth);
+}
+
+EditView::CursorPosition EditView::cursorPosition() const
+{
+    const Rope &rope = m_session.rope();
+    const size_t head = m_session.selections().primary().head;
+    const size_t line = rope.lineOfOffset(head);
+    return {int(line), int(rope.utf16Distance(rope.lineStart(line), head))};
+}
+
+void EditView::setCursorPosition(CursorPosition position)
+{
+    const Rope &rope = m_session.rope();
+    const size_t line = size_t(std::clamp(position.line, 0, int(std::min<size_t>(rope.lineCount() - 1, INT_MAX))));
+    const size_t offset = rope.advanceUtf16(rope.lineStart(line), size_t(std::max(0, position.column)), rope.lineEnd(line));
+    m_session.setSelections(SelectionSet(Selection{offset, offset, std::nullopt}));
+    afterCommand(false);
+}
+
+// ---- commands -----------------------------------------------------------------
+
+template<class Command>
+void EditView::edit(Command &&command)
+{
+    if (m_readOnly)
+        return;
+    afterCommand(command());
+}
+
+// Brings the view in line with the session: the text if it changed, always the
+// selections, and keeps the primary caret in view.
+void EditView::afterCommand(bool changed)
+{
+    m_syncing = true;
+    if (changed) {
+        setRopeAfterEdit(m_session.rope(), m_pendingLongest);
+        m_pendingLongest = 0;
+    }
+    setSelections(m_session.selections());
+    m_syncing = false;
+    ensureOffsetVisible(m_session.selections().primary().head);
+    if (changed)
+        emit textChanged();
+    const bool modified = isModified();
+    if (modified != m_lastModified) {
+        m_lastModified = modified;
+        emit modifiedChanged(modified);
+    }
+    emit cursorPositionChanged();
+}
+
+// The mouse changed the selection: tell the session, which may adjust it.
+void EditView::viewChangedSelection()
+{
+    if (m_syncing)
+        return;
+    m_session.setSelections(selections());
+    if (!(m_session.selections() == selections())) {
+        m_syncing = true;
+        setSelections(m_session.selections());
+        m_syncing = false;
+    }
+    emit cursorPositionChanged();
+}
+
+void EditView::undo()
+{
+    edit([this] { return m_session.undo(); });
+}
+
+void EditView::redo()
+{
+    edit([this] { return m_session.redo(); });
+}
+
+void EditView::setClipboard(const EditSession::ClipboardText &text) const
+{
+    auto *mime = new QMimeData;
+    mime->setText(QString::fromUtf8(text.text.data(), static_cast<qsizetype>(text.text.size())));
+    if (text.lines)
+        mime->setData(QString::fromLatin1(kLinesMime), "1");
+    QApplication::clipboard()->setMimeData(mime);
+}
+
+void EditView::copy() const
+{
+    setClipboard(m_session.copyText());
+}
+
+void EditView::cut()
+{
+    if (m_readOnly) {
+        copy();
+        return;
+    }
+    // The session says what it took, so the clipboard gets exactly that.
+    const EditSession::ClipboardText taken = m_session.cut();
+    setClipboard(taken);
+    afterCommand(true);
+}
+
+void EditView::pasteText(const QString &raw, bool lines)
+{
+    QString text = raw;
+    text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    text.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+    if (text.isEmpty())
+        return;
+    const std::string bytes = toUtf8(text);
+    edit([&] { return m_session.paste(bytes, lines); });
+}
+
+void EditView::paste()
+{
+    const QMimeData *mime = QApplication::clipboard()->mimeData();
+    if (!mime || !mime->hasText())
+        return;
+    pasteText(mime->text(), mime->hasFormat(QString::fromLatin1(kLinesMime)));
+}
+
+// ---- events -------------------------------------------------------------------
+
+void EditView::focusInEvent(QFocusEvent *event)
+{
+    TextView::focusInEvent(event);
+    viewport()->update();
+}
+
+void EditView::focusOutEvent(QFocusEvent *event)
+{
+    TextView::focusOutEvent(event);
+    viewport()->update();
+}
+
+void EditView::mousePressEvent(QMouseEvent *event)
+{
+    if (event->button() == Qt::MiddleButton) {
+        setFocus(Qt::MouseFocusReason);
+        QClipboard *clipboard = QApplication::clipboard();
+        if (!m_readOnly && clipboard->supportsSelection()) {
+            const size_t offset = offsetAt(event->pos());
+            m_session.setSelections(SelectionSet(Selection{offset, offset, std::nullopt}));
+            afterCommand(false);
+            pasteText(clipboard->text(QClipboard::Selection), false);
+        }
+        event->accept();
+        return;
+    }
+    TextView::mousePressEvent(event);
+}
+
+void EditView::keyPressEvent(QKeyEvent *event)
+{
+    using Move = EditSession::Move;
+    const Qt::KeyboardModifiers mods = event->modifiers();
+    const size_t page = size_t(std::max(1, visibleLineCount() - 1));
+    auto move = [&](Move how, bool extend, size_t lines = 1) {
+        m_session.move(how, extend, lines);
+        afterCommand(false);
+    };
+
+    // Multi-cursor commands.
+    if ((mods & Qt::ControlModifier) && (mods & Qt::AltModifier) && !(mods & Qt::ShiftModifier) &&
+        (event->key() == Qt::Key_Up || event->key() == Qt::Key_Down)) {
+        if (m_session.addCaret(event->key() == Qt::Key_Up ? -1 : +1))
+            afterCommand(false);
+        event->accept();
+        return;
+    }
+    if (event->key() == Qt::Key_D && (mods & Qt::ControlModifier) && !(mods & (Qt::ShiftModifier | Qt::AltModifier))) {
+        if (m_session.selectNextOccurrence())
+            afterCommand(false);
+        event->accept();
+        return;
+    }
+    if (event->key() == Qt::Key_Escape && !(mods & ~Qt::KeypadModifier)) {
+        if (!m_session.selections().isSingle() || m_session.selections().hasRange()) {
+            SelectionSet one = m_session.selections();
+            one.keepOnlyPrimary();
+            const size_t head = one.primary().head;
+            m_session.setSelections(SelectionSet(Selection{head, head, std::nullopt}));
+            afterCommand(false);
+            event->accept();
+            return;
+        }
+        TextView::keyPressEvent(event);
+        return;
+    }
+
+    // Moving and selecting.
+    struct Binding {
+        QKeySequence::StandardKey key;
+        Move how;
+        bool extend;
+    };
+    static const Binding moves[] = {
+        {QKeySequence::MoveToNextChar, Move::Right, false},       {QKeySequence::SelectNextChar, Move::Right, true},
+        {QKeySequence::MoveToPreviousChar, Move::Left, false},    {QKeySequence::SelectPreviousChar, Move::Left, true},
+        {QKeySequence::MoveToNextLine, Move::Down, false},        {QKeySequence::SelectNextLine, Move::Down, true},
+        {QKeySequence::MoveToPreviousLine, Move::Up, false},      {QKeySequence::SelectPreviousLine, Move::Up, true},
+        {QKeySequence::MoveToNextWord, Move::WordRight, false},   {QKeySequence::SelectNextWord, Move::WordRight, true},
+        {QKeySequence::MoveToPreviousWord, Move::WordLeft, false}, {QKeySequence::SelectPreviousWord, Move::WordLeft, true},
+        {QKeySequence::MoveToStartOfLine, Move::LineStart, false}, {QKeySequence::SelectStartOfLine, Move::LineStart, true},
+        {QKeySequence::MoveToEndOfLine, Move::LineEnd, false},    {QKeySequence::SelectEndOfLine, Move::LineEnd, true},
+        {QKeySequence::MoveToStartOfDocument, Move::DocumentStart, false},
+        {QKeySequence::SelectStartOfDocument, Move::DocumentStart, true},
+        {QKeySequence::MoveToEndOfDocument, Move::DocumentEnd, false},
+        {QKeySequence::SelectEndOfDocument, Move::DocumentEnd, true},
+        {QKeySequence::MoveToNextPage, Move::PageDown, false},    {QKeySequence::SelectNextPage, Move::PageDown, true},
+        {QKeySequence::MoveToPreviousPage, Move::PageUp, false},  {QKeySequence::SelectPreviousPage, Move::PageUp, true},
+    };
+    for (const Binding &b : moves) {
+        if (event->matches(b.key)) {
+            move(b.how, b.extend, page);
+            event->accept();
+            return;
+        }
+    }
+    if (event->matches(QKeySequence::SelectAll)) {
+        m_session.selectAll();
+        afterCommand(false);
+        event->accept();
+        return;
+    }
+    if (event->matches(QKeySequence::Copy)) {
+        copy();
+        event->accept();
+        return;
+    }
+
+    // Everything below changes the text.
+    if (event->matches(QKeySequence::Undo)) {
+        undo();
+    } else if (event->matches(QKeySequence::Redo) ||
+               // Whatever the desktop's key theme says, both of the usual redo keys work.
+               (event->key() == Qt::Key_Y && mods == Qt::ControlModifier) ||
+               (event->key() == Qt::Key_Z && mods == (Qt::ControlModifier | Qt::ShiftModifier))) {
+        redo();
+    } else if (event->matches(QKeySequence::Cut)) {
+        cut();
+    } else if (event->matches(QKeySequence::Paste)) {
+        paste();
+    } else if (event->matches(QKeySequence::Delete)) {
+        edit([this] { return m_session.deleteForward(); });
+    } else if (event->matches(QKeySequence::Backspace) || (event->key() == Qt::Key_Backspace && !(mods & ~Qt::ShiftModifier))) {
+        edit([this] { return m_session.backspace(); });
+    } else if (event->matches(QKeySequence::DeleteStartOfWord)) {
+        edit([this] { return m_session.deleteWordBackward(); });
+    } else if (event->matches(QKeySequence::DeleteEndOfWord)) {
+        edit([this] { return m_session.deleteWordForward(); });
+    } else if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
+        edit([this] { return m_session.insertNewline(); });
+    } else if (event->key() == Qt::Key_Tab && !(mods & (Qt::ControlModifier | Qt::AltModifier))) {
+        edit([this] { return m_session.indent(); });
+    } else if (event->key() == Qt::Key_Backtab) {
+        edit([this] { return m_session.outdent(); });
+    } else {
+        const QString text = event->text();
+        const bool control = (mods & Qt::ControlModifier) && !(mods & Qt::AltModifier); // Ctrl+Alt is AltGr on some systems
+        // Looks at the whole first character: an emoji is a surrogate pair, which is not printable half by half.
+        if (!control && !(mods & Qt::MetaModifier) && !text.isEmpty() && QChar::isPrint(text.toUcs4().first())) {
+            const std::string bytes = toUtf8(text);
+            edit([&] { return m_session.insertText(bytes); });
+        } else {
+            TextView::keyPressEvent(event); // scrolling keys and the like
+            return;
+        }
+    }
+    event->accept();
+}

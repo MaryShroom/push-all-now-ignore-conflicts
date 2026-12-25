@@ -78,6 +78,12 @@ public:
     void beginGroup();
     void endGroup();
     void clearHistory();
+    // Names of the steps that undo() and redo() would act on next (0: none).
+    // A step keeps its name while typing joins it and while it moves between
+    // the undo and redo sides, and a name is never used twice. Views use them
+    // to remember where the cursor was.
+    uint64_t undoStepId() const { return stateId(); }
+    uint64_t redoStepId() const { return m_redo.empty() ? 0 : m_redo.back().id; }
 
     // Modified flag: true unless the text is the text that was last saved.
     // Undoing back to the saved text makes it false again.

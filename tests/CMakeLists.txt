@@ -52,3 +52,10 @@ target_compile_definitions(tst_Askpass PRIVATE PANIC_ASKPASS_PATH="$<TARGET_FILE
 panic_add_test(tst_RemoteDialogs)
 target_link_libraries(tst_RemoteDialogs PRIVATE panic_gitui)
 set_tests_properties(tst_RemoteDialogs PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+panic_add_test(tst_SelectionSet)
+panic_add_test(tst_EditSession)
+
+panic_add_test(tst_EditView)
+target_link_libraries(tst_EditView PRIVATE panic_editor)
+set_tests_properties(tst_EditView PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

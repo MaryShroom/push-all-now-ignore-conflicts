@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Rope.h"
+#include "SelectionSet.h"
 
 #include <QAbstractScrollArea>
 #include <QColor>
@@ -25,6 +26,9 @@
 //   characters are drawn as visible symbols.
 // - It runs no timers while idle. The only timer is the autoscroll while you
 //   drag a selection outside the view.
+// - It can hold any number of selections (see text/SelectionSet.h), all drawn,
+//   and draw a caret at the end of each. Alone it only ever has one, made with
+//   the mouse; EditView makes more.
 // - You can select with the mouse (drag, double click for a word, triple
 //   click or click in the gutter for a line, shift+click to extend), select
 //   all, and copy. Selecting also fills the X11 primary selection.
@@ -63,15 +67,28 @@ public:
     void setTabWidth(int tabWidth);
     int tabWidth() const { return m_tabWidth; }
 
-    // Selection
-    bool hasSelection() const { return m_anchor != m_cursor; }
-    size_t selectionStart() const { return std::min(m_anchor, m_cursor); }
-    size_t selectionEnd() const { return std::max(m_anchor, m_cursor); }
+    // Selection. hasSelection() is true when any selection is more than a caret.
+    // selectionStart() and selectionEnd() are those of the primary selection.
+    bool hasSelection() const { return m_selections.hasRange(); }
+    size_t selectionStart() const { return m_selections.primary().start(); }
+    size_t selectionEnd() const { return m_selections.primary().end(); }
+    // The selected text; several selections are joined with '\n'.
     QString selectedText() const;
     void select(size_t start, size_t end);
     void selectAll();
     void clearSelection();
-    void copy() const;
+    virtual void copy() const;
+
+    const SelectionSet &selections() const { return m_selections; }
+    // Replaces all selections. Offsets must be on character boundaries.
+    void setSelections(const SelectionSet &selections);
+    // Draw a caret at the head of every selection while the view has focus.
+    void setCaretVisible(bool visible);
+    // Let Alt+click add a caret, and Alt+drag a selection, to the existing ones.
+    void setMultiCursorMouse(bool enabled) { m_multiCursorMouse = enabled; }
+
+    // Scrolls just enough to show `offset`.
+    void ensureOffsetVisible(size_t offset);
 
     // Scrolling and geometry
     size_t firstVisibleLine() const;
@@ -93,6 +110,12 @@ signals:
     void lineActionTriggered(size_t line, int index);
 
 protected:
+    // Shows `rope` after an edit, keeping the selections and the scroll
+    // position. `longestLine` is the width in columns of the widest line the
+    // edit touched; the scroll range only ever grows with edits and is exact
+    // again after setRope().
+    void setRopeAfterEdit(const Rope &rope, size_t longestLine);
+
     void paintEvent(QPaintEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
     void changeEvent(QEvent *event) override;
@@ -111,6 +134,7 @@ private:
     std::string readLine(size_t line, size_t maxBytes, bool *truncated = nullptr) const;
     size_t textOriginX() const;
     void setSelection(size_t anchor, size_t cursor);
+    size_t anchorOffset() const { return m_selections.primary().anchor; }
     void selectLineAt(size_t offset);
     void selectWordAt(size_t offset);
     void extendSelectionTo(const QPoint &point);
@@ -127,8 +151,11 @@ private:
     qreal m_cellWidth = 8;
     size_t m_longestLine = 0; // in columns
 
-    size_t m_anchor = 0;
-    size_t m_cursor = 0;
+    SelectionSet m_selections;
+    SelectionSet m_baseSelections; // the selections an Alt+drag adds to
+    bool m_additive = false;
+    bool m_multiCursorMouse = false;
+    bool m_caretVisible = false;
     bool m_dragging = false;
     bool m_selectingLines = false; // a triple click or gutter click is being dragged
     QPoint m_lastMouse;
