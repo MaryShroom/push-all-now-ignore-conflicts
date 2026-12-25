@@ -34,6 +34,16 @@ QString remoteNameProblem(const QString &name, const QList<GitRemote> &existing)
     }
     return QString();
 }
+
+// Where a push to the remote goes, short: the first address, and how many more.
+QString pushTarget(const GitRemote &r)
+{
+    const QStringList addresses = r.pushAddresses();
+    QString text = addresses.first();
+    if (addresses.size() > 1)
+        text += QStringLiteral(" +%1 more").arg(addresses.size() - 1);
+    return text;
+}
 } // namespace
 
 PublishDialog::PublishDialog(const QString &branch, const QList<GitRemote> &remotes, QWidget *parent)
@@ -50,7 +60,7 @@ PublishDialog::PublishDialog(const QString &branch, const QList<GitRemote> &remo
     int preferred = 0;
     for (int i = 0; i < m_remotes.size(); ++i) {
         const GitRemote &r = m_remotes[i];
-        m_remoteBox->addItem(QStringLiteral("%1  (%2)").arg(r.name, r.pushUrl.isEmpty() ? r.fetchUrl : r.pushUrl), r.name);
+        m_remoteBox->addItem(QStringLiteral("%1  (%2)").arg(r.name, pushTarget(r)), r.name);
         if (r.name == QLatin1String("origin"))
             preferred = i;
     }
@@ -71,7 +81,7 @@ PublishDialog::PublishDialog(const QString &branch, const QList<GitRemote> &remo
     form->addRow(intro);
     form->addRow(QStringLiteral("Remote"), m_remoteBox);
     form->addRow(QStringLiteral("Name"), m_name);
-    form->addRow(QStringLiteral("Address"), m_url);
+    form->addRow(QStringLiteral("Fetch address"), m_url);
     form->addRow(m_problem);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, this);
     m_publish = buttons->addButton(QStringLiteral("Publish"), QDialogButtonBox::AcceptRole);
@@ -150,7 +160,7 @@ PushToDialog::PushToDialog(const QString &branch, const QList<GitRemote> &remote
     intro->setWordWrap(true);
     m_list = new QListWidget(this);
     for (const GitRemote &r : remotes) {
-        auto *item = new QListWidgetItem(QStringLiteral("%1   %2").arg(r.name, r.pushUrl.isEmpty() ? r.fetchUrl : r.pushUrl), m_list);
+        auto *item = new QListWidgetItem(QStringLiteral("%1   %2").arg(r.name, pushTarget(r)), m_list);
         item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
         bool startTicked = ticked.isEmpty() || ticked.contains(r.name);
         item->setCheckState(startTicked ? Qt::Checked : Qt::Unchecked);
@@ -209,7 +219,7 @@ void PushToDialog::update()
 RemotesDialog::RemotesDialog(const QList<GitRemote> &remotes, QWidget *parent) : QDialog(parent), m_remotes(remotes)
 {
     setWindowTitle(QStringLiteral("Remotes"));
-    resize(520, 420);
+    resize(560, 560);
     m_list = new QListWidget(this);
     m_name = new QLineEdit(this);
     m_name->setPlaceholderText(QStringLiteral("Name, such as origin"));
@@ -220,7 +230,7 @@ RemotesDialog::RemotesDialog(const QList<GitRemote> &remotes, QWidget *parent) :
 
     m_add = new QPushButton(QStringLiteral("Add"), this);
     m_rename = new QPushButton(QStringLiteral("Rename"), this);
-    m_setUrl = new QPushButton(QStringLiteral("Change address"), this);
+    m_setUrl = new QPushButton(QStringLiteral("Change fetch address"), this);
     m_remove = new QPushButton(QStringLiteral("Remove\u2026"), this);
     for (QPushButton *b : {m_add, m_rename, m_setUrl, m_remove})
         b->setAutoDefault(false);
@@ -243,6 +253,28 @@ RemotesDialog::RemotesDialog(const QList<GitRemote> &remotes, QWidget *parent) :
     layout->addLayout(form);
     layout->addWidget(m_problem);
     layout->addLayout(row);
+
+    m_pushList = new QListWidget(this);
+    m_pushList->setMaximumHeight(96);
+    m_pushUrl = new QLineEdit(this);
+    m_pushUrl->setPlaceholderText(QStringLiteral("Push address, such as git@gitlab.com:you/project.git"));
+    m_addPush = new QPushButton(QStringLiteral("Add push address"), this);
+    m_changePush = new QPushButton(QStringLiteral("Change"), this);
+    m_removePush = new QPushButton(QStringLiteral("Remove"), this);
+    for (QPushButton *b : {m_addPush, m_changePush, m_removePush})
+        b->setAutoDefault(false);
+    auto *pushRow = new QHBoxLayout;
+    pushRow->addWidget(m_addPush);
+    pushRow->addWidget(m_changePush);
+    pushRow->addWidget(m_removePush);
+    pushRow->addStretch(1);
+    layout->addWidget(new QLabel(QStringLiteral("<b>Push addresses</b> of the picked remote. A push goes to each, in this order. "
+                                                "Several let one push update the same project on two hosts."),
+                                 this));
+    layout->addWidget(m_pushList);
+    layout->addWidget(m_pushUrl);
+    layout->addLayout(pushRow);
+
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
     layout->addWidget(buttons);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
@@ -252,8 +284,22 @@ RemotesDialog::RemotesDialog(const QList<GitRemote> &remotes, QWidget *parent) :
             m_name->setText(r->name);
             m_url->setText(r->fetchUrl);
         }
+        m_pushUrl->clear();
+        m_pushList->blockSignals(true);
+        m_pushList->clear(); // another remote: nothing is picked, even if it lists the same address
+        m_pushList->blockSignals(false);
+        showPushAddresses();
         update();
     });
+    connect(m_pushList, &QListWidget::currentRowChanged, this, [this](int) {
+        if (!selectedPushAddress().isEmpty())
+            m_pushUrl->setText(selectedPushAddress());
+        update();
+    });
+    connect(m_pushUrl, &QLineEdit::textChanged, this, [this] { update(); });
+    connect(m_addPush, &QPushButton::clicked, this, [this] { clickAddPushUrl(); });
+    connect(m_changePush, &QPushButton::clicked, this, [this] { clickChangePushUrl(); });
+    connect(m_removePush, &QPushButton::clicked, this, [this] { clickRemovePushUrl(); });
     connect(m_name, &QLineEdit::textChanged, this, [this] { update(); });
     connect(m_url, &QLineEdit::textChanged, this, [this] { update(); });
     connect(m_add, &QPushButton::clicked, this, [this] { clickAdd(); });
@@ -290,7 +336,93 @@ void RemotesDialog::setRemotes(const QList<GitRemote> &remotes)
         m_name->clear();
         m_url->clear();
     }
+    const QString pushBefore = m_pushUrl->text();
+    showPushAddresses();
+    m_pushUrl->setText(selectedPushAddress().isEmpty() ? QString() : pushBefore);
     update();
+}
+
+void RemotesDialog::showPushAddresses()
+{
+    const QString before = selectedPushAddress();
+    m_pushList->blockSignals(true);
+    m_pushList->clear();
+    if (const GitRemote *r = selectedRemote()) {
+        for (const QString &address : r->pushAddresses()) {
+            auto *item = new QListWidgetItem(r->pushesElsewhere() ? address
+                                                                  : address + QStringLiteral("   (same as the fetch address)"),
+                                             m_pushList);
+            item->setData(Qt::UserRole, address);
+            if (address == before)
+                m_pushList->setCurrentItem(item);
+        }
+    }
+    m_pushList->blockSignals(false);
+}
+
+QString RemotesDialog::selectedPushAddress() const
+{
+    const QListWidgetItem *item = m_pushList->currentItem();
+    return item ? item->data(Qt::UserRole).toString() : QString();
+}
+
+QStringList RemotesDialog::pushAddresses() const
+{
+    QStringList list;
+    for (int i = 0; i < m_pushList->count(); ++i)
+        list << m_pushList->item(i)->data(Qt::UserRole).toString();
+    return list;
+}
+
+void RemotesDialog::selectPushAddress(const QString &url)
+{
+    for (int i = 0; i < m_pushList->count(); ++i) {
+        if (m_pushList->item(i)->data(Qt::UserRole).toString() == url)
+            m_pushList->setCurrentRow(i);
+    }
+}
+
+void RemotesDialog::setPushField(const QString &url)
+{
+    m_pushUrl->setText(url);
+}
+
+bool RemotesDialog::canAddPushUrl() const
+{
+    const QString url = m_pushUrl->text().trimmed();
+    return selectedRemote() && !url.isEmpty() && !url.startsWith(QLatin1Char('-')) && !pushAddresses().contains(url);
+}
+
+bool RemotesDialog::canChangePushUrl() const
+{
+    const QString url = m_pushUrl->text().trimmed();
+    const QString picked = selectedPushAddress();
+    return !picked.isEmpty() && !url.isEmpty() && url != picked && !url.startsWith(QLatin1Char('-')) &&
+           !pushAddresses().contains(url);
+}
+
+bool RemotesDialog::canRemovePushUrl() const
+{
+    const GitRemote *r = selectedRemote();
+    return r && !selectedPushAddress().isEmpty() && r->pushesElsewhere(); // the default has nothing to remove
+}
+
+void RemotesDialog::clickAddPushUrl()
+{
+    if (canAddPushUrl())
+        emit addPushUrlRequested(selectedName(), m_pushUrl->text().trimmed());
+}
+
+void RemotesDialog::clickChangePushUrl()
+{
+    if (canChangePushUrl())
+        emit setPushUrlRequested(selectedName(), selectedPushAddress(), m_pushUrl->text().trimmed());
+}
+
+void RemotesDialog::clickRemovePushUrl()
+{
+    if (canRemovePushUrl())
+        emit removePushUrlRequested(selectedName(), selectedPushAddress());
 }
 
 QString RemotesDialog::selectedName() const
@@ -394,6 +526,10 @@ void RemotesDialog::update()
     m_rename->setEnabled(canRename());
     m_setUrl->setEnabled(canSetUrl());
     m_remove->setEnabled(canRemove());
+    m_pushUrl->setEnabled(selectedRemote() != nullptr);
+    m_addPush->setEnabled(canAddPushUrl());
+    m_changePush->setEnabled(canChangePushUrl());
+    m_removePush->setEnabled(canRemovePushUrl());
 }
 
 // ---- TagsDialog ----

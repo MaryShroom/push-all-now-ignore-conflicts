@@ -1,4 +1,5 @@
 #include "GitCli.h"
+#include "PushSummary.h"
 
 #include "BranchName.h"
 #include "GitStatusParser.h"
@@ -899,13 +900,13 @@ GitResult<QList<GitRemote>> GitCli::remotes(std::stop_token stop)
                 index = i;
         }
         if (index < 0) {
-            list.append({name, QString(), QString()});
+            list.append({name, QString(), {}});
             index = int(list.size()) - 1;
         }
         if (kind == "(fetch)")
             list[index].fetchUrl = url;
         else if (kind == "(push)")
-            list[index].pushUrl = url;
+            list[index].pushUrls << url;
     }
     return list;
 }
@@ -973,13 +974,179 @@ GitResult<GitOutput> GitCli::push(const QString &remote, const QString &localBra
     const QString target = remoteBranch.isEmpty() ? localBranch : remoteBranch;
     if (const GitError bad = badBranchName(target); isBad(bad))
         return bad;
+    // A remote with several push addresses is pushed to once per address.
+    QStringList addresses;
+    if (GitResult<QStringList> raw = effectivePushUrls(remote, stop); raw && raw.value().size() > 1) {
+        addresses = shownPushUrls(remote, raw.value(), stop);
+    }
+    const bool several = addresses.size() > 1;
+
     QStringList args = {QStringLiteral("push")};
     if (setUpstream)
         args << QStringLiteral("--set-upstream");
-    if (forceWithLease)
-        args << QStringLiteral("--force-with-lease");
+    if (forceWithLease) {
+        if (several) {
+            // A bare --force-with-lease compares with the remote-tracking branch as it is
+            // when each address is tried, and the first address already moved it: every
+            // later one would be refused as stale. Fix what we expect before pushing.
+            QString expect;
+            GitResult<Raw> tip = run({QStringLiteral("rev-parse"), QStringLiteral("-q"), QStringLiteral("--verify"),
+                                      QStringLiteral("refs/remotes/%1/%2^{commit}").arg(remote, target)},
+                                     true, nullptr, m_workDir, stop);
+            if (tip && tip.value().exitCode == 0)
+                expect = QString::fromUtf8(tip.value().out).trimmed();
+            args << QStringLiteral("--force-with-lease=refs/heads/%1:%2").arg(target, expect);
+        } else {
+            args << QStringLiteral("--force-with-lease");
+        }
+    }
     args << remote << QStringLiteral("refs/heads/%1:refs/heads/%2").arg(localBranch, target);
-    return execForOutput(args, nullptr, stop);
+    GitResult<GitOutput> result = execForOutput(args, nullptr, stop);
+    if (result || !several || result.error().kind == GitErrorKind::Cancelled)
+        return result;
+    GitError error = result.error();
+    if (const QString summary = summarizePushByAddress(addresses, error.stderrText); !summary.isEmpty())
+        error.stderrText = summary + QStringLiteral("\n\n") + error.stderrText;
+    return error;
+}
+
+QStringList GitCli::shownPushUrls(const QString &remote, const QStringList &raw, std::stop_token stop)
+{
+    QStringList shown;
+    GitResult<Raw> result = run({QStringLiteral("remote"), QStringLiteral("get-url"), QStringLiteral("--push"),
+                                 QStringLiteral("--all"), remote},
+                                true, nullptr, m_workDir, stop);
+    if (result && result.value().exitCode == 0) {
+        for (const QByteArray &line : result.value().out.split('\n')) {
+            if (!line.isEmpty())
+                shown << withoutPassword(QString::fromUtf8(line));
+        }
+    }
+    if (shown.size() != raw.size()) { // cannot pair them up: show what is stored
+        shown.clear();
+        for (const QString &url : raw)
+            shown << withoutPassword(url);
+    }
+    return shown;
+}
+
+GitResult<QStringList> GitCli::effectivePushUrls(const QString &remote, std::stop_token stop)
+{
+    auto all = [&](const QString &key) -> GitResult<QStringList> {
+        GitResult<Raw> result = run({QStringLiteral("config"), QStringLiteral("--get-all"), key}, true, nullptr,
+                                    m_workDir, stop);
+        if (!result)
+            return result.error();
+        if (result.value().cancelled)
+            return gitCancelledError();
+        QStringList values;
+        if (result.value().exitCode == 0) { // 1 means "not set"
+            for (const QByteArray &line : result.value().out.split('\n')) {
+                if (!line.isEmpty())
+                    values << QString::fromUtf8(line);
+            }
+        }
+        return values;
+    };
+    GitResult<QStringList> pushUrls = all(QStringLiteral("remote.%1.pushurl").arg(remote));
+    if (!pushUrls || !pushUrls.value().isEmpty())
+        return pushUrls;
+    GitResult<QStringList> urls = all(QStringLiteral("remote.%1.url").arg(remote));
+    if (urls && urls.value().isEmpty())
+        return makeError(GitErrorKind::CommandFailed, QStringLiteral("No such remote: %1").arg(remote));
+    return urls;
+}
+
+GitResult<GitOutput> GitCli::writePushUrls(const QString &remote, const QStringList &urls, std::stop_token stop)
+{
+    const QString key = QStringLiteral("remote.%1.pushurl").arg(remote);
+    GitResult<Raw> cleared = run({QStringLiteral("config"), QStringLiteral("--unset-all"), key}, false, nullptr,
+                                 m_workDir, stop);
+    if (!cleared)
+        return cleared.error();
+    if (cleared.value().cancelled)
+        return gitCancelledError();
+    if (cleared.value().exitCode != 0 && cleared.value().exitCode != 5) // 5: there was none
+        return makeError(GitErrorKind::CommandFailed, QString::fromUtf8(cleared.value().err).trimmed());
+    GitOutput out;
+    for (const QString &url : urls) {
+        GitResult<GitOutput> added =
+            execForOutput({QStringLiteral("config"), QStringLiteral("--add"), key, url}, nullptr, stop);
+        if (!added)
+            return added;
+    }
+    return out;
+}
+
+namespace {
+GitError badPushUrl()
+{
+    return makeError(GitErrorKind::CommandFailed, QStringLiteral("Invalid push address"));
+}
+// Which stored address `given` means: as stored, without its password, or as git prints it.
+qsizetype indexOfAddress(const QStringList &raw, const QStringList &shown, const QString &given)
+{
+    for (qsizetype i = 0; i < raw.size(); ++i) {
+        if (raw[i] == given || withoutPassword(raw[i]) == given || shown[i] == given)
+            return i;
+    }
+    return -1;
+}
+} // namespace
+
+GitResult<GitOutput> GitCli::addPushUrl(const QString &remote, const QString &url, std::stop_token stop)
+{
+    if (badRemoteName(remote))
+        return badRemote(remote);
+    const QString added = url.trimmed();
+    if (added.isEmpty() || added.startsWith(QLatin1Char('-')))
+        return badPushUrl();
+    GitResult<QStringList> current = effectivePushUrls(remote, stop);
+    if (!current)
+        return current.error();
+    QStringList list = current.value();
+    if (indexOfAddress(list, shownPushUrls(remote, list, stop), added) >= 0)
+        return makeError(GitErrorKind::CommandFailed, QStringLiteral("%1 is already a push address of %2").arg(added, remote));
+    list << added;
+    return writePushUrls(remote, list, stop);
+}
+
+GitResult<GitOutput> GitCli::setPushUrl(const QString &remote, const QString &oldUrl, const QString &newUrl,
+                                        std::stop_token stop)
+{
+    if (badRemoteName(remote))
+        return badRemote(remote);
+    const QString replacement = newUrl.trimmed();
+    if (replacement.isEmpty() || replacement.startsWith(QLatin1Char('-')))
+        return badPushUrl();
+    GitResult<QStringList> current = effectivePushUrls(remote, stop);
+    if (!current)
+        return current.error();
+    QStringList list = current.value();
+    const QStringList shown = shownPushUrls(remote, list, stop);
+    const qsizetype at = indexOfAddress(list, shown, oldUrl);
+    if (at < 0)
+        return makeError(GitErrorKind::CommandFailed, QStringLiteral("%1 is not a push address of %2").arg(oldUrl, remote));
+    const qsizetype clash = indexOfAddress(list, shown, replacement);
+    if (clash >= 0 && clash != at)
+        return makeError(GitErrorKind::CommandFailed, QStringLiteral("%1 is already a push address of %2").arg(replacement, remote));
+    list[at] = replacement;
+    return writePushUrls(remote, list, stop);
+}
+
+GitResult<GitOutput> GitCli::removePushUrl(const QString &remote, const QString &url, std::stop_token stop)
+{
+    if (badRemoteName(remote))
+        return badRemote(remote);
+    GitResult<QStringList> current = effectivePushUrls(remote, stop);
+    if (!current)
+        return current.error();
+    QStringList list = current.value();
+    const qsizetype at = indexOfAddress(list, shownPushUrls(remote, list, stop), url);
+    if (at < 0)
+        return makeError(GitErrorKind::CommandFailed, QStringLiteral("%1 is not a push address of %2").arg(url, remote));
+    list.removeAt(at);
+    return writePushUrls(remote, list, stop); // none left: pushes go to the fetch address again
 }
 
 void GitCli::setAskpass(const QString &program, const QString &socketPath)

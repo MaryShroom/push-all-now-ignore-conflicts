@@ -82,6 +82,7 @@ Optional track, not decided yet. Does not block Stages 2 to 6. Weigh it against:
 - [x] Ahead/behind for every remote branch in the branch list
 - [x] Remove or rename a remote; edit its address
 - [x] Fetch and push of tags
+- [x] Several push addresses per remote: list, add, change, remove; the push result says how each address went
 
 ## Later
 - [ ] Commit graph (lazy-loaded pages, custom-painted lanes; consider libgit2 or `git cat-file --batch`)

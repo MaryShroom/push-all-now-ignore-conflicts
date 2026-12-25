@@ -12,7 +12,7 @@ class tst_RemoteDialogs : public QObject
 
     static QList<GitRemote> remotes()
     {
-        return {{"backup", "git@a:x.git", "git@a:x.git"}, {"origin", "https://b/x.git", "https://b/x.git"}};
+        return {{"backup", "git@a:x.git", {"git@a:x.git"}}, {"origin", "https://b/x.git", {"https://b/x.git"}}};
     }
     static QPushButton *publish(QWidget &w)
     {
@@ -195,16 +195,93 @@ private slots:
         dialog.select("backup");
         // A rename: the same remote under another name stays picked.
         dialog.setFields("spare", "git@a:x.git");
-        dialog.setRemotes({{"origin", "https://b/x.git", ""}, {"spare", "git@a:x.git", ""}});
+        dialog.setRemotes({{"origin", "https://b/x.git", {}}, {"spare", "git@a:x.git", {}}});
         QVERIFY(dialog.canRemove());
         QVERIFY(!dialog.canRename()); // fields were reset to the picked remote
         dialog.setFields("spare", "https://new/y.git");
         QVERIFY(dialog.canSetUrl());
         // The picked remote is gone: nothing is picked, the fields are empty.
-        dialog.setRemotes({{"origin", "https://b/x.git", ""}});
+        dialog.setRemotes({{"origin", "https://b/x.git", {}}});
         QCOMPARE(dialog.remoteCount(), 1);
         QVERIFY(!dialog.canRemove());
         QVERIFY(!dialog.canSetUrl());
+    }
+
+    void remotesDialogListsPushAddresses()
+    {
+        RemotesDialog dialog({{"origin", "https://a/x.git", {"https://a/x.git"}},
+                              {"mirror", "https://a/x.git", {"https://a/x.git", "git@b:x.git"}}});
+        dialog.show();
+        QVERIFY(dialog.pushAddresses().isEmpty());
+        QVERIFY(!dialog.canAddPushUrl());
+        dialog.select("origin");
+        QCOMPARE(dialog.pushAddresses(), QStringList({"https://a/x.git"}));
+        dialog.selectPushAddress("https://a/x.git");
+        QVERIFY(!dialog.canRemovePushUrl()); // the default: nothing to remove
+        dialog.select("mirror");
+        QCOMPARE(dialog.pushAddresses(), QStringList({"https://a/x.git", "git@b:x.git"}));
+        QVERIFY(!dialog.canRemovePushUrl()); // none picked yet
+        dialog.selectPushAddress("git@b:x.git");
+        QVERIFY(dialog.canRemovePushUrl());
+        QVERIFY(!dialog.canChangePushUrl()); // the field holds the picked address
+        QVERIFY(!dialog.canAddPushUrl());    // and it is already listed
+    }
+
+    void remotesDialogAsksAboutPushAddresses()
+    {
+        RemotesDialog dialog({{"origin", "https://a/x.git", {"https://a/x.git"}}});
+        dialog.show();
+        QSignalSpy add(&dialog, &RemotesDialog::addPushUrlRequested);
+        QSignalSpy change(&dialog, &RemotesDialog::setPushUrlRequested);
+        QSignalSpy remove(&dialog, &RemotesDialog::removePushUrlRequested);
+        dialog.select("origin");
+
+        dialog.setPushField(" git@gitlab.com:me/x.git ");
+        QVERIFY(dialog.canAddPushUrl());
+        dialog.clickAddPushUrl();
+        QCOMPARE(add.count(), 1);
+        QCOMPARE(add.at(0).at(0).toString(), QString("origin"));
+        QCOMPARE(add.at(0).at(1).toString(), QString("git@gitlab.com:me/x.git"));
+        QCOMPARE(dialog.pushAddresses().size(), 1); // only the window changes the list
+
+        dialog.setPushField("-oProxyCommand=x");
+        QVERIFY(!dialog.canAddPushUrl());
+        dialog.setPushField("https://a/x.git"); // already listed
+        QVERIFY(!dialog.canAddPushUrl());
+        dialog.setPushField("   ");
+        QVERIFY(!dialog.canAddPushUrl());
+
+        // The window answers: the remote now has two. Pick one, change it, remove it.
+        dialog.setRemotes({{"origin", "https://a/x.git", {"https://a/x.git", "git@gitlab.com:me/x.git"}}});
+        dialog.selectPushAddress("git@gitlab.com:me/x.git");
+        dialog.setPushField("git@gitlab.com:me/y.git");
+        QVERIFY(dialog.canChangePushUrl());
+        dialog.clickChangePushUrl();
+        QCOMPARE(change.count(), 1);
+        QCOMPARE(change.at(0).at(1).toString(), QString("git@gitlab.com:me/x.git"));
+        QCOMPARE(change.at(0).at(2).toString(), QString("git@gitlab.com:me/y.git"));
+        dialog.setPushField("https://a/x.git"); // would duplicate the other one
+        QVERIFY(!dialog.canChangePushUrl());
+
+        dialog.selectPushAddress("git@gitlab.com:me/x.git");
+        QVERIFY(dialog.canRemovePushUrl());
+        dialog.clickRemovePushUrl();
+        QCOMPARE(remove.count(), 1);
+        QCOMPARE(remove.at(0).at(0).toString(), QString("origin"));
+        QCOMPARE(remove.at(0).at(1).toString(), QString("git@gitlab.com:me/x.git"));
+    }
+
+    void remotesDialogChangesTheDefaultPushAddress()
+    {
+        RemotesDialog dialog({{"origin", "https://a/x.git", {"https://a/x.git"}}});
+        dialog.show();
+        QSignalSpy change(&dialog, &RemotesDialog::setPushUrlRequested);
+        dialog.select("origin");
+        dialog.selectPushAddress("https://a/x.git");
+        dialog.setPushField("git@gitlab.com:me/x.git");
+        QVERIFY(dialog.canChangePushUrl());
+        dialog.clickChangePushUrl();
+        QCOMPARE(change.count(), 1);
     }
 
     static QList<GitTag> tagList()

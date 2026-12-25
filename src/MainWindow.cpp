@@ -885,6 +885,24 @@ void MainWindow::openRemotes()
                                  [name, url](GitBackend &git, std::stop_token stop) { return git.setRemoteUrl(name, url, stop); },
                                  after);
             });
+            connect(dialog, &RemotesDialog::addPushUrlRequested, this, [this, after](const QString &name, const QString &url) {
+                runBranchCommand(QStringLiteral("Added a push address to %1").arg(name),
+                                 [name, url](GitBackend &git, std::stop_token stop) { return git.addPushUrl(name, url, stop); },
+                                 after);
+            });
+            connect(dialog, &RemotesDialog::setPushUrlRequested, this,
+                    [this, after](const QString &name, const QString &from, const QString &to) {
+                        runBranchCommand(QStringLiteral("Changed a push address of %1").arg(name),
+                                         [name, from, to](GitBackend &git, std::stop_token stop) {
+                                             return git.setPushUrl(name, from, to, stop);
+                                         },
+                                         after);
+                    });
+            connect(dialog, &RemotesDialog::removePushUrlRequested, this, [this, after](const QString &name, const QString &url) {
+                runBranchCommand(QStringLiteral("Removed a push address of %1").arg(name),
+                                 [name, url](GitBackend &git, std::stop_token stop) { return git.removePushUrl(name, url, stop); },
+                                 after);
+            });
             connect(dialog, &RemotesDialog::removeRequested, this, [this, after](const QString &name) {
                 if (!confirmAction(QStringLiteral("Remove %1?").arg(name),
                                    QStringLiteral("Git forgets the remote %1 and its remote branches here. "

@@ -1,4 +1,5 @@
 #include "GitCli.h"
+#include "PushSummary.h"
 #include "PushToRemotes.h"
 #include "BranchName.h"
 #include "TestRepo.h"
@@ -973,11 +974,11 @@ private slots:
         QCOMPARE(list.value().size(), 2);
         QCOMPARE(list.value()[0].name, QString("origin"));
         QCOMPARE(list.value()[0].fetchUrl, QString("https://alice@example.com/x.git"));
-        QCOMPARE(list.value()[0].pushUrl, QString("https://alice@example.com/x.git"));
+        QCOMPARE(list.value()[0].pushUrls, QStringList({"https://alice@example.com/x.git"}));
         QCOMPARE(list.value()[1].fetchUrl, QString("git@example.com:x.git"));
-        QCOMPARE(list.value()[1].pushUrl, QString("git@example.com:y.git"));
+        QCOMPARE(list.value()[1].pushUrls, QStringList({"git@example.com:y.git"}));
         for (const GitRemote &r : list.value())
-            QVERIFY(!r.fetchUrl.contains("secret") && !r.pushUrl.contains("secret"));
+            QVERIFY(!r.fetchUrl.contains("secret") && !r.pushUrls.join(" ").contains("secret"));
 
         TestRepo none;
         QVERIFY(GitCli(none.path()).remotes().value().isEmpty());
@@ -1529,6 +1530,235 @@ private slots:
 
         // And fetching from every remote at once works.
         QVERIFY(git.fetchTags(""));
+    }
+
+    void severalPushAddressesAreListedAndEdited()
+    {
+        TestRepo repo;
+        repo.write("a.txt", "1\n");
+        repo.commitAll("one");
+        GitCli git(repo.path());
+        QVERIFY(git.addRemote("origin", "git@one.example:me/x.git"));
+        {
+            const auto list = git.remotes();
+            QCOMPARE(list.value()[0].pushUrls, QStringList({"git@one.example:me/x.git"}));
+            QVERIFY(!list.value()[0].pushesElsewhere()); // the default
+        }
+
+        // The first one added keeps the fetch address in the list: a push still goes there.
+        QVERIFY(git.addPushUrl("origin", "git@two.example:me/x.git"));
+        {
+            const auto list = git.remotes();
+            QCOMPARE(list.value()[0].fetchUrl, QString("git@one.example:me/x.git"));
+            QCOMPARE(list.value()[0].pushUrls, QStringList({"git@one.example:me/x.git", "git@two.example:me/x.git"}));
+            QVERIFY(list.value()[0].pushesElsewhere());
+        }
+        QVERIFY(!git.addPushUrl("origin", "git@two.example:me/x.git")); // already there
+        QVERIFY(!git.addPushUrl("origin", ""));
+        QVERIFY(!git.addPushUrl("origin", "-oProxyCommand=x"));
+        QVERIFY(!git.addPushUrl("nowhere", "git@a:b.git"));
+        QVERIFY(!git.addPushUrl("-x", "git@a:b.git"));
+
+        QVERIFY(git.setPushUrl("origin", "git@two.example:me/x.git", "git@two.example:me/y.git"));
+        QCOMPARE(git.remotes().value()[0].pushUrls, QStringList({"git@one.example:me/x.git", "git@two.example:me/y.git"}));
+        QVERIFY(!git.setPushUrl("origin", "git@nope:z.git", "git@a:b.git"));
+        QVERIFY(!git.setPushUrl("origin", "git@two.example:me/y.git", "git@one.example:me/x.git")); // clashes
+        QVERIFY(!git.setPushUrl("origin", "git@two.example:me/y.git", ""));
+        QVERIFY(git.setPushUrl("origin", "git@two.example:me/y.git", "git@two.example:me/y.git")); // no change is fine
+
+        // Changing the first one keeps the order.
+        QVERIFY(git.setPushUrl("origin", "git@one.example:me/x.git", "git@one.example:me/z.git"));
+        QCOMPARE(git.remotes().value()[0].pushUrls, QStringList({"git@one.example:me/z.git", "git@two.example:me/y.git"}));
+
+        QVERIFY(git.removePushUrl("origin", "git@one.example:me/z.git"));
+        QCOMPARE(git.remotes().value()[0].pushUrls, QStringList({"git@two.example:me/y.git"}));
+        QVERIFY(!git.removePushUrl("origin", "git@one.example:me/z.git"));
+        QVERIFY(git.removePushUrl("origin", "git@two.example:me/y.git"));
+        // None left: a push goes to the fetch address again.
+        QCOMPARE(git.remotes().value()[0].pushUrls, QStringList({"git@one.example:me/x.git"}));
+        QVERIFY(!git.remotes().value()[0].pushesElsewhere());
+        QVERIFY(repo.git({"config", "--get-all", "remote.origin.pushurl"}).isEmpty());
+
+        // Replacing the default sets a push address of its own.
+        QVERIFY(git.setPushUrl("origin", "git@one.example:me/x.git", "git@two.example:me/only.git"));
+        QCOMPARE(git.remotes().value()[0].pushUrls, QStringList({"git@two.example:me/only.git"}));
+        QCOMPARE(git.remotes().value()[0].fetchUrl, QString("git@one.example:me/x.git"));
+    }
+
+    void pushAddressesCanBePickedByTheirRewrittenForm()
+    {
+        TestRepo repo;
+        repo.write("a.txt", "1\n");
+        repo.commitAll("one");
+        repo.git({"config", "url.https://mirror.example/.insteadOf", "git@one.example:"});
+        repo.git({"remote", "add", "origin", "git@one.example:me/x.git"});
+        GitCli git(repo.path());
+        // The list shows what git will use, so that is what the person can pick.
+        QCOMPARE(git.remotes().value()[0].fetchUrl, QString("https://mirror.example/me/x.git"));
+        QVERIFY(git.addPushUrl("origin", "git@two.example:me/x.git"));
+        QVERIFY(!git.addPushUrl("origin", "https://mirror.example/me/x.git")); // already there, under its shown name
+        QVERIFY(git.setPushUrl("origin", "https://mirror.example/me/x.git", "git@three.example:me/x.git"));
+        QCOMPARE(repo.git({"config", "--get-all", "remote.origin.pushurl"}).trimmed(),
+                 QByteArray("git@three.example:me/x.git\ngit@two.example:me/x.git"));
+        QVERIFY(git.removePushUrl("origin", "git@three.example:me/x.git"));
+    }
+
+    void pushAddressEditsKeepPasswordsOutOfSightButInTheConfig()
+    {
+        TestRepo repo;
+        repo.write("a.txt", "1\n");
+        repo.commitAll("one");
+        repo.git({"remote", "add", "origin", "https://alice:secret@example.com/x.git"});
+        GitCli git(repo.path());
+        QVERIFY(git.addPushUrl("origin", "https://bob@example.org/y.git"));
+        const auto list = git.remotes();
+        for (const QString &u : list.value()[0].pushUrls)
+            QVERIFY2(!u.contains("secret"), qPrintable(u));
+        QCOMPARE(list.value()[0].pushUrls.size(), 2);
+        // An address is picked by what the list shows, and the password stored with the
+        // other one is not lost when the list is written back.
+        QVERIFY(git.setPushUrl("origin", "https://bob@example.org/y.git", "https://bob@example.org/z.git"));
+        const QByteArray stored = repo.git({"config", "--get-all", "remote.origin.pushurl"});
+        QVERIFY(stored.contains("https://alice:secret@example.com/x.git"));
+        QVERIFY(stored.contains("example.org/z.git"));
+        QVERIFY(git.removePushUrl("origin", "https://alice@example.com/x.git"));
+        QVERIFY(!repo.git({"config", "--get-all", "remote.origin.pushurl"}).contains("alice"));
+    }
+
+    void aPushToSeveralAddressesSaysHowEachWent()
+    {
+        Cloud one, two;
+        TestRepo mine;
+        mine.write("a.txt", "1\n");
+        mine.commitAll("one");
+        mine.git({"remote", "add", "origin", one.bare.path()});
+        mine.git({"config", "--add", "remote.origin.pushurl", one.bare.path()});
+        mine.git({"config", "--add", "remote.origin.pushurl", two.bare.path()});
+        GitCli git(mine.path());
+
+        // Both fine: everything arrives.
+        QVERIFY(git.push("origin", "main", "", true, false));
+        QVERIFY(!one.bare.git({"rev-parse", "-q", "--verify", "refs/heads/main"}).isEmpty());
+        QVERIFY(!two.bare.git({"rev-parse", "-q", "--verify", "refs/heads/main"}).isEmpty());
+
+        // The second refuses (it has a commit we lack): the first got it, and the report says so.
+        TestRepo other;
+        other.git({"remote", "add", "origin", two.bare.path()});
+        other.git({"pull", "-q", "origin", "main"});
+        other.write("o.txt", "o\n");
+        other.commitAll("elsewhere");
+        other.git({"push", "-q", "origin", "main"});
+        mine.write("a.txt", "2\n");
+        mine.commitAll("two");
+        const auto refused = git.push("origin", "main", "", false, false);
+        QVERIFY(!refused);
+        QCOMPARE(refused.error().kind, GitErrorKind::PushRejected);
+        const QString text = refused.error().stderrText;
+        QVERIFY2(text.contains("pushed   " + one.bare.path()), qPrintable(text));
+        QVERIFY2(text.contains("FAILED   " + two.bare.path() + " (refused)"), qPrintable(text));
+        QCOMPARE(one.bare.git({"rev-parse", "main"}).trimmed(), mine.git({"rev-parse", "HEAD"}).trimmed());
+    }
+
+    void anUnreachableAddressStopsTheOnesAfterIt()
+    {
+        Cloud one, three;
+        TestRepo mine;
+        mine.write("a.txt", "1\n");
+        mine.commitAll("one");
+        mine.git({"remote", "add", "origin", one.bare.path()});
+        mine.git({"config", "--add", "remote.origin.pushurl", one.bare.path()});
+        mine.git({"config", "--add", "remote.origin.pushurl", mine.path() + "/does-not-exist.git"});
+        mine.git({"config", "--add", "remote.origin.pushurl", three.bare.path()});
+        GitCli git(mine.path());
+        const auto result = git.push("origin", "main", "", false, false);
+        QVERIFY(!result);
+        const QString text = result.error().stderrText;
+        QVERIFY2(text.contains("pushed   " + one.bare.path()), qPrintable(text));
+        QVERIFY2(text.contains("FAILED   " + mine.path() + "/does-not-exist.git"), qPrintable(text));
+        QVERIFY2(text.contains("not tried " + three.bare.path()), qPrintable(text));
+        QVERIFY(three.bare.git({"rev-parse", "-q", "--verify", "refs/heads/main"}).isEmpty());
+    }
+
+    void forceWithLeaseReachesEveryAddress()
+    {
+        Cloud one, two;
+        TestRepo mine;
+        mine.write("a.txt", "1\n");
+        mine.commitAll("one");
+        mine.git({"remote", "add", "origin", one.bare.path()});
+        mine.git({"config", "--add", "remote.origin.pushurl", one.bare.path()});
+        mine.git({"config", "--add", "remote.origin.pushurl", two.bare.path()});
+        GitCli git(mine.path());
+        QVERIFY(git.push("origin", "main", "", true, false));
+        mine.git({"commit", "-q", "--amend", "-m", "one, amended"});
+        const QByteArray amended = mine.git({"rev-parse", "HEAD"}).trimmed();
+        // A bare lease would be refused at the second address, because the first one moved the tracking branch.
+        QVERIFY(git.push("origin", "main", "", false, true));
+        QCOMPARE(one.bare.git({"rev-parse", "main"}).trimmed(), amended);
+        QCOMPARE(two.bare.git({"rev-parse", "main"}).trimmed(), amended);
+
+        // The lease still protects: an address that moved on without us is not overwritten.
+        TestRepo other;
+        other.git({"remote", "add", "origin", two.bare.path()});
+        other.git({"pull", "-q", "origin", "main"});
+        other.write("o.txt", "o\n");
+        other.commitAll("elsewhere");
+        other.git({"push", "-q", "origin", "main"});
+        const QByteArray theirs = two.bare.git({"rev-parse", "main"}).trimmed();
+        mine.git({"commit", "-q", "--amend", "-m", "amended again"});
+        const auto result = git.push("origin", "main", "", false, true);
+        QVERIFY(!result);
+        QCOMPARE(two.bare.git({"rev-parse", "main"}).trimmed(), theirs);
+        QVERIFY2(result.error().stderrText.contains("FAILED   " + two.bare.path()), qPrintable(result.error().stderrText));
+    }
+
+    void aSingleAddressPushReportsAsBefore()
+    {
+        Cloud cloud;
+        TestRepo mine;
+        cloud.connect(mine);
+        mine.write("a.txt", "1\n");
+        mine.commitAll("one");
+        GitCli git(mine.path());
+        QVERIFY(git.push("origin", "main", "", true, false));
+        TestRepo other;
+        other.git({"remote", "add", "origin", cloud.bare.path()});
+        other.git({"pull", "-q", "origin", "main"});
+        other.write("o.txt", "o\n");
+        other.commitAll("elsewhere");
+        other.git({"push", "-q", "origin", "main"});
+        mine.write("a.txt", "2\n");
+        mine.commitAll("two");
+        const auto refused = git.push("origin", "main", "", false, false);
+        QVERIFY(!refused);
+        QVERIFY(!refused.error().stderrText.contains("Push addresses")); // no summary for one address
+    }
+
+    void thePushSummaryReadsGitsOutput()
+    {
+        const QStringList two = {"git@a.example:x.git", "https://b.example/x.git"};
+        // Both fine.
+        QString ok = "To git@a.example:x.git\n   111..222  main -> main\n"
+                     "fatal: expected 'acknowledgments', received 'packfile'\nwarning: push negotiation failed; proceeding anyway with push\n"
+                     "To https://b.example/x.git\n   111..222  main -> main\n";
+        QCOMPARE(summarizePushByAddress(two, ok),
+                 QString("Push addresses:\n  pushed   git@a.example:x.git\n  pushed   https://b.example/x.git"));
+        // The second one refuses.
+        QString refused = "To git@a.example:x.git\n   111..222  main -> main\nTo https://b.example/x.git\n"
+                          " ! [rejected]        main -> main (non-fast-forward)\nerror: failed to push some refs to 'https://b.example/x.git'\n";
+        QCOMPARE(summarizePushByAddress(two, refused),
+                 QString("Push addresses:\n  pushed   git@a.example:x.git\n  FAILED   https://b.example/x.git (refused)"));
+        // The first cannot be reached: it is the one that failed, the rest were never tried.
+        QString dead = "fatal: unable to access 'git@a.example:x.git': Could not resolve host\n";
+        QCOMPARE(summarizePushByAddress(two + QStringList{"https://c.example/x.git"}, "To https://b.example/x.git\n   1..2 main -> main\n" + dead),
+                 QString("Push addresses:\n  FAILED   git@a.example:x.git (unable to access 'git@a.example:x.git': Could not resolve host)\n"
+                         "  pushed   https://b.example/x.git\n"
+                         "  not tried https://c.example/x.git (git stopped at the address before)"));
+        // A trailing slash does not matter; output that matches nothing gives no summary.
+        QVERIFY(!summarizePushByAddress({"https://b.example/x.git/"}, "To https://b.example/x.git\n ! [rejected] m\n").isEmpty());
+        QVERIFY(summarizePushByAddress(two, "To somewhere/else.git\n ! [rejected] m\n").isEmpty());
+        QVERIFY(summarizePushByAddress(two, "").isEmpty());
+        QVERIFY(summarizePushByAddress({}, ok).isEmpty());
     }
 
     void failuresAreToldApart()

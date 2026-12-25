@@ -146,6 +146,17 @@ public:
     virtual GitResult<GitOutput> setRemoteUrl(const QString &name, const QString &url,
                                               std::stop_token stop = {}) = 0;
 
+    // Push addresses: a remote can send to several (git's `pushurl`), for
+    // example the same project on two hosts. With none set a push goes to the
+    // fetch address, and the first one added keeps that address in the list.
+    // Addresses are given as remotes() shows them (without passwords).
+    virtual GitResult<GitOutput> addPushUrl(const QString &remote, const QString &url,
+                                            std::stop_token stop = {}) = 0;
+    virtual GitResult<GitOutput> setPushUrl(const QString &remote, const QString &oldUrl, const QString &newUrl,
+                                            std::stop_token stop = {}) = 0;
+    virtual GitResult<GitOutput> removePushUrl(const QString &remote, const QString &url,
+                                               std::stop_token stop = {}) = 0;
+
     // ---- tags ----
 
     virtual GitResult<QList<GitTag>> tags(std::stop_token stop = {}) = 0;

@@ -142,7 +142,13 @@ struct GitTag {
 struct GitRemote {
     QString name;
     QString fetchUrl;
-    QString pushUrl;
+    // Every address a push goes to, in the order git tries them. When none is
+    // set git lists the fetch address, so this is never empty for a real remote.
+    QStringList pushUrls;
+
+    QStringList pushAddresses() const { return pushUrls.isEmpty() ? QStringList{fetchUrl} : pushUrls; }
+    // True when a push goes somewhere else than the fetch address, or to several places.
+    bool pushesElsewhere() const { return pushAddresses() != QStringList{fetchUrl}; }
 
     bool operator==(const GitRemote &) const = default;
 };

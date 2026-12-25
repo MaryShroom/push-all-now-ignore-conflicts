@@ -66,6 +66,10 @@ public:
     GitResult<GitOutput> removeRemote(const QString &name, std::stop_token stop = {}) override;
     GitResult<GitOutput> renameRemote(const QString &oldName, const QString &newName,
                                       std::stop_token stop = {}) override;
+    GitResult<GitOutput> addPushUrl(const QString &remote, const QString &url, std::stop_token stop = {}) override;
+    GitResult<GitOutput> setPushUrl(const QString &remote, const QString &oldUrl, const QString &newUrl,
+                                    std::stop_token stop = {}) override;
+    GitResult<GitOutput> removePushUrl(const QString &remote, const QString &url, std::stop_token stop = {}) override;
     GitResult<GitOutput> setRemoteUrl(const QString &name, const QString &url,
                                       std::stop_token stop = {}) override;
     GitResult<QList<GitTag>> tags(std::stop_token stop = {}) override;
@@ -78,6 +82,14 @@ public:
     void setAskpass(const QString &program, const QString &socketPath);
 
 private:
+    // The addresses a push to `remote` goes to, as written in the config
+    // (credentials included): its pushurl entries, else its url entries.
+    GitResult<QStringList> effectivePushUrls(const QString &remote, std::stop_token stop);
+    // The same addresses as git will print them: after url.<base>.insteadOf, and without passwords.
+    QStringList shownPushUrls(const QString &remote, const QStringList &raw, std::stop_token stop);
+    // Replaces the pushurl entries of `remote` with `urls`, in that order.
+    GitResult<GitOutput> writePushUrls(const QString &remote, const QStringList &urls, std::stop_token stop);
+
     struct Raw {
         QByteArray out;
         QByteArray err;

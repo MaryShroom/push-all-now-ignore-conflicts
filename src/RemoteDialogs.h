@@ -94,16 +94,31 @@ public:
     void clickSetUrl();
     void clickRemove();
     int remoteCount() const;
+    // The push addresses of the picked remote.
+    QStringList pushAddresses() const;
+    void selectPushAddress(const QString &url);
+    void setPushField(const QString &url);
+    bool canAddPushUrl() const;
+    bool canChangePushUrl() const;
+    bool canRemovePushUrl() const;
+    void clickAddPushUrl();
+    void clickChangePushUrl();
+    void clickRemovePushUrl();
 
 signals:
     void addRequested(const QString &name, const QString &url);
     void renameRequested(const QString &oldName, const QString &newName);
     void setUrlRequested(const QString &name, const QString &url);
     void removeRequested(const QString &name);
+    void addPushUrlRequested(const QString &name, const QString &url);
+    void setPushUrlRequested(const QString &name, const QString &oldUrl, const QString &newUrl);
+    void removePushUrlRequested(const QString &name, const QString &url);
 
 private:
     QString selectedName() const;
     const GitRemote *selectedRemote() const;
+    QString selectedPushAddress() const;
+    void showPushAddresses();
     void update();
 
     QList<GitRemote> m_remotes;
@@ -115,6 +130,11 @@ private:
     QPushButton *m_rename = nullptr;
     QPushButton *m_setUrl = nullptr;
     QPushButton *m_remove = nullptr;
+    QListWidget *m_pushList = nullptr;
+    QLineEdit *m_pushUrl = nullptr;
+    QPushButton *m_addPush = nullptr;
+    QPushButton *m_changePush = nullptr;
+    QPushButton *m_removePush = nullptr;
 };
 
 // The tags of the repository: list, create at the current commit, delete,
