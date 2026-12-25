@@ -401,12 +401,32 @@ private slots:
         severalAction->trigger();
         QCOMPARE(several.count(), 1);
 
+        // One click for the remotes chosen before, when there are several.
+        QSignalSpy remembered(&panel, &GitPanel::pushToRememberedRequested);
+        auto quick = [&]() -> QAction * {
+            for (auto *a : pushButton->menu()->actions()) {
+                if (a->text().startsWith("Push to ") && !a->text().startsWith("Push to remotes"))
+                    return a;
+            }
+            return nullptr;
+        };
+        QVERIFY(!quick() || !quick()->isVisible());
+        panel.setQuickPushRemotes({"github"}); // one is just the ordinary Push
+        QVERIFY(!quick() || !quick()->isVisible());
+        panel.setQuickPushRemotes({"github", "gitlab"});
+        QVERIFY(quick());
+        QVERIFY(quick()->isVisible());
+        QCOMPARE(quick()->text(), QString("Push to github, gitlab"));
+        quick()->trigger();
+        QCOMPARE(remembered.count(), 1);
+
         // Busy: everything off, a label and a Cancel button.
         panel.setBusy("Fetching...");
         QVERIFY(!button("Fetch")->isEnabled());
         QVERIFY(!button("Pull")->isEnabled());
         QVERIFY(!button("Push")->isEnabled());
         QVERIFY(!severalAction->isEnabled());
+        QVERIFY(!quick()->isEnabled());
         QPushButton *cancelButton = nullptr;
         for (auto *b : panel.findChildren<QPushButton *>()) {
             if (b->text() == "Cancel" && b->isVisible())

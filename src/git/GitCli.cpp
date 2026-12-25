@@ -970,3 +970,42 @@ void GitCli::setAskpass(const QString &program, const QString &socketPath)
     m_askpassProgram = program;
     m_askpassSocket = socketPath;
 }
+
+GitResult<QStringList> GitCli::rememberedPushRemotes(std::stop_token stop)
+{
+    GitResult<Raw> result = run({QStringLiteral("config"), QStringLiteral("--local"), QStringLiteral("--get"),
+                                 QStringLiteral("panic.pushRemotes")},
+                                true, nullptr, m_workDir, stop);
+    if (!result)
+        return result.error();
+    if (result.value().cancelled)
+        return gitCancelledError();
+    QStringList names;
+    if (result.value().exitCode == 0) { // 1 means "not set"
+        for (const QString &name : QString::fromUtf8(result.value().out).split(QLatin1Char(' '), Qt::SkipEmptyParts)) {
+            if (!badRemoteName(name.trimmed()))
+                names << name.trimmed();
+        }
+    }
+    return names;
+}
+
+GitResult<GitOutput> GitCli::setRememberedPushRemotes(const QStringList &remotes, std::stop_token stop)
+{
+    for (const QString &name : remotes) {
+        if (badRemoteName(name))
+            return badRemote(name);
+    }
+    if (remotes.isEmpty()) {
+        // Unsetting something that is not there is fine.
+        GitResult<Raw> result = run({QStringLiteral("config"), QStringLiteral("--local"), QStringLiteral("--unset-all"),
+                                     QStringLiteral("panic.pushRemotes")},
+                                    false, nullptr, m_workDir, stop);
+        if (!result)
+            return result.error();
+        return GitOutput{};
+    }
+    return execForOutput({QStringLiteral("config"), QStringLiteral("--local"), QStringLiteral("panic.pushRemotes"),
+                          remotes.join(QLatin1Char(' '))},
+                         nullptr, stop);
+}

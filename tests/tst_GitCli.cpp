@@ -1320,6 +1320,31 @@ private slots:
         QVERIFY(c.bare.git({"rev-parse", "--verify", "-q", "main"}).isEmpty());
     }
 
+    void theChosenRemotesAreRememberedPerRepository()
+    {
+        TestRepo repo, other;
+        GitCli git(repo.path());
+        QVERIFY(git.rememberedPushRemotes().value().isEmpty()); // never chosen
+        QVERIFY(git.setRememberedPushRemotes({"github", "gitlab"}));
+        QCOMPARE(git.rememberedPushRemotes().value(), QStringList({"github", "gitlab"}));
+        QVERIFY(GitCli(other.path()).rememberedPushRemotes().value().isEmpty());
+        QCOMPARE(QString(repo.git({"config", "--local", "panic.pushRemotes"}).trimmed()), QString("github gitlab"));
+
+        QVERIFY(git.setRememberedPushRemotes({"origin"}));
+        QCOMPARE(git.rememberedPushRemotes().value(), QStringList({"origin"}));
+        QVERIFY(git.setRememberedPushRemotes({})); // forgetting twice is fine
+        QVERIFY(git.setRememberedPushRemotes({}));
+        QVERIFY(git.rememberedPushRemotes().value().isEmpty());
+
+        QVERIFY(!git.setRememberedPushRemotes({"ok", "-bad"}));
+        QVERIFY(!git.setRememberedPushRemotes({"a b"}));
+        QVERIFY(git.rememberedPushRemotes().value().isEmpty()); // a refused list saves nothing
+
+        // A hand-edited config with a bad name is read without it.
+        repo.git({"config", "--local", "panic.pushRemotes", "good -x bad;name fine"});
+        QCOMPARE(git.rememberedPushRemotes().value(), QStringList({"good", "fine"}));
+    }
+
     void failuresAreToldApart()
     {
         struct Case {

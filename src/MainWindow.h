@@ -75,7 +75,9 @@ private:
     void fetchRemotes();
     void pullBranch(GitPullMode mode);
     void pushBranch(bool forceWithLease);
-    void pushToRemotes();
+    // useRemembered: skip the dialog and go to the remotes chosen last time.
+    void pushToRemotes(bool useRemembered = false);
+    void loadRememberedRemotes();
     void startAskpass();
     void deleteBranch(const QString &name);
     void abortMerge();

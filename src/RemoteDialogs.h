@@ -49,7 +49,9 @@ class PushToDialog : public QDialog
     Q_OBJECT
 
 public:
-    PushToDialog(const QString &branch, const QList<GitRemote> &remotes, QWidget *parent = nullptr);
+    // `ticked`: the remotes to start with; none given means all of them.
+    PushToDialog(const QString &branch, const QList<GitRemote> &remotes, const QStringList &ticked = {},
+                 QWidget *parent = nullptr);
 
     QStringList selectedRemotes() const;
     bool forceWithLease() const;

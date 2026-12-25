@@ -128,4 +128,11 @@ public:
     virtual GitResult<GitOutput> push(const QString &remote, const QString &localBranch,
                                       const QString &remoteBranch, bool setUpstream,
                                       bool forceWithLease, std::stop_token stop = {}) = 0;
+
+    // The remotes the user last chose to push the current repository's
+    // branches to together. Kept in the repository's own config, as
+    // panic.pushRemotes. Empty when never chosen.
+    virtual GitResult<QStringList> rememberedPushRemotes(std::stop_token stop = {}) = 0;
+    virtual GitResult<GitOutput> setRememberedPushRemotes(const QStringList &remotes,
+                                                          std::stop_token stop = {}) = 0;
 };

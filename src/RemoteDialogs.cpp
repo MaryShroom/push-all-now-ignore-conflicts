@@ -134,7 +134,9 @@ void PublishDialog::update()
     m_publish->setEnabled(canPublish());
 }
 
-PushToDialog::PushToDialog(const QString &branch, const QList<GitRemote> &remotes, QWidget *parent) : QDialog(parent)
+PushToDialog::PushToDialog(const QString &branch, const QList<GitRemote> &remotes, const QStringList &ticked,
+                           QWidget *parent)
+    : QDialog(parent)
 {
     setWindowTitle(QStringLiteral("Push %1 to").arg(branch));
     auto *intro = new QLabel(QStringLiteral("Send %1 to each remote you tick, one after the other. "
@@ -146,7 +148,8 @@ PushToDialog::PushToDialog(const QString &branch, const QList<GitRemote> &remote
     for (const GitRemote &r : remotes) {
         auto *item = new QListWidgetItem(QStringLiteral("%1   %2").arg(r.name, r.pushUrl.isEmpty() ? r.fetchUrl : r.pushUrl), m_list);
         item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
-        item->setCheckState(Qt::Checked);
+        bool startTicked = ticked.isEmpty() || ticked.contains(r.name);
+        item->setCheckState(startTicked ? Qt::Checked : Qt::Unchecked);
         item->setData(Qt::UserRole, r.name);
     }
     m_force = new QCheckBox(QStringLiteral("Overwrite with lease (after amending or rebasing)"), this);

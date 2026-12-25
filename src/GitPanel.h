@@ -32,6 +32,10 @@ public:
     // Cancel button and the other buttons are off. An empty text ends it.
     void setBusy(const QString &what);
 
+    // The remotes chosen last time for "push to several". With two or more the
+    // Push menu offers them in one click.
+    void setQuickPushRemotes(const QStringList &remotes);
+
 signals:
     // The user picked a file to look at.
     void diffRequested(const GitDiffTarget &target);
@@ -52,6 +56,8 @@ signals:
     void pushRequested(bool forceWithLease);
     // "Push to remotes...": choose several remotes to send this branch to.
     void pushToRemotesRequested();
+    // The one-click entry for the remembered set.
+    void pushToRememberedRequested();
     void cancelRemoteRequested();
     // "Abort merge" was clicked while a merge waits to be finished.
     void abortMergeRequested();
@@ -86,6 +92,8 @@ private:
     QToolButton *m_pushButton = nullptr;
     QAction *m_forcePush = nullptr;
     QAction *m_pushToRemotes = nullptr;
+    QAction *m_pushRemembered = nullptr;
+    QStringList m_quickRemotes;
     QPushButton *m_cancelRemote = nullptr;
     QLabel *m_busyText = nullptr;
     QString m_busy;

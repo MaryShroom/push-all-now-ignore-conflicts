@@ -130,6 +130,8 @@ GitPanel::GitPanel(QWidget *parent) : QWidget(parent)
     m_pushButton = makeSync(QStringLiteral("Push"), QStringLiteral("Send this branch to the remote"));
     m_pushButton->setPopupMode(QToolButton::MenuButtonPopup);
     auto *pushMenu = new QMenu(m_pushButton);
+    m_pushRemembered = pushMenu->addAction(QString());
+    m_pushRemembered->setVisible(false);
     m_pushToRemotes = pushMenu->addAction(QStringLiteral("Push to remotes\u2026"));
     m_forcePush = pushMenu->addAction(QStringLiteral("Force push (with lease)\u2026"));
     m_pushButton->setMenu(pushMenu);
@@ -143,6 +145,7 @@ GitPanel::GitPanel(QWidget *parent) : QWidget(parent)
     connect(m_fetchButton, &QToolButton::clicked, this, [this] { emit fetchRequested(); });
     connect(m_pullButton, &QToolButton::clicked, this, [this] { emit pullRequested(); });
     connect(m_pushButton, &QToolButton::clicked, this, [this] { emit pushRequested(false); });
+    connect(m_pushRemembered, &QAction::triggered, this, [this] { emit pushToRememberedRequested(); });
     connect(m_pushToRemotes, &QAction::triggered, this, [this] { emit pushToRemotesRequested(); });
     connect(m_forcePush, &QAction::triggered, this, [this] { emit pushRequested(true); });
     connect(m_cancelRemote, &QPushButton::clicked, this, [this] { emit cancelRemoteRequested(); });
@@ -283,6 +286,12 @@ void GitPanel::setBusy(const QString &what)
     updateSync();
 }
 
+void GitPanel::setQuickPushRemotes(const QStringList &remotes)
+{
+    m_quickRemotes = remotes;
+    updateSync();
+}
+
 void GitPanel::updateSync()
 {
     if (!m_shown) {
@@ -314,7 +323,11 @@ void GitPanel::updateSync()
                                        : hasUpstream ? QStringLiteral("Send this branch to %1").arg(b.upstream)
                                                      : QStringLiteral("Send this branch to a remote for the first time"));
     m_forcePush->setEnabled(hasUpstream);
-    m_pushToRemotes->setEnabled(!busy && onBranch && !b.oid.isEmpty());
+    const bool canPush = !busy && onBranch && !b.oid.isEmpty();
+    m_pushToRemotes->setEnabled(canPush);
+    m_pushRemembered->setVisible(m_quickRemotes.size() >= 2);
+    m_pushRemembered->setText(QStringLiteral("Push to %1").arg(m_quickRemotes.join(QStringLiteral(", "))));
+    m_pushRemembered->setEnabled(canPush);
     m_sync->show();
 }
 

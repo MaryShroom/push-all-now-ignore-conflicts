@@ -31,6 +31,14 @@ private slots:
         QVERIFY(dialog.canPush());
     }
 
+    void pushToDialogStartsWithWhatWasChosenBefore()
+    {
+        PushToDialog dialog("main", remotes(), {"backup"});
+        QCOMPARE(dialog.selectedRemotes(), QStringList({"backup"}));
+        dialog.setChecked("origin", true);
+        QCOMPARE(dialog.selectedRemotes(), QStringList({"backup", "origin"}));
+    }
+
     void pushToDialogFollowsTheTicks()
     {
         PushToDialog dialog("main", remotes());

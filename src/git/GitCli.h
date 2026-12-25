@@ -59,6 +59,10 @@ public:
     // When git needs a password, passphrase or a yes/no, it runs `program` (git's
     // askpass, and ssh's), which asks the process listening on `socketPath`.
     // Without this git cannot ask, and fails with AuthFailed instead.
+    GitResult<QStringList> rememberedPushRemotes(std::stop_token stop = {}) override;
+    GitResult<GitOutput> setRememberedPushRemotes(const QStringList &remotes,
+                                                  std::stop_token stop = {}) override;
+
     void setAskpass(const QString &program, const QString &socketPath);
 
 private:

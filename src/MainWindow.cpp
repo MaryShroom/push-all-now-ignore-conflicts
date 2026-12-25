@@ -181,6 +181,7 @@ void MainWindow::startRepoSession()
     m_commitPanel->hide();
     m_commitPanel->hideResult();
     m_commitPanel->setBusy(false);
+    loadRememberedRemotes();
     m_session->start();
 }
 
@@ -728,13 +729,14 @@ void MainWindow::pushBranch(bool forceWithLease)
         });
 }
 
-void MainWindow::pushToRemotes()
+void MainWindow::pushToRemotes(bool useRemembered)
 {
     if (m_remoteBusy || !m_session || !m_session->runner())
         return;
     struct Plan {
         QList<GitBranch> branches;
         QList<GitRemote> remotes;
+        QStringList remembered;
     };
     m_session->runner()->submit(
         [](GitBackend &git, std::stop_token stop) -> GitResult<Plan> {
@@ -744,10 +746,11 @@ void MainWindow::pushToRemotes()
             GitResult<QList<GitRemote>> remotes = git.remotes(stop);
             if (!remotes)
                 return remotes.error();
-            return Plan{branches.value(), remotes.value()};
+            GitResult<QStringList> remembered = git.rememberedPushRemotes(stop);
+            return Plan{branches.value(), remotes.value(), remembered ? remembered.value() : QStringList()};
         },
         this,
-        [this](GitResult<Plan> plan) {
+        [this, useRemembered](GitResult<Plan> plan) {
             if (!plan) {
                 if (plan.error().kind != GitErrorKind::Cancelled)
                     statusBar()->showMessage(QStringLiteral("Could not read the branches: %1").arg(plan.error().message), 8000);
@@ -767,16 +770,38 @@ void MainWindow::pushToRemotes()
                 return;
             }
             const QString name = current->name;
-            PushToDialog dialog(name, plan.value().remotes, this);
-            if (dialog.exec() != QDialog::Accepted)
-                return;
-            const bool force = dialog.forceWithLease();
+            // What was chosen last time, minus remotes that have been removed since.
+            QStringList remembered;
+            for (const QString &r : plan.value().remembered) {
+                for (const GitRemote &known : plan.value().remotes) {
+                    if (known.name == r)
+                        remembered << r;
+                }
+            }
+            QStringList chosen;
+            bool force = false;
+            if (useRemembered && !remembered.isEmpty()) {
+                chosen = remembered;
+            } else {
+                PushToDialog dialog(name, plan.value().remotes, remembered, this);
+                if (dialog.exec() != QDialog::Accepted)
+                    return;
+                chosen = dialog.selectedRemotes();
+                force = dialog.forceWithLease();
+                if (chosen != remembered) { // remember it for next time
+                    const QStringList toSave = chosen;
+                    m_gitPanel->setQuickPushRemotes(toSave);
+                    m_session->runner()->submit(
+                        [toSave](GitBackend &git, std::stop_token stop) { return git.setRememberedPushRemotes(toSave, stop); },
+                        this, [](GitResult<GitOutput>) {});
+                }
+            }
             if (force) {
                 QMessageBox box(QMessageBox::Warning, QStringLiteral("Force push %1?").arg(name),
                                 QStringLiteral("This replaces %1 on %2 with yours.\n"
                                                "Commits that are only there will be lost for anyone who has not fetched them.\n\n"
                                                "Git refuses on a remote where somebody pushed since your last fetch.")
-                                    .arg(name, dialog.selectedRemotes().join(QStringLiteral(", "))),
+                                    .arg(name, chosen.join(QStringLiteral(", "))),
                                 QMessageBox::NoButton, this);
                 QPushButton *go = box.addButton(QStringLiteral("Force push"), QMessageBox::DestructiveRole);
                 box.addButton(QMessageBox::Cancel);
@@ -788,7 +813,7 @@ void MainWindow::pushToRemotes()
             // Where the branch goes on each remote: where it already follows, or its own name.
             QList<GitPushTarget> targets;
             bool upstreamGiven = !current->upstream.isEmpty();
-            for (const QString &remote : dialog.selectedRemotes()) {
+            for (const QString &remote : chosen) {
                 GitPushTarget t;
                 t.remote = remote;
                 const bool tracked = remote == current->upstreamRemote && !current->upstreamBranch.isEmpty();
@@ -799,12 +824,25 @@ void MainWindow::pushToRemotes()
                 }
                 targets << t;
             }
-            const QString remotesText = dialog.selectedRemotes().join(QStringLiteral(", "));
+            const QString remotesText = chosen.join(QStringLiteral(", "));
             runRemote(QStringLiteral("Pushing to %1\u2026").arg(remotesText),
                       QStringLiteral("Pushed %1 to %2").arg(name, remotesText),
                       [name, targets, force](GitBackend &git, std::stop_token stop) {
                           return ::pushToRemotes(git, name, targets, force, stop);
                       });
+        });
+}
+
+void MainWindow::loadRememberedRemotes()
+{
+    m_gitPanel->setQuickPushRemotes({});
+    if (!m_session || !m_session->runner())
+        return;
+    m_session->runner()->submit(
+        [](GitBackend &git, std::stop_token stop) { return git.rememberedPushRemotes(stop); }, this,
+        [this](GitResult<QStringList> saved) {
+            if (saved)
+                m_gitPanel->setQuickPushRemotes(saved.value());
         });
 }
 
@@ -1133,7 +1171,8 @@ void MainWindow::createGitPanel()
     connect(m_gitPanel, &GitPanel::abortMergeRequested, this, [this] { abortMerge(); });
     connect(m_gitPanel, &GitPanel::fetchRequested, this, [this] { fetchRemotes(); });
     connect(m_gitPanel, &GitPanel::pullRequested, this, [this] { pullBranch(GitPullMode::FastForwardOnly); });
-    connect(m_gitPanel, &GitPanel::pushToRemotesRequested, this, [this] { pushToRemotes(); });
+    connect(m_gitPanel, &GitPanel::pushToRemotesRequested, this, [this] { pushToRemotes(false); });
+    connect(m_gitPanel, &GitPanel::pushToRememberedRequested, this, [this] { pushToRemotes(true); });
     connect(m_gitPanel, &GitPanel::pushRequested, this, [this](bool force) { pushBranch(force); });
     connect(m_gitPanel, &GitPanel::cancelRemoteRequested, this, [this] { m_remoteJob.cancel(); });
 

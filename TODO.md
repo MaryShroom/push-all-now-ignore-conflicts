@@ -74,6 +74,7 @@ Optional track, not decided yet. Does not block Stages 2 to 6. Weigh it against:
 - [x] Pull: fast-forward only, and when branches diverged offer a merge; stops on conflicts (reuses the merge banner)
 - [x] Push the current branch; Publish sets the upstream on first push
 - [x] Push one branch to several remotes in one go (arrow next to Push: Push to remotes)
+- [x] Remember which remotes were chosen (kept in the repo's config as `panic.pushRemotes`); one-click "Push to a, b" in the Push menu
 - [x] Force push only as `--force-with-lease`, behind a confirmation (amended commits)
 - [x] Credentials: SSH keys and credential helpers work; password, passphrase and host-key questions open a dialog (`panic-askpass`)
 - [x] Ahead/behind on the Pull and Push buttons, refreshed after fetch
