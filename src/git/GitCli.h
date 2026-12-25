@@ -47,6 +47,19 @@ public:
                                std::stop_token stop = {}) override;
     GitResult<GitOutput> abortMerge(std::stop_token stop = {}) override;
     GitResult<QString> mergeMessage(std::stop_token stop = {}) override;
+    GitResult<QList<GitRemote>> remotes(std::stop_token stop = {}) override;
+    GitResult<GitOutput> addRemote(const QString &name, const QString &url,
+                                   std::stop_token stop = {}) override;
+    GitResult<GitOutput> fetch(const QString &remote, std::stop_token stop = {}) override;
+    GitResult<GitOutput> pull(GitPullMode mode, std::stop_token stop = {}) override;
+    GitResult<GitOutput> push(const QString &remote, const QString &localBranch,
+                              const QString &remoteBranch, bool setUpstream, bool forceWithLease,
+                              std::stop_token stop = {}) override;
+
+    // When git needs a password, passphrase or a yes/no, it runs `program` (git's
+    // askpass, and ssh's), which asks the process listening on `socketPath`.
+    // Without this git cannot ask, and fails with AuthFailed instead.
+    void setAskpass(const QString &program, const QString &socketPath);
 
 private:
     struct Raw {
@@ -64,6 +77,7 @@ private:
                         std::stop_token stop);
     GitResult<GitOutput> execForOutput(const QStringList &args, const QByteArray *input,
                                        std::stop_token stop);
+    GitResult<GitOutput> mergeRef(const QString &ref, GitMergeMode mode, const QString &message);
     GitResult<QString> ensureRoot(std::stop_token stop);
     // The .git folder (for a worktree or submodule, its own), cached.
     GitResult<QString> ensureGitDir(std::stop_token stop);
@@ -72,4 +86,6 @@ private:
     QString m_program;
     QString m_root; // cached by ensureRoot()
     QString m_gitDir; // cached by ensureGitDir()
+    QString m_askpassProgram;
+    QString m_askpassSocket;
 };

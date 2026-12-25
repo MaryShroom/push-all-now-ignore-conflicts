@@ -127,6 +127,22 @@ GitError failureFrom(const QByteArray &err, int exitCode, int signal)
              || error.stderrText.contains(QLatin1String("unable to auto-detect email address"))
              || error.stderrText.contains(QLatin1String("empty ident name")))
         error.kind = GitErrorKind::IdentityMissing;
+    else if (error.stderrText.contains(QLatin1String("Authentication failed"))
+             || error.stderrText.contains(QLatin1String("could not read Username"))
+             || error.stderrText.contains(QLatin1String("could not read Password"))
+             || error.stderrText.contains(QLatin1String("Permission denied (publickey"))
+             || error.stderrText.contains(QLatin1String("Permission denied (password"))
+             || error.stderrText.contains(QLatin1String("Host key verification failed"))
+             || error.stderrText.contains(QLatin1String("terminal prompts disabled"))
+             || error.stderrText.contains(QLatin1String("invalid credentials")))
+        error.kind = GitErrorKind::AuthFailed;
+    else if (error.stderrText.contains(QLatin1String("failed to push some refs"))
+             || error.stderrText.contains(QLatin1String("[rejected]"))
+             || error.stderrText.contains(QLatin1String("[remote rejected]")))
+        error.kind = GitErrorKind::PushRejected;
+    else if (error.stderrText.contains(QLatin1String("Not possible to fast-forward"))
+             || error.stderrText.contains(QLatin1String("can't be fast-forwarded")))
+        error.kind = GitErrorKind::NotFastForward;
     return error;
 }
 
@@ -188,6 +204,22 @@ GitResult<GitCli::Raw> GitCli::run(const QStringList &args, bool readOnly, const
     envStrings.push_back("GIT_TERMINAL_PROMPT=0");
     if (readOnly)
         envStrings.push_back("GIT_OPTIONAL_LOCKS=0");
+    if (!m_askpassProgram.isEmpty()) {
+        // Drop whatever the user's session has, so a stray askpass cannot answer for us.
+        for (size_t i = 0; i < envStrings.size();) {
+            const std::string &e = envStrings[i];
+            if (e.starts_with("GIT_ASKPASS=") || e.starts_with("SSH_ASKPASS=") || e.starts_with("SSH_ASKPASS_REQUIRE=")
+                || e.starts_with("PANIC_ASKPASS_SOCKET="))
+                envStrings.erase(envStrings.begin() + std::ptrdiff_t(i));
+            else
+                ++i;
+        }
+        const std::string program = m_askpassProgram.toLocal8Bit().toStdString();
+        envStrings.push_back("GIT_ASKPASS=" + program);
+        envStrings.push_back("SSH_ASKPASS=" + program);
+        envStrings.push_back("SSH_ASKPASS_REQUIRE=force"); // ssh uses it even with a terminal
+        envStrings.push_back("PANIC_ASKPASS_SOCKET=" + m_askpassSocket.toLocal8Bit().toStdString());
+    }
     std::vector<char *> envp;
     for (std::string &s : envStrings)
         envp.push_back(s.data());
@@ -629,7 +661,8 @@ GitResult<QList<GitBranch>> GitCli::branches(std::stop_token stop)
     GitResult<Raw> result =
         exec({QStringLiteral("for-each-ref"),
               QStringLiteral("--format=%(HEAD)%1f%(refname)%1f%(upstream:short)%1f"
-                             "%(upstream:track,nobracket)%1f%(objectname:short)%1f%(contents:subject)"),
+                             "%(upstream:track,nobracket)%1f%(objectname:short)%1f%(contents:subject)%1f"
+                             "%(upstream:remotename)%1f%(upstream:remoteref)"),
               QStringLiteral("refs/heads"), QStringLiteral("refs/remotes")},
              true, nullptr, stop);
     if (!result)
@@ -640,7 +673,7 @@ GitResult<QList<GitBranch>> GitCli::branches(std::stop_token stop)
     QList<GitBranch> list;
     for (const QByteArray &line : result.value().out.split('\n')) {
         const QList<QByteArray> fields = line.split('\x1f');
-        if (fields.size() < 6)
+        if (fields.size() < 8)
             continue;
         const QString ref = QString::fromUtf8(fields[1]);
         GitBranch branch;
@@ -669,6 +702,11 @@ GitResult<QList<GitBranch>> GitCli::branches(std::stop_token stop)
         }
         branch.oid = QString::fromLatin1(fields[4]);
         branch.subject = QString::fromUtf8(fields[5]);
+        branch.upstreamRemote = QString::fromUtf8(fields[6]);
+        const QString remoteRef = QString::fromUtf8(fields[7]);
+        const QString headsPrefix = QStringLiteral("refs/heads/");
+        if (remoteRef.startsWith(headsPrefix))
+            branch.upstreamBranch = remoteRef.mid(headsPrefix.size());
         list.append(std::move(branch));
     }
     return list;
@@ -712,6 +750,13 @@ GitResult<GitOutput> GitCli::merge(const QString &branch, GitMergeMode mode, con
 {
     if (const GitError bad = badBranchName(branch); isBad(bad))
         return bad;
+    Q_UNUSED(stop);
+    return mergeRef(branch, mode, message);
+}
+
+GitResult<GitOutput> GitCli::mergeRef(const QString &branch, GitMergeMode mode, const QString &message)
+{
+    const std::stop_token stop;
     QStringList args = {QStringLiteral("merge")};
     switch (mode) {
     case GitMergeMode::FastForwardIfPossible: args << QStringLiteral("--ff"); break;
@@ -774,4 +819,154 @@ GitResult<QString> GitCli::mergeMessage(std::stop_token stop)
     while (text.endsWith(QLatin1Char('\n')) || text.endsWith(QLatin1Char('\r')))
         text.chop(1);
     return text;
+}
+
+// ---- remotes ----
+
+namespace {
+// Remote names are ref-like. Anything git would refuse, or that could pass for an option.
+bool badRemoteName(const QString &name)
+{
+    if (name.isEmpty() || name.startsWith(QLatin1Char('-')) || name.startsWith(QLatin1Char('.')))
+        return true;
+    for (QChar c : name) {
+        if (c.unicode() < 0x21 || c.unicode() == 0x7f || QStringLiteral("~^:?*[\\@{}\"'`$;&|<>()").contains(c))
+            return true;
+    }
+    return name.contains(QLatin1String("..")) || name.endsWith(QLatin1Char('/')) || name.endsWith(QLatin1String(".lock"));
+}
+
+// "https://user:secret@host/x" -> "https://user@host/x". Never keep or show a password.
+QString withoutPassword(QString url)
+{
+    const int scheme = url.indexOf(QLatin1String("://"));
+    if (scheme < 0)
+        return url; // scp-style "git@host:path" and local paths hold no password
+    const int authorityStart = scheme + 3;
+    int authorityEnd = url.indexOf(QLatin1Char('/'), authorityStart);
+    if (authorityEnd < 0)
+        authorityEnd = url.size();
+    const int at = url.lastIndexOf(QLatin1Char('@'), authorityEnd - 1);
+    if (at < authorityStart)
+        return url;
+    const int colon = url.indexOf(QLatin1Char(':'), authorityStart);
+    if (colon >= authorityStart && colon < at)
+        url.remove(colon, at - colon);
+    return url;
+}
+
+GitError badRemote(const QString &name)
+{
+    return makeError(GitErrorKind::CommandFailed, QStringLiteral("Invalid remote name: %1").arg(name));
+}
+} // namespace
+
+GitResult<QList<GitRemote>> GitCli::remotes(std::stop_token stop)
+{
+    GitResult<Raw> result = exec({QStringLiteral("remote"), QStringLiteral("-v")}, true, nullptr, stop);
+    if (!result)
+        return result.error();
+    QList<GitRemote> list;
+    for (const QByteArray &line : result.value().out.split('\n')) {
+        // "origin\thttps://host/x (fetch)"
+        const int tab = line.indexOf('\t');
+        const int space = line.lastIndexOf(' ');
+        if (tab <= 0 || space < tab)
+            continue;
+        const QString name = QString::fromUtf8(line.left(tab));
+        const QString url = withoutPassword(QString::fromUtf8(line.mid(tab + 1, space - tab - 1)));
+        const QByteArray kind = line.mid(space + 1);
+        int index = -1;
+        for (int i = 0; i < list.size(); ++i) {
+            if (list[i].name == name)
+                index = i;
+        }
+        if (index < 0) {
+            list.append({name, QString(), QString()});
+            index = int(list.size()) - 1;
+        }
+        if (kind == "(fetch)")
+            list[index].fetchUrl = url;
+        else if (kind == "(push)")
+            list[index].pushUrl = url;
+    }
+    return list;
+}
+
+GitResult<GitOutput> GitCli::addRemote(const QString &name, const QString &url, std::stop_token stop)
+{
+    if (badRemoteName(name))
+        return badRemote(name);
+    if (url.trimmed().isEmpty() || url.startsWith(QLatin1Char('-')))
+        return makeError(GitErrorKind::CommandFailed, QStringLiteral("Invalid remote address"));
+    return execForOutput({QStringLiteral("remote"), QStringLiteral("add"), QStringLiteral("--"), name, url.trimmed()},
+                         nullptr, stop);
+}
+
+GitResult<GitOutput> GitCli::fetch(const QString &remote, std::stop_token stop)
+{
+    QStringList args = {QStringLiteral("fetch"), QStringLiteral("--prune")};
+    if (remote.isEmpty()) {
+        args << QStringLiteral("--all");
+    } else {
+        if (badRemoteName(remote))
+            return badRemote(remote);
+        args << remote;
+    }
+    return execForOutput(args, nullptr, stop);
+}
+
+GitResult<GitOutput> GitCli::pull(GitPullMode mode, std::stop_token stop)
+{
+    // Does the branch track anything? Better to say so than to let git guess a remote.
+    GitResult<Raw> upstream = run({QStringLiteral("rev-parse"), QStringLiteral("--abbrev-ref"), QStringLiteral("--symbolic-full-name"),
+                                   QStringLiteral("@{upstream}")},
+                                  true, nullptr, m_workDir, stop);
+    if (!upstream)
+        return upstream.error();
+    if (upstream.value().cancelled)
+        return gitCancelledError();
+    if (upstream.value().exitCode != 0)
+        return makeError(GitErrorKind::CommandFailed,
+                         QStringLiteral("This branch does not track a remote branch. Push it first, or pick one with: git branch --set-upstream-to"));
+
+    // Download first. This is the part that can be cancelled.
+    GitResult<GitOutput> fetched = execForOutput({QStringLiteral("fetch"), QStringLiteral("--prune")}, nullptr, stop);
+    if (!fetched)
+        return fetched.error();
+
+    GitResult<GitOutput> merged = mergeRef(QStringLiteral("@{upstream}"),
+                                           mode == GitPullMode::FastForwardOnly ? GitMergeMode::FastForwardOnly
+                                                                                : GitMergeMode::FastForwardIfPossible,
+                                           QString());
+    if (!merged)
+        return merged.error();
+    GitOutput out = merged.value();
+    out.stderrText = fetched.value().stderrText + out.stderrText;
+    return out;
+}
+
+GitResult<GitOutput> GitCli::push(const QString &remote, const QString &localBranch, const QString &remoteBranch,
+                                  bool setUpstream, bool forceWithLease, std::stop_token stop)
+{
+    if (badRemoteName(remote))
+        return badRemote(remote);
+    if (const GitError bad = badBranchName(localBranch); isBad(bad))
+        return bad;
+    const QString target = remoteBranch.isEmpty() ? localBranch : remoteBranch;
+    if (const GitError bad = badBranchName(target); isBad(bad))
+        return bad;
+    QStringList args = {QStringLiteral("push")};
+    if (setUpstream)
+        args << QStringLiteral("--set-upstream");
+    if (forceWithLease)
+        args << QStringLiteral("--force-with-lease");
+    args << remote << QStringLiteral("refs/heads/%1:refs/heads/%2").arg(localBranch, target);
+    return execForOutput(args, nullptr, stop);
+}
+
+void GitCli::setAskpass(const QString &program, const QString &socketPath)
+{
+    m_askpassProgram = program;
+    m_askpassSocket = socketPath;
 }

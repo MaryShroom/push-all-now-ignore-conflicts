@@ -3,6 +3,7 @@
 #include <QBrush>
 #include <QFontMetrics>
 #include <QHeaderView>
+#include <QAction>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMenu>
@@ -112,6 +113,38 @@ GitPanel::GitPanel(QWidget *parent) : QWidget(parent)
     connect(m_tree, &QTreeWidget::itemClicked, this,
             [this](QTreeWidgetItem *item) { emitTarget(item); });
 
+    m_sync = new QWidget(this);
+    auto *sync = new QHBoxLayout(m_sync);
+    sync->setContentsMargins(4, 0, 4, 2);
+    sync->setSpacing(2);
+    auto makeSync = [&](const QString &text, const QString &tip) {
+        auto *button = new QToolButton(m_sync);
+        button->setText(text);
+        button->setToolTip(tip);
+        button->setAutoRaise(true);
+        sync->addWidget(button);
+        return button;
+    };
+    m_fetchButton = makeSync(QStringLiteral("Fetch"), QStringLiteral("Download what is new on the remotes. Changes none of your branches."));
+    m_pullButton = makeSync(QStringLiteral("Pull"), QStringLiteral("Fetch, then bring the remote branch into this one"));
+    m_pushButton = makeSync(QStringLiteral("Push"), QStringLiteral("Send this branch to the remote"));
+    m_pushButton->setPopupMode(QToolButton::MenuButtonPopup);
+    auto *pushMenu = new QMenu(m_pushButton);
+    m_forcePush = pushMenu->addAction(QStringLiteral("Force push (with lease)\u2026"));
+    m_pushButton->setMenu(pushMenu);
+    m_busyText = new QLabel(m_sync);
+    m_cancelRemote = new QPushButton(QStringLiteral("Cancel"), m_sync);
+    m_cancelRemote->setFocusPolicy(Qt::NoFocus);
+    sync->addWidget(m_busyText);
+    sync->addWidget(m_cancelRemote);
+    sync->addStretch(1);
+    m_sync->hide();
+    connect(m_fetchButton, &QToolButton::clicked, this, [this] { emit fetchRequested(); });
+    connect(m_pullButton, &QToolButton::clicked, this, [this] { emit pullRequested(); });
+    connect(m_pushButton, &QToolButton::clicked, this, [this] { emit pushRequested(false); });
+    connect(m_forcePush, &QAction::triggered, this, [this] { emit pushRequested(true); });
+    connect(m_cancelRemote, &QPushButton::clicked, this, [this] { emit cancelRemoteRequested(); });
+
     m_buttons = new QWidget(this);
     auto *buttons = new QHBoxLayout(m_buttons);
     buttons->setContentsMargins(4, 0, 4, 2);
@@ -151,6 +184,7 @@ GitPanel::GitPanel(QWidget *parent) : QWidget(parent)
     layout->setSpacing(0);
     layout->addWidget(m_branch);
     layout->addWidget(m_mergeBanner);
+    layout->addWidget(m_sync);
     layout->addWidget(m_buttons);
     layout->addWidget(m_message, 1);
     layout->addWidget(m_tree, 1);
@@ -241,12 +275,53 @@ void GitPanel::showList(bool list)
     m_message->setVisible(!list);
 }
 
+void GitPanel::setBusy(const QString &what)
+{
+    m_busy = what;
+    updateSync();
+}
+
+void GitPanel::updateSync()
+{
+    if (!m_shown) {
+        m_sync->hide();
+        return;
+    }
+    const GitBranchInfo &b = m_shown->branch;
+    const bool busy = !m_busy.isEmpty();
+    const bool hasUpstream = !b.upstream.isEmpty();
+    const bool onBranch = !b.detached && !b.head.isEmpty();
+
+    m_busyText->setText(m_busy);
+    m_busyText->setVisible(busy);
+    m_cancelRemote->setVisible(busy);
+
+    m_fetchButton->setEnabled(!busy);
+
+    m_pullButton->setText(b.behind ? QStringLiteral("Pull \u2193%1").arg(b.behind) : QStringLiteral("Pull"));
+    m_pullButton->setEnabled(!busy && hasUpstream && !m_shown->merging);
+    m_pullButton->setToolTip(!hasUpstream ? QStringLiteral("This branch does not track a remote branch yet: push it first")
+                                          : QStringLiteral("Fetch, then bring %1 into this branch").arg(b.upstream));
+
+    if (hasUpstream)
+        m_pushButton->setText(b.ahead ? QStringLiteral("Push \u2191%1").arg(b.ahead) : QStringLiteral("Push"));
+    else
+        m_pushButton->setText(QStringLiteral("Publish"));
+    m_pushButton->setEnabled(!busy && onBranch && !b.oid.isEmpty());
+    m_pushButton->setToolTip(!onBranch ? QStringLiteral("Switch to a branch to push")
+                                       : hasUpstream ? QStringLiteral("Send this branch to %1").arg(b.upstream)
+                                                     : QStringLiteral("Send this branch to a remote for the first time"));
+    m_forcePush->setEnabled(hasUpstream);
+    m_sync->show();
+}
+
 void GitPanel::showMessage(const QString &text)
 {
     m_shown.reset();
     m_branch->setText(QString());
     m_branch->hide();
     m_mergeBanner->hide();
+    m_sync->hide();
     m_message->setText(text);
     m_tree->clear();
     showList(false);
@@ -289,6 +364,7 @@ void GitPanel::showStatus(const GitStatus &status)
                              ? QStringLiteral("Merge in progress: %1 file(s) with conflicts").arg(conflicts)
                              : QStringLiteral("Merge in progress: commit to finish it"));
     m_mergeBanner->setVisible(status.merging);
+    updateSync();
 
     if (status.entries.isEmpty()) {
         m_message->setText(QStringLiteral("No changes"));

@@ -1,6 +1,7 @@
 #include "GitPanel.h"
 
 #include <QLabel>
+#include <QMenu>
 #include <QPushButton>
 #include <QSignalSpy>
 #include <QToolButton>
@@ -174,7 +175,11 @@ private slots:
         panel.showStatus(sampleStatus());
         panel.show();
         auto *tree = panel.findChild<QTreeWidget *>();
-        auto buttons = panel.findChildren<QToolButton *>();
+        QList<QToolButton *> buttons; // the three for changes, not Fetch, Pull and Push
+        for (auto *b : panel.findChildren<QToolButton *>()) {
+            if (b->text() == "Stage" || b->text() == "Unstage" || b->text() == "Discard")
+                buttons << b;
+        }
         QCOMPARE(buttons.size(), 3);
         QToolButton *stage = nullptr, *unstage = nullptr, *discard = nullptr;
         for (auto *b : buttons) {
@@ -327,6 +332,87 @@ private slots:
         panel.showMessage("Not a git repository");
         QVERIFY(!abortButton->isVisible());
         QVERIFY(!branch->isVisible());
+    }
+
+    void remoteButtonsFollowTheBranch()
+    {
+        GitPanel panel;
+        panel.resize(320, 400);
+        panel.show();
+        QSignalSpy fetch(&panel, &GitPanel::fetchRequested);
+        QSignalSpy pull(&panel, &GitPanel::pullRequested);
+        QSignalSpy push(&panel, &GitPanel::pushRequested);
+        QSignalSpy cancel(&panel, &GitPanel::cancelRemoteRequested);
+        auto button = [&](const QString &startsWith) -> QToolButton * {
+            for (auto *b : panel.findChildren<QToolButton *>()) {
+                if (b->text().startsWith(startsWith) && b->isVisible())
+                    return b;
+            }
+            return nullptr;
+        };
+        QVERIFY(!button("Fetch")); // nothing shown before a status
+
+        GitStatus status;
+        status.branch.head = "main";
+        status.branch.oid = "abc1234";
+        panel.showStatus(status);
+        QVERIFY(button("Fetch")->isEnabled());
+        QVERIFY(!button("Pull")->isEnabled()); // nothing to follow yet
+        QCOMPARE(button("Publish")->text(), QString("Publish"));
+        QVERIFY(button("Publish")->isEnabled());
+        button("Publish")->click();
+        QCOMPARE(push.count(), 1);
+        QCOMPARE(push.at(0).at(0).toBool(), false);
+
+        status.branch.upstream = "origin/main";
+        status.branch.ahead = 2;
+        status.branch.behind = 3;
+        panel.showStatus(status);
+        QCOMPARE(button("Push")->text(), QString("Push \u21912"));
+        QCOMPARE(button("Pull")->text(), QString("Pull \u21933"));
+        QVERIFY(button("Pull")->isEnabled());
+        button("Pull")->click();
+        button("Fetch")->click();
+        QCOMPARE(pull.count(), 1);
+        QCOMPARE(fetch.count(), 1);
+
+        // The force entry is in the menu and asks for the lease.
+        QToolButton *pushButton = button("Push");
+        QVERIFY(pushButton->menu());
+        QVERIFY(pushButton->menu()->actions().first()->isEnabled());
+        pushButton->menu()->actions().first()->trigger();
+        QCOMPARE(push.count(), 2);
+        QCOMPARE(push.at(1).at(0).toBool(), true);
+
+        // Busy: everything off, a label and a Cancel button.
+        panel.setBusy("Fetching...");
+        QVERIFY(!button("Fetch")->isEnabled());
+        QVERIFY(!button("Pull")->isEnabled());
+        QVERIFY(!button("Push")->isEnabled());
+        QPushButton *cancelButton = nullptr;
+        for (auto *b : panel.findChildren<QPushButton *>()) {
+            if (b->text() == "Cancel" && b->isVisible())
+                cancelButton = b;
+        }
+        QVERIFY(cancelButton);
+        cancelButton->click();
+        QCOMPARE(cancel.count(), 1);
+        panel.setBusy(QString());
+        QVERIFY(button("Fetch")->isEnabled());
+        QVERIFY(!cancelButton->isVisible());
+
+        // No pulling in the middle of a merge, no pushing from a detached HEAD.
+        status.merging = true;
+        panel.showStatus(status);
+        QVERIFY(!button("Pull")->isEnabled());
+        status.merging = false;
+        status.branch.detached = true;
+        status.branch.head.clear();
+        panel.showStatus(status);
+        QVERIFY(!button("Push")->isEnabled());
+
+        panel.showMessage("Not a git repository");
+        QVERIFY(!button("Fetch"));
     }
 };
 

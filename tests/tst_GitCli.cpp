@@ -7,6 +7,39 @@
 #include <chrono>
 #include <thread>
 
+
+namespace {
+// A bare repository standing in for the cloud, and clones of it that
+// act as different people's computers.
+struct Cloud {
+    TestRepo bare{false};
+    Cloud() { bare.git({"init", "--bare", "-q", "-b", "main"}); }
+
+    // A repository with "origin" pointing here.
+    void connect(TestRepo &repo) const { repo.git({"remote", "add", "origin", bare.path()}); }
+};
+
+// A shell script that stands in for git, to see how GitCli reads its failures.
+class FakeGit
+{
+public:
+    explicit FakeGit(const QString &body)
+    {
+        m_path = m_dir.filePath("fake-git");
+        QFile f(m_path);
+        if (f.open(QIODevice::WriteOnly)) {
+            f.write("#!/bin/sh\n" + body.toUtf8() + "\n");
+            f.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        }
+    }
+    QString path() const { return m_path; }
+
+private:
+    QTemporaryDir m_dir;
+    QString m_path;
+};
+} // namespace
+
 class tst_GitCli : public QObject
 {
     Q_OBJECT
@@ -923,6 +956,316 @@ private slots:
             QVERIFY2(gitSays == weSay, qPrintable(QStringLiteral("name '%1': git %2, we %3")
                                                       .arg(name, gitSays ? "accepts" : "rejects", weSay ? "accept" : "reject")));
         }
+    }
+
+    // ---- remotes ----
+
+    void remotesAreListedWithoutPasswords()
+    {
+        TestRepo repo;
+        repo.git({"remote", "add", "origin", "https://alice:secret@example.com/x.git"});
+        repo.git({"remote", "add", "other", "git@example.com:x.git"});
+        repo.git({"remote", "set-url", "--push", "other", "git@example.com:y.git"});
+        GitCli git(repo.path());
+        const auto list = git.remotes();
+        QVERIFY(list);
+        QCOMPARE(list.value().size(), 2);
+        QCOMPARE(list.value()[0].name, QString("origin"));
+        QCOMPARE(list.value()[0].fetchUrl, QString("https://alice@example.com/x.git"));
+        QCOMPARE(list.value()[0].pushUrl, QString("https://alice@example.com/x.git"));
+        QCOMPARE(list.value()[1].fetchUrl, QString("git@example.com:x.git"));
+        QCOMPARE(list.value()[1].pushUrl, QString("git@example.com:y.git"));
+        for (const GitRemote &r : list.value())
+            QVERIFY(!r.fetchUrl.contains("secret") && !r.pushUrl.contains("secret"));
+
+        TestRepo none;
+        QVERIFY(GitCli(none.path()).remotes().value().isEmpty());
+    }
+
+    void addRemoteChecksItsInput()
+    {
+        TestRepo repo;
+        GitCli git(repo.path());
+        QVERIFY(git.addRemote("origin", "https://example.com/x.git"));
+        QCOMPARE(git.remotes().value().size(), 1);
+        QVERIFY(!git.addRemote("origin", "https://example.com/other.git")); // exists
+        for (const char *bad : {"", "-x", "--mirror", "a b", "a:b", ".x", "a..b", "x.lock", "a;b", "$(x)"})
+            QVERIFY2(!git.addRemote(bad, "https://example.com/x.git"), bad);
+        QVERIFY(!git.addRemote("fine", ""));
+        QVERIFY(!git.addRemote("fine", "-oProxyCommand=evil"));
+        QCOMPARE(git.remotes().value().size(), 1);
+    }
+
+    void fetchBringsNewWorkAndForgetsDeletedBranches()
+    {
+        Cloud cloud;
+        TestRepo mine, theirs;
+        cloud.connect(mine);
+        cloud.connect(theirs);
+        mine.write("a.txt", "1\n");
+        mine.commitAll("one");
+        mine.git({"push", "-q", "-u", "origin", "main"});
+        mine.git({"push", "-q", "origin", "main:gone"});
+        mine.git({"fetch", "-q"});
+        theirs.git({"pull", "-q", "origin", "main"});
+        theirs.write("a.txt", "2\n");
+        theirs.commitAll("two");
+        theirs.git({"push", "-q", "origin", "main"});
+        theirs.git({"push", "-q", "origin", ":gone"});
+
+        GitCli git(mine.path());
+        QVERIFY(git.fetch(""));
+        QCOMPARE(QString(mine.git({"rev-parse", "origin/main"})), QString(theirs.git({"rev-parse", "HEAD"})));
+        QCOMPARE(QString(mine.git({"show", "HEAD:a.txt"})), QString("1\n")); // my branch did not move
+        QVERIFY(mine.git({"rev-parse", "--verify", "-q", "origin/gone"}).isEmpty()); // pruned
+        QCOMPARE(git.status().value().branch.behind, 1);
+
+        QVERIFY(git.fetch("origin"));
+        QVERIFY(!git.fetch("nowhere"));
+        QVERIFY(!git.fetch("--all"));
+        QVERIFY(!git.fetch("-x"));
+    }
+
+    void pullFastForwards()
+    {
+        Cloud cloud;
+        TestRepo mine, theirs;
+        cloud.connect(mine);
+        cloud.connect(theirs);
+        mine.write("a.txt", "1\n");
+        mine.commitAll("one");
+        mine.git({"push", "-q", "-u", "origin", "main"});
+        theirs.git({"pull", "-q", "origin", "main"});
+        theirs.write("a.txt", "2\n");
+        theirs.commitAll("two");
+        theirs.git({"push", "-q", "origin", "main"});
+
+        GitCli git(mine.path());
+        const auto result = git.pull(GitPullMode::FastForwardOnly);
+        QVERIFY2(result, qPrintable(result ? "" : result.error().stderrText));
+        QCOMPARE(QString(mine.git({"show", "HEAD:a.txt"})), QString("2\n"));
+        QCOMPARE(git.status().value().branch.behind, 0);
+        // Nothing new: still fine.
+        const auto again = git.pull(GitPullMode::FastForwardOnly);
+        QVERIFY(again);
+        QVERIFY(again.value().stdoutText.contains("Already up to date"));
+    }
+
+    void divergedBranchesNeedAMergeOrAnExplicitChoice()
+    {
+        Cloud cloud;
+        TestRepo mine, theirs;
+        cloud.connect(mine);
+        cloud.connect(theirs);
+        mine.write("a.txt", "1\n");
+        mine.commitAll("one");
+        mine.git({"push", "-q", "-u", "origin", "main"});
+        theirs.git({"pull", "-q", "origin", "main"});
+        theirs.write("theirs.txt", "t\n");
+        theirs.commitAll("theirs");
+        theirs.git({"push", "-q", "origin", "main"});
+        mine.write("mine.txt", "m\n");
+        mine.commitAll("mine");
+        const QByteArray before = mine.git({"rev-parse", "HEAD"});
+
+        GitCli git(mine.path());
+        const auto refused = git.pull(GitPullMode::FastForwardOnly);
+        QVERIFY(!refused);
+        QCOMPARE(refused.error().kind, GitErrorKind::NotFastForward);
+        QCOMPARE(mine.git({"rev-parse", "HEAD"}), before); // nothing changed
+        QVERIFY(!git.status().value().merging);
+
+        const auto merged = git.pull(GitPullMode::Merge);
+        QVERIFY2(merged, qPrintable(merged ? "" : merged.error().stderrText));
+        QCOMPARE(QString(mine.git({"rev-list", "--parents", "-n1", "HEAD"}).trimmed()).split(' ').size(), 3);
+        QVERIFY(QFileInfo::exists(mine.file("theirs.txt")) && QFileInfo::exists(mine.file("mine.txt")));
+    }
+
+    void pullThatConflictsLeavesTheMergeWaiting()
+    {
+        Cloud cloud;
+        TestRepo mine, theirs;
+        cloud.connect(mine);
+        cloud.connect(theirs);
+        mine.write("a.txt", "base\n");
+        mine.commitAll("base");
+        mine.git({"push", "-q", "-u", "origin", "main"});
+        theirs.git({"pull", "-q", "origin", "main"});
+        theirs.write("a.txt", "theirs\n");
+        theirs.commitAll("theirs");
+        theirs.git({"push", "-q", "origin", "main"});
+        mine.write("a.txt", "mine\n");
+        mine.commitAll("mine");
+
+        GitCli git(mine.path());
+        const auto result = git.pull(GitPullMode::Merge);
+        QVERIFY(!result);
+        QCOMPARE(result.error().kind, GitErrorKind::MergeConflict);
+        QVERIFY(git.status().value().merging);
+        QVERIFY(git.abortMerge());
+    }
+
+    void pullWithoutAnUpstreamExplainsItself()
+    {
+        TestRepo repo;
+        repo.write("a.txt", "1\n");
+        repo.commitAll("one");
+        GitCli git(repo.path());
+        const auto result = git.pull(GitPullMode::FastForwardOnly);
+        QVERIFY(!result);
+        QVERIFY2(result.error().message.contains("does not track"), qPrintable(result.error().message));
+    }
+
+    void pushPublishesABranchAndRemembersIt()
+    {
+        Cloud cloud;
+        TestRepo mine;
+        cloud.connect(mine);
+        mine.write("a.txt", "1\n");
+        mine.commitAll("one");
+        GitCli git(mine.path());
+
+        const auto result = git.push("origin", "main", "main", true, false);
+        QVERIFY2(result, qPrintable(result ? "" : result.error().stderrText));
+        QCOMPARE(QString(cloud.bare.git({"rev-parse", "main"})), QString(mine.git({"rev-parse", "HEAD"})));
+        const auto list = git.branches();
+        for (const GitBranch &b : list.value()) {
+            if (b.name == "main") {
+                QCOMPARE(b.upstream, QString("origin/main"));
+                QCOMPARE(b.upstreamRemote, QString("origin"));
+                QCOMPARE(b.upstreamBranch, QString("main"));
+            }
+        }
+
+        // A different name on the remote, and the tracking follows it.
+        QVERIFY(git.createBranch("work", "", true));
+        mine.write("b.txt", "b\n");
+        mine.commitAll("work");
+        QVERIFY(git.push("origin", "work", "feature/x", true, false));
+        QVERIFY(!cloud.bare.git({"rev-parse", "--verify", "-q", "feature/x"}).isEmpty());
+        const auto afterWork = git.branches();
+        QVERIFY(afterWork);
+        for (const GitBranch &b : afterWork.value()) {
+            if (b.name == "work") {
+                QCOMPARE(b.upstreamRemote, QString("origin"));
+                QCOMPARE(b.upstreamBranch, QString("feature/x"));
+            }
+        }
+    }
+
+    void pushIsRejectedWhenTheRemoteMovedOn()
+    {
+        Cloud cloud;
+        TestRepo mine, theirs;
+        cloud.connect(mine);
+        cloud.connect(theirs);
+        mine.write("a.txt", "1\n");
+        mine.commitAll("one");
+        mine.git({"push", "-q", "-u", "origin", "main"});
+        theirs.git({"pull", "-q", "origin", "main"});
+        theirs.write("t.txt", "t\n");
+        theirs.commitAll("theirs");
+        theirs.git({"push", "-q", "origin", "main"});
+        mine.write("m.txt", "m\n");
+        mine.commitAll("mine");
+
+        GitCli git(mine.path());
+        const auto rejected = git.push("origin", "main", "main", false, false);
+        QVERIFY(!rejected);
+        QCOMPARE(rejected.error().kind, GitErrorKind::PushRejected);
+
+        // The lease stops a forced push too, because we never fetched what they pushed.
+        const auto stale = git.push("origin", "main", "main", false, true);
+        QVERIFY(!stale);
+        QCOMPARE(stale.error().kind, GitErrorKind::PushRejected);
+        QCOMPARE(QString(cloud.bare.git({"log", "-1", "--format=%s", "main"}).trimmed()), QString("theirs"));
+    }
+
+    void forceWithLeaseOverwritesWhatWeHaveSeen()
+    {
+        Cloud cloud;
+        TestRepo mine;
+        cloud.connect(mine);
+        mine.write("a.txt", "1\n");
+        mine.commitAll("one");
+        mine.git({"push", "-q", "-u", "origin", "main"});
+        mine.git({"commit", "-q", "--amend", "-m", "one, reworded"});
+
+        GitCli git(mine.path());
+        QVERIFY(!git.push("origin", "main", "main", false, false)); // plain push cannot
+        const auto result = git.push("origin", "main", "main", false, true);
+        QVERIFY2(result, qPrintable(result ? "" : result.error().stderrText));
+        QCOMPARE(QString(cloud.bare.git({"log", "-1", "--format=%s", "main"}).trimmed()), QString("one, reworded"));
+    }
+
+    void pushChecksNamesAndRemotes()
+    {
+        Cloud cloud;
+        TestRepo mine;
+        cloud.connect(mine);
+        mine.write("a.txt", "1\n");
+        mine.commitAll("one");
+        GitCli git(mine.path());
+        QVERIFY(!git.push("--all", "main", "main", false, false));
+        QVERIFY(!git.push("", "main", "main", false, false));
+        QVERIFY(!git.push("origin", "--delete", "main", false, false));
+        QVERIFY(!git.push("origin", "main", "a..b", false, false));
+        QVERIFY(!git.push("nowhere", "main", "main", false, false));
+        QVERIFY(!git.push("origin", "no-such-branch", "main", false, false));
+        QVERIFY(cloud.bare.git({"rev-parse", "--verify", "-q", "main"}).isEmpty());
+    }
+
+    void failuresAreToldApart()
+    {
+        struct Case {
+            const char *stderrText;
+            GitErrorKind kind;
+        };
+        const Case cases[] = {
+            {"fatal: Authentication failed for 'https://example.com/x.git/'", GitErrorKind::AuthFailed},
+            {"fatal: could not read Username for 'https://example.com': terminal prompts disabled", GitErrorKind::AuthFailed},
+            {"git@example.com: Permission denied (publickey).\nfatal: Could not read from remote repository.", GitErrorKind::AuthFailed},
+            {"Host key verification failed.", GitErrorKind::AuthFailed},
+            {" ! [rejected]        main -> main (fetch first)\nerror: failed to push some refs to 'x'", GitErrorKind::PushRejected},
+            {" ! [rejected]        main -> main (stale info)", GitErrorKind::PushRejected},
+            {"fatal: Not possible to fast-forward, aborting.", GitErrorKind::NotFastForward},
+            {"fatal: repository 'x' does not exist", GitErrorKind::CommandFailed},
+        };
+        TestRepo repo; // the fake answers every call, including the one that finds the root
+        for (const Case &c : cases) {
+            FakeGit fake(QString("echo '%1' >&2\nexit 128").arg(QString(c.stderrText).replace("'", "'\\''")));
+            GitCli git(repo.path(), fake.path());
+            const auto result = git.fetch("");
+            QVERIFY(!result);
+            QCOMPARE(result.error().kind, c.kind);
+        }
+    }
+
+    void askpassIsOfferedToGitAndNeverLeaksFromTheEnvironment()
+    {
+        TestRepo repo;
+        qputenv("GIT_ASKPASS", "/evil/askpass");
+        FakeGit fake("echo \"A=$GIT_ASKPASS S=$SSH_ASKPASS R=$SSH_ASKPASS_REQUIRE P=$PANIC_ASKPASS_SOCKET T=$GIT_TERMINAL_PROMPT\" >&2\nexit 1");
+        GitCli git(repo.path(), fake.path());
+        git.setAskpass("/opt/panic-askpass", "/run/user/1/sock");
+        const QString text = git.fetch("").error().stderrText;
+        QVERIFY2(text.contains("A=/opt/panic-askpass S=/opt/panic-askpass R=force P=/run/user/1/sock T=0"), qPrintable(text));
+        qunsetenv("GIT_ASKPASS");
+
+        GitCli plain(repo.path(), fake.path()); // without it, no askpass is set at all
+        const QString none = plain.fetch("").error().stderrText;
+        QVERIFY2(!none.contains("panic-askpass"), qPrintable(none));
+    }
+
+    void fetchCancelledBeforeItStartsDoesNothing()
+    {
+        TestRepo repo;
+        std::stop_source source;
+        source.request_stop();
+        GitCli git(repo.path());
+        const auto result = git.fetch("", source.get_token());
+        QVERIFY(!result);
+        QCOMPARE(result.error().kind, GitErrorKind::Cancelled);
     }
 
     void workTreeDirectoriesSkipIgnored()

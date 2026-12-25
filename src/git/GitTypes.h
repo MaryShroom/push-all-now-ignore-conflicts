@@ -19,6 +19,9 @@ enum class GitErrorKind {
     Cancelled,
     IdentityMissing, // git does not know user.name or user.email
     MergeConflict,   // a merge stopped on conflicts; the repository is now mid-merge
+    AuthFailed,      // the remote refused our credentials, or none were given
+    PushRejected,    // the remote has commits we lack (or the force-push lease was stale)
+    NotFastForward,  // a fast-forward-only pull or merge cannot be done
 };
 
 struct GitError {
@@ -113,10 +116,26 @@ struct GitBranch {
     int ahead = 0;
     int behind = 0;
     bool upstreamGone = false; // the upstream branch was deleted on the remote
+    QString upstreamRemote; // local branches: the remote it tracks, e.g. "origin"
+    QString upstreamBranch; // ...and the branch's name there, e.g. "main"
     QString oid;      // abbreviated commit id
     QString subject;  // first line of the latest commit message
 
     bool operator==(const GitBranch &) const = default;
+};
+
+// A configured remote. Passwords inside the URLs are never kept.
+struct GitRemote {
+    QString name;
+    QString fetchUrl;
+    QString pushUrl;
+
+    bool operator==(const GitRemote &) const = default;
+};
+
+enum class GitPullMode {
+    FastForwardOnly, // stop when the branches have diverged
+    Merge,           // make a merge commit when they have
 };
 
 enum class GitMergeMode {

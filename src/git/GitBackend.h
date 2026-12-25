@@ -104,4 +104,28 @@ public:
     // The message git prepared for the merge in progress, or empty when there
     // is none.
     virtual GitResult<QString> mergeMessage(std::stop_token stop = {}) = 0;
+
+    // ---- remotes ----
+
+    virtual GitResult<QList<GitRemote>> remotes(std::stop_token stop = {}) = 0;
+
+    // Adds a remote. Does not contact it.
+    virtual GitResult<GitOutput> addRemote(const QString &name, const QString &url,
+                                           std::stop_token stop = {}) = 0;
+
+    // Downloads from one remote, or from all of them when `remote` is empty,
+    // and forgets remote branches that were deleted there. Changes no local branch.
+    virtual GitResult<GitOutput> fetch(const QString &remote, std::stop_token stop = {}) = 0;
+
+    // Fetches what the current branch tracks, then merges it in. Can fail with
+    // NotFastForward (FastForwardOnly) or MergeConflict (Merge). Cancelling
+    // stops the download, never the merge.
+    virtual GitResult<GitOutput> pull(GitPullMode mode, std::stop_token stop = {}) = 0;
+
+    // Sends local branch `localBranch` to `remoteBranch` on `remote`. With
+    // setUpstream the local branch then tracks it. forceWithLease overwrites
+    // the remote branch, but only if it is where our last fetch saw it.
+    virtual GitResult<GitOutput> push(const QString &remote, const QString &localBranch,
+                                      const QString &remoteBranch, bool setUpstream,
+                                      bool forceWithLease, std::stop_token stop = {}) = 0;
 };

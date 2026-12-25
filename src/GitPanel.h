@@ -7,6 +7,7 @@
 
 #include <optional>
 
+class QAction;
 class QLabel;
 class QPushButton;
 class QMenu;
@@ -27,6 +28,10 @@ public:
     void showMessage(const QString &text);
     void showStatus(const GitStatus &status);
 
+    // While a fetch, pull or push runs, `what` is shown ("Fetching...") with a
+    // Cancel button and the other buttons are off. An empty text ends it.
+    void setBusy(const QString &what);
+
 signals:
     // The user picked a file to look at.
     void diffRequested(const GitDiffTarget &target);
@@ -40,6 +45,12 @@ signals:
 
     // The branch name was clicked.
     void branchesRequested();
+    // The remote buttons. Push with lease overwrites the remote branch (the
+    // menu entry): the window asks first.
+    void fetchRequested();
+    void pullRequested();
+    void pushRequested(bool forceWithLease);
+    void cancelRemoteRequested();
     // "Abort merge" was clicked while a merge waits to be finished.
     void abortMergeRequested();
 
@@ -59,6 +70,7 @@ private:
     void emitTarget(const QTreeWidgetItem *item);
     void rebuild(const GitStatus &status);
     void showList(bool list);
+    void updateSync();
     static QString branchText(const GitBranchInfo &branch);
 
     QPushButton *m_branch = nullptr; // shows the branch, opens the branch list
@@ -66,6 +78,14 @@ private:
     QLabel *m_mergeText = nullptr;
     QLabel *m_message = nullptr;
     QTreeWidget *m_tree = nullptr;
+    QWidget *m_sync = nullptr; // Fetch, Pull, Push
+    QToolButton *m_fetchButton = nullptr;
+    QToolButton *m_pullButton = nullptr;
+    QToolButton *m_pushButton = nullptr;
+    QAction *m_forcePush = nullptr;
+    QPushButton *m_cancelRemote = nullptr;
+    QLabel *m_busyText = nullptr;
+    QString m_busy;
     QWidget *m_buttons = nullptr;
     QToolButton *m_stageButton = nullptr;
     QToolButton *m_unstageButton = nullptr;

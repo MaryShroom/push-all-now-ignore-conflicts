@@ -11,7 +11,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 set(CMAKE_AUTOMOC ON)
 
-find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets)
+find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Network)
 find_package(Qt6 6.4 QUIET OPTIONAL_COMPONENTS Test)
 
 # The text buffer: a rope with undo and change notifications. No Qt at all.
@@ -59,6 +59,18 @@ add_library(panic_editor STATIC
 target_include_directories(panic_editor PUBLIC src)
 target_link_libraries(panic_editor PUBLIC Qt6::Widgets panic_text)
 
+# How git asks for passwords without a terminal: a server in the IDE, and the
+# small program git runs to reach it.
+add_library(panic_askpass STATIC
+    src/Askpass.cpp
+    src/Askpass.h
+)
+target_include_directories(panic_askpass PUBLIC src)
+target_link_libraries(panic_askpass PUBLIC Qt6::Core Qt6::Network)
+
+add_executable(panic-askpass src/askpass_main.cpp)
+target_link_libraries(panic-askpass PRIVATE panic_askpass)
+
 # The git panel and the diff view: widgets that show what git reports.
 add_library(panic_gitui STATIC
     src/BranchDialog.cpp
@@ -69,6 +81,8 @@ add_library(panic_gitui STATIC
     src/DiffView.h
     src/GitPanel.cpp
     src/GitPanel.h
+    src/RemoteDialogs.cpp
+    src/RemoteDialogs.h
 )
 target_include_directories(panic_gitui PUBLIC src)
 target_link_libraries(panic_gitui PUBLIC panic_editor panic_git Qt6::Widgets)
@@ -79,7 +93,9 @@ add_executable(panic
     src/MainWindow.h
 )
 
+add_dependencies(panic panic-askpass)
 target_link_libraries(panic PRIVATE
+    panic_askpass
     panic_gitui
     panic_editor
     panic_git
@@ -92,12 +108,14 @@ if(MSVC)
     target_compile_options(panic_git PRIVATE /W4)
     target_compile_options(panic_gitui PRIVATE /W4)
     target_compile_options(panic PRIVATE /W4)
+    target_compile_options(panic_askpass PRIVATE /W4)
 else()
     target_compile_options(panic_editor PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_options(panic_text PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_options(panic_git PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_options(panic_gitui PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_options(panic PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_options(panic_askpass PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
 # Tests build with the app when Qt Test is installed. Run them with ctest.

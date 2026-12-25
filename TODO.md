@@ -69,14 +69,17 @@ Optional track, not decided yet. Does not block Stages 2 to 6. Weigh it against:
 - [x] Merge in progress banner, conflicts listed, abort, finish by committing with git's prepared message
 
 ## Stage 7: Remotes (fetch, pull, push)
-- [ ] Remotes list (`git remote`), default remote per branch
-- [ ] Fetch (all remotes, or one), with progress and cancel
-- [ ] Pull: fast-forward only, or merge; stop clearly on conflicts (reuses the merge banner)
-- [ ] Push the current branch; set upstream on first push (`-u`)
-- [ ] Force push only as `--force-with-lease`, behind a confirmation (amended commits)
-- [ ] Credentials: SSH keys and credential helpers work; in-app dialog for password prompts (git prompts are off)
-- [ ] Show ahead/behind per remote branch, refresh after fetch
-- [ ] Tests against local bare repositories
+- [x] Remotes list (`git remote`), shown when publishing; add a remote from the Publish dialog
+- [x] Fetch (all remotes), with a busy label and Cancel (no percentage: git prints none without a terminal)
+- [x] Pull: fast-forward only, and when branches diverged offer a merge; stops on conflicts (reuses the merge banner)
+- [x] Push the current branch; Publish sets the upstream on first push
+- [x] Force push only as `--force-with-lease`, behind a confirmation (amended commits)
+- [x] Credentials: SSH keys and credential helpers work; password, passphrase and host-key questions open a dialog (`panic-askpass`)
+- [x] Ahead/behind on the Pull and Push buttons, refreshed after fetch
+- [x] Tests against local bare repositories
+- [ ] Ahead/behind for every remote branch in the branch list
+- [ ] Remove or rename a remote; edit its address
+- [ ] Fetch and push of tags
 
 ## Later
 - [ ] Commit graph (lazy-loaded pages, custom-painted lanes; consider libgit2 or `git cat-file --batch`)

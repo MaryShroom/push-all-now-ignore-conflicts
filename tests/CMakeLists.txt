@@ -43,3 +43,12 @@ set_tests_properties(tst_CommitPanel PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=off
 panic_add_test(tst_BranchDialog)
 target_link_libraries(tst_BranchDialog PRIVATE panic_gitui)
 set_tests_properties(tst_BranchDialog PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+panic_add_test(tst_Askpass)
+target_link_libraries(tst_Askpass PRIVATE panic_askpass)
+add_dependencies(tst_Askpass panic-askpass)
+target_compile_definitions(tst_Askpass PRIVATE PANIC_ASKPASS_PATH="$<TARGET_FILE:panic-askpass>")
+
+panic_add_test(tst_RemoteDialogs)
+target_link_libraries(tst_RemoteDialogs PRIVATE panic_gitui)
+set_tests_properties(tst_RemoteDialogs PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

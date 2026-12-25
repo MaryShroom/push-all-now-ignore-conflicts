@@ -4,12 +4,14 @@
 #include <QMainWindow>
 #include <QString>
 
+#include "git/GitJobRunner.h"
 #include "git/GitTypes.h"
 
 #include <functional>
 #include <optional>
 #include <stop_token>
 
+class AskpassServer;
 class CommitPanel;
 class DiffView;
 class GitBackend;
@@ -61,9 +63,19 @@ private:
     // True when the user accepts going on although tracked files have changes.
     bool confirmDirtyTree(const QString &action);
     // Runs a branch or merge command and reports how it went in the commit panel.
-    void runBranchCommand(const QString &heading,
-                          std::function<GitResult<GitOutput>(GitBackend &, std::stop_token)> work,
-                          std::function<void(const GitResult<GitOutput> &)> after = {});
+    GitJob runBranchCommand(const QString &heading,
+                            std::function<GitResult<GitOutput>(GitBackend &, std::stop_token)> work,
+                            std::function<void(const GitResult<GitOutput> &)> after = {},
+                            const QString &noOutput = QString());
+    // A command that talks to a remote: one at a time, with a Cancel button.
+    void runRemote(const QString &busyText, const QString &heading,
+                   std::function<GitResult<GitOutput>(GitBackend &, std::stop_token)> work,
+                   std::function<void(const GitResult<GitOutput> &)> after = {},
+                   const QString &noOutput = QString());
+    void fetchRemotes();
+    void pullBranch(GitPullMode mode);
+    void pushBranch(bool forceWithLease);
+    void startAskpass();
     void deleteBranch(const QString &name);
     void abortMerge();
     bool confirmDiscard(const QString &what, const QString &detail);
@@ -104,4 +116,7 @@ private:
     DiffView *m_diffView = nullptr; // one tab, reused for whichever file is picked
     RepoSession *m_session = nullptr;
     GitStatus m_lastStatus;
+    AskpassServer *m_askpass = nullptr;
+    GitJob m_remoteJob;
+    bool m_remoteBusy = false;
 };

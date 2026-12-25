@@ -1,16 +1,19 @@
 #include "MainWindow.h"
 
+#include "Askpass.h"
 #include "BranchDialog.h"
 #include "Editor.h"
 #include "CommitPanel.h"
 #include "DiffView.h"
 #include "GitPanel.h"
+#include "RemoteDialogs.h"
 #include "git/GitCli.h"
 #include "git/RepoSession.h"
 
 #include <QAction>
 #include <QCheckBox>
 #include <QCloseEvent>
+#include <QCoreApplication>
 #include <QDialog>
 #include <QDateTime>
 #include <QDir>
@@ -21,6 +24,7 @@
 #include <QDialogButtonBox>
 #include <QFileSystemModel>
 #include <QFormLayout>
+#include <QInputDialog>
 #include <QKeySequence>
 #include <QLabel>
 #include <QLineEdit>
@@ -140,7 +144,14 @@ void MainWindow::startRepoSession()
     closeDiffTab(); // it reads through the old session's runner
     // Dropping the old session cancels its running git command and stops watching.
     delete m_session;
-    m_session = new RepoSession(std::make_unique<GitCli>(m_rootPath), this);
+    auto cli = std::make_unique<GitCli>(m_rootPath);
+    startAskpass();
+    if (m_askpass && m_askpass->socketPath().size() > 0) {
+        const QString helper = QCoreApplication::applicationDirPath() + QStringLiteral("/panic-askpass");
+        if (QFileInfo(helper).isExecutable())
+            cli->setAskpass(helper, m_askpass->socketPath());
+    }
+    m_session = new RepoSession(std::move(cli), this);
 
     connect(m_session, &RepoSession::notARepository, this, [this] {
         m_gitPanel->showMessage("Not a git repository");
@@ -535,35 +546,208 @@ bool MainWindow::confirmDirtyTree(const QString &action)
     return box.clickedButton() == go;
 }
 
-void MainWindow::runBranchCommand(const QString &heading,
-                                  std::function<GitResult<GitOutput>(GitBackend &, std::stop_token)> work,
-                                  std::function<void(const GitResult<GitOutput> &)> after)
+GitJob MainWindow::runBranchCommand(const QString &heading,
+                                    std::function<GitResult<GitOutput>(GitBackend &, std::stop_token)> work,
+                                    std::function<void(const GitResult<GitOutput> &)> after,
+                                    const QString &noOutput)
 {
     if (!m_session || !m_session->runner())
-        return;
-    m_session->runner()->submit(std::move(work), this,
-                                [this, heading, after = std::move(after)](GitResult<GitOutput> result) {
+        return {};
+    return m_session->runner()->submit(std::move(work), this,
+                                [this, heading, noOutput, after = std::move(after)](GitResult<GitOutput> result) {
         if (result) {
             const GitOutput &out = result.value();
             QString details = out.stdoutText.trimmed();
             if (!out.stderrText.trimmed().isEmpty())
                 details += (details.isEmpty() ? QString() : QStringLiteral("\n")) + out.stderrText.trimmed();
+            if (details.isEmpty())
+                details = noOutput;
             m_commitPanel->showResult(true, heading, details);
             statusBar()->showMessage(heading, 5000);
-        } else if (result.error().kind != GitErrorKind::Cancelled) {
+        } else if (result.error().kind == GitErrorKind::Cancelled) {
+            statusBar()->showMessage(QStringLiteral("Cancelled"), 5000);
+        } else {
             const GitError &error = result.error();
-            const QString details = error.stderrText.trimmed().isEmpty() ? error.message : error.stderrText.trimmed();
-            if (error.kind == GitErrorKind::MergeConflict)
-                m_commitPanel->showResult(false, QStringLiteral("Merge stopped on conflicts"),
-                                          details + QStringLiteral("\n\nFix the files under Merge Conflicts, stage them and commit, or abort the merge."));
-            else
-                m_commitPanel->showResult(false, heading + QStringLiteral(" failed"), details);
+            QString details = error.stderrText.trimmed().isEmpty() ? error.message : error.stderrText.trimmed();
+            QString title = heading + QStringLiteral(" failed");
+            switch (error.kind) {
+            case GitErrorKind::MergeConflict:
+                title = QStringLiteral("Merge stopped on conflicts");
+                details += QStringLiteral("\n\nFix the files under Merge Conflicts, stage them and commit, or abort the merge.");
+                break;
+            case GitErrorKind::AuthFailed:
+                details += QStringLiteral("\n\nThe remote did not accept the sign-in. Check your SSH key or password and try again.");
+                break;
+            case GitErrorKind::PushRejected:
+                details += QStringLiteral("\n\nThe remote has commits you do not have. Pull first. "
+                                          "If you rewrote commits on purpose, use the arrow next to Push: Force push (with lease).");
+                break;
+            case GitErrorKind::NotFastForward:
+                details += QStringLiteral("\n\nYour branch and the remote branch have both moved on.");
+                break;
+            default:
+                break;
+            }
+            m_commitPanel->showResult(false, title, details);
         }
         if (after)
             after(result);
         if (m_session)
             m_session->refresh();
     });
+}
+
+void MainWindow::runRemote(const QString &busyText, const QString &heading,
+                           std::function<GitResult<GitOutput>(GitBackend &, std::stop_token)> work,
+                           std::function<void(const GitResult<GitOutput> &)> after, const QString &noOutput)
+{
+    if (m_remoteBusy || !m_session || !m_session->runner())
+        return;
+    m_remoteBusy = true;
+    m_gitPanel->setBusy(busyText);
+    m_remoteJob = runBranchCommand(
+        heading, std::move(work),
+        [this, after = std::move(after)](const GitResult<GitOutput> &result) {
+            m_remoteBusy = false;
+            m_remoteJob = GitJob();
+            m_gitPanel->setBusy(QString());
+            if (after)
+                after(result);
+        },
+        noOutput);
+}
+
+void MainWindow::fetchRemotes()
+{
+    runRemote(QStringLiteral("Fetching\u2026"), QStringLiteral("Fetched"),
+              [](GitBackend &git, std::stop_token stop) { return git.fetch(QString(), stop); }, {},
+              QStringLiteral("Nothing new on the remotes."));
+}
+
+void MainWindow::pullBranch(GitPullMode mode)
+{
+    runRemote(
+        QStringLiteral("Pulling\u2026"), QStringLiteral("Pulled"),
+        [mode](GitBackend &git, std::stop_token stop) { return git.pull(mode, stop); },
+        [this, mode](const GitResult<GitOutput> &result) {
+            if (result || mode != GitPullMode::FastForwardOnly || result.error().kind != GitErrorKind::NotFastForward)
+                return;
+            QMessageBox box(QMessageBox::Question, QStringLiteral("Merge the remote changes?"),
+                            QStringLiteral("Your branch and the remote branch each have commits the other lacks, "
+                                           "so a pull cannot just move forward.\n\n"
+                                           "Merge the remote branch into yours? This makes a merge commit."),
+                            QMessageBox::NoButton, this);
+            QPushButton *merge = box.addButton(QStringLiteral("Merge"), QMessageBox::AcceptRole);
+            box.addButton(QMessageBox::Cancel);
+            box.setDefaultButton(QMessageBox::Cancel);
+            box.exec();
+            if (box.clickedButton() == merge)
+                pullBranch(GitPullMode::Merge);
+        });
+}
+
+void MainWindow::pushBranch(bool forceWithLease)
+{
+    if (m_remoteBusy || !m_session || !m_session->runner())
+        return;
+    struct Plan {
+        QList<GitBranch> branches;
+        QList<GitRemote> remotes;
+    };
+    m_session->runner()->submit(
+        [](GitBackend &git, std::stop_token stop) -> GitResult<Plan> {
+            GitResult<QList<GitBranch>> branches = git.branches(stop);
+            if (!branches)
+                return branches.error();
+            GitResult<QList<GitRemote>> remotes = git.remotes(stop);
+            if (!remotes)
+                return remotes.error();
+            return Plan{branches.value(), remotes.value()};
+        },
+        this,
+        [this, forceWithLease](GitResult<Plan> plan) {
+            if (!plan) {
+                if (plan.error().kind != GitErrorKind::Cancelled)
+                    statusBar()->showMessage(QStringLiteral("Could not read the branches: %1").arg(plan.error().message), 8000);
+                return;
+            }
+            const GitBranch *current = nullptr;
+            for (const GitBranch &b : plan.value().branches) {
+                if (b.current && !b.remote)
+                    current = &b;
+            }
+            if (!current) {
+                statusBar()->showMessage(QStringLiteral("Switch to a branch first: there is nothing to push from a detached HEAD"), 8000);
+                return;
+            }
+            const QString name = current->name;
+
+            if (current->upstream.isEmpty()) {
+                PublishDialog dialog(name, plan.value().remotes, this);
+                if (dialog.exec() != QDialog::Accepted)
+                    return;
+                const QString remote = dialog.remote();
+                const QString url = dialog.newRemoteUrl();
+                runRemote(QStringLiteral("Publishing\u2026"), QStringLiteral("Published %1").arg(name),
+                          [remote, url, name](GitBackend &git, std::stop_token stop) -> GitResult<GitOutput> {
+                              if (!url.isEmpty()) {
+                                  GitResult<GitOutput> added = git.addRemote(remote, url, stop);
+                                  if (!added)
+                                      return added;
+                              }
+                              return git.push(remote, name, name, true, false, stop);
+                          });
+                return;
+            }
+            if (current->upstreamRemote.isEmpty() || current->upstreamRemote == QLatin1String(".")) {
+                statusBar()->showMessage(QStringLiteral("%1 follows a local branch, not a remote one").arg(name), 8000);
+                return;
+            }
+            const QString remote = current->upstreamRemote;
+            const QString target = current->upstreamBranch.isEmpty() ? name : current->upstreamBranch;
+            if (forceWithLease) {
+                QMessageBox box(QMessageBox::Warning, QStringLiteral("Force push %1?").arg(name),
+                                QStringLiteral("This replaces %1/%2 with your %3.\n"
+                                               "Commits that are only there will be lost for anyone who has not fetched them.\n\n"
+                                               "Git refuses if somebody pushed since your last fetch.")
+                                    .arg(remote, target, name),
+                                QMessageBox::NoButton, this);
+                QPushButton *force = box.addButton(QStringLiteral("Force push"), QMessageBox::DestructiveRole);
+                box.addButton(QMessageBox::Cancel);
+                box.setDefaultButton(QMessageBox::Cancel);
+                box.exec();
+                if (box.clickedButton() != force)
+                    return;
+            }
+            runRemote(QStringLiteral("Pushing\u2026"), forceWithLease ? QStringLiteral("Force pushed %1").arg(name)
+                                                                      : QStringLiteral("Pushed %1").arg(name),
+                      [remote, name, target, forceWithLease](GitBackend &git, std::stop_token stop) {
+                          return git.push(remote, name, target, false, forceWithLease, stop);
+                      });
+        });
+}
+
+void MainWindow::startAskpass()
+{
+    if (m_askpass)
+        return;
+    m_askpass = new AskpassServer(this);
+    m_askpass->setHandler([this](const QString &prompt) -> std::optional<QString> {
+        if (askpass::isYesNoPrompt(prompt)) {
+            const auto answer = QMessageBox::question(this, QStringLiteral("Unknown remote computer"), prompt,
+                                                      QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+            return answer == QMessageBox::Yes ? QStringLiteral("yes") : QStringLiteral("no");
+        }
+        bool ok = false;
+        const QString text = QInputDialog::getText(
+            this, QStringLiteral("Git needs you to sign in"), prompt,
+            askpass::isSecretPrompt(prompt) ? QLineEdit::Password : QLineEdit::Normal, QString(), &ok);
+        return ok ? std::optional<QString>(text) : std::nullopt;
+    });
+    if (!m_askpass->start()) {
+        delete m_askpass; // git then fails with a sign-in error instead of asking
+        m_askpass = nullptr;
+    }
 }
 
 void MainWindow::openBranches()
@@ -866,6 +1050,10 @@ void MainWindow::createGitPanel()
     });
     connect(m_gitPanel, &GitPanel::branchesRequested, this, [this] { openBranches(); });
     connect(m_gitPanel, &GitPanel::abortMergeRequested, this, [this] { abortMerge(); });
+    connect(m_gitPanel, &GitPanel::fetchRequested, this, [this] { fetchRemotes(); });
+    connect(m_gitPanel, &GitPanel::pullRequested, this, [this] { pullBranch(GitPullMode::FastForwardOnly); });
+    connect(m_gitPanel, &GitPanel::pushRequested, this, [this](bool force) { pushBranch(force); });
+    connect(m_gitPanel, &GitPanel::cancelRemoteRequested, this, [this] { m_remoteJob.cancel(); });
 
     auto *gitColumn = new QWidget(this);
     auto *column = new QVBoxLayout(gitColumn);
