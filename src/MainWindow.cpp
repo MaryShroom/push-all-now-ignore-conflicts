@@ -32,6 +32,7 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QPointer>
 #include <QPushButton>
 #include <QSaveFile>
 #include <QStatusBar>
@@ -833,6 +834,151 @@ void MainWindow::pushToRemotes(bool useRemembered)
         });
 }
 
+bool MainWindow::confirmAction(const QString &title, const QString &detail, const QString &button)
+{
+    QMessageBox box(QMessageBox::Warning, title, detail, QMessageBox::NoButton, this);
+    QPushButton *go = box.addButton(button, QMessageBox::DestructiveRole);
+    box.addButton(QMessageBox::Cancel);
+    box.setDefaultButton(QMessageBox::Cancel);
+    box.exec();
+    return box.clickedButton() == go;
+}
+
+void MainWindow::openRemotes()
+{
+    if (!m_session || !m_session->runner())
+        return;
+    m_session->runner()->submit(
+        [](GitBackend &git, std::stop_token stop) { return git.remotes(stop); }, this,
+        [this](GitResult<QList<GitRemote>> result) {
+            if (!result) {
+                if (result.error().kind != GitErrorKind::Cancelled)
+                    statusBar()->showMessage(QStringLiteral("Could not read the remotes: %1").arg(result.error().message), 8000);
+                return;
+            }
+            auto *dialog = new RemotesDialog(result.value(), this);
+            dialog->setAttribute(Qt::WA_DeleteOnClose);
+            QPointer<RemotesDialog> guard(dialog);
+            // After every change: show the list as it is now, and the pick of one-click remotes.
+            auto after = [this, guard](const GitResult<GitOutput> &) {
+                loadRememberedRemotes();
+                if (!m_session || !m_session->runner())
+                    return;
+                m_session->runner()->submit([](GitBackend &git, std::stop_token stop) { return git.remotes(stop); }, this,
+                                            [guard](GitResult<QList<GitRemote>> now) {
+                                                if (guard && now)
+                                                    guard->setRemotes(now.value());
+                                            });
+            };
+            connect(dialog, &RemotesDialog::addRequested, this, [this, after](const QString &name, const QString &url) {
+                runBranchCommand(QStringLiteral("Added remote %1").arg(name),
+                                 [name, url](GitBackend &git, std::stop_token stop) { return git.addRemote(name, url, stop); },
+                                 after);
+            });
+            connect(dialog, &RemotesDialog::renameRequested, this, [this, after](const QString &from, const QString &to) {
+                runBranchCommand(QStringLiteral("Renamed remote %1 to %2").arg(from, to),
+                                 [from, to](GitBackend &git, std::stop_token stop) { return git.renameRemote(from, to, stop); },
+                                 after);
+            });
+            connect(dialog, &RemotesDialog::setUrlRequested, this, [this, after](const QString &name, const QString &url) {
+                runBranchCommand(QStringLiteral("Changed the address of %1").arg(name),
+                                 [name, url](GitBackend &git, std::stop_token stop) { return git.setRemoteUrl(name, url, stop); },
+                                 after);
+            });
+            connect(dialog, &RemotesDialog::removeRequested, this, [this, after](const QString &name) {
+                if (!confirmAction(QStringLiteral("Remove %1?").arg(name),
+                                   QStringLiteral("Git forgets the remote %1 and its remote branches here. "
+                                                  "Nothing is deleted on the server.")
+                                       .arg(name),
+                                   QStringLiteral("Remove")))
+                    return;
+                runBranchCommand(QStringLiteral("Removed remote %1").arg(name),
+                                 [name](GitBackend &git, std::stop_token stop) { return git.removeRemote(name, stop); }, after);
+            });
+            dialog->open();
+        });
+}
+
+void MainWindow::openTags()
+{
+    if (!m_session || !m_session->runner())
+        return;
+    struct Plan {
+        QList<GitTag> tags;
+        QList<GitRemote> remotes;
+    };
+    m_session->runner()->submit(
+        [](GitBackend &git, std::stop_token stop) -> GitResult<Plan> {
+            GitResult<QList<GitTag>> tags = git.tags(stop);
+            if (!tags)
+                return tags.error();
+            GitResult<QList<GitRemote>> remotes = git.remotes(stop);
+            if (!remotes)
+                return remotes.error();
+            return Plan{tags.value(), remotes.value()};
+        },
+        this,
+        [this](GitResult<Plan> plan) {
+            if (!plan) {
+                if (plan.error().kind != GitErrorKind::Cancelled)
+                    statusBar()->showMessage(QStringLiteral("Could not read the tags: %1").arg(plan.error().message), 8000);
+                return;
+            }
+            auto *dialog = new TagsDialog(plan.value().tags, plan.value().remotes, this);
+            dialog->setAttribute(Qt::WA_DeleteOnClose);
+            QPointer<TagsDialog> guard(dialog);
+            auto after = [this, guard](const GitResult<GitOutput> &) {
+                if (!m_session || !m_session->runner())
+                    return;
+                m_session->runner()->submit([](GitBackend &git, std::stop_token stop) { return git.tags(stop); }, this,
+                                            [guard](GitResult<QList<GitTag>> now) {
+                                                if (guard && now)
+                                                    guard->setTags(now.value());
+                                            });
+            };
+            connect(dialog, &TagsDialog::createRequested, this, [this, after](const QString &name, const QString &message) {
+                runBranchCommand(QStringLiteral("Created tag %1").arg(name),
+                                 [name, message](GitBackend &git, std::stop_token stop) {
+                                     return git.createTag(name, message, QString(), stop);
+                                 },
+                                 after);
+            });
+            connect(dialog, &TagsDialog::deleteRequested, this, [this, after](const QString &name) {
+                if (!confirmAction(QStringLiteral("Delete tag %1?").arg(name),
+                                   QStringLiteral("The tag %1 is removed here. Copies on remotes stay.").arg(name),
+                                   QStringLiteral("Delete")))
+                    return;
+                runBranchCommand(QStringLiteral("Deleted tag %1").arg(name),
+                                 [name](GitBackend &git, std::stop_token stop) { return git.deleteTag(name, stop); }, after);
+            });
+            // Talking to a remote can take a while: close the dialog so the Cancel button is reachable.
+            connect(dialog, &TagsDialog::pushRequested, this, [this, guard](const QString &remote, const QString &tag) {
+                if (m_remoteBusy) {
+                    statusBar()->showMessage(QStringLiteral("Another remote command is still running"), 5000);
+                    return;
+                }
+                runRemote(QStringLiteral("Pushing tags\u2026"),
+                          tag.isEmpty() ? QStringLiteral("Pushed all tags to %1").arg(remote)
+                                        : QStringLiteral("Pushed tag %1 to %2").arg(tag, remote),
+                          [remote, tag](GitBackend &git, std::stop_token stop) { return git.pushTags(remote, tag, stop); });
+                if (guard)
+                    guard->accept();
+            });
+            connect(dialog, &TagsDialog::fetchRequested, this, [this, guard](const QString &remote) {
+                if (m_remoteBusy) {
+                    statusBar()->showMessage(QStringLiteral("Another remote command is still running"), 5000);
+                    return;
+                }
+                runRemote(QStringLiteral("Fetching tags\u2026"), QStringLiteral("Fetched tags from %1").arg(remote),
+                          [remote](GitBackend &git, std::stop_token stop) { return git.fetchTags(remote, stop); }, {},
+                          QStringLiteral("No new tags."));
+                if (guard)
+                    guard->accept();
+            });
+            dialog->open();
+        });
+}
+
 void MainWindow::loadRememberedRemotes()
 {
     m_gitPanel->setQuickPushRemotes({});
@@ -1170,6 +1316,8 @@ void MainWindow::createGitPanel()
     connect(m_gitPanel, &GitPanel::branchesRequested, this, [this] { openBranches(); });
     connect(m_gitPanel, &GitPanel::abortMergeRequested, this, [this] { abortMerge(); });
     connect(m_gitPanel, &GitPanel::fetchRequested, this, [this] { fetchRemotes(); });
+    connect(m_gitPanel, &GitPanel::remotesRequested, this, [this] { openRemotes(); });
+    connect(m_gitPanel, &GitPanel::tagsRequested, this, [this] { openTags(); });
     connect(m_gitPanel, &GitPanel::pullRequested, this, [this] { pullBranch(GitPullMode::FastForwardOnly); });
     connect(m_gitPanel, &GitPanel::pushToRemotesRequested, this, [this] { pushToRemotes(false); });
     connect(m_gitPanel, &GitPanel::pushToRememberedRequested, this, [this] { pushToRemotes(true); });

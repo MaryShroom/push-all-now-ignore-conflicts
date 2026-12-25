@@ -161,10 +161,14 @@ void BranchDialog::populate()
         for (int i : indexes) {
             const GitBranch &b = m_branches[i];
             QString text = (b.current ? QStringLiteral("\u25CF ") : QStringLiteral("    ")) + b.name;
-            if (b.ahead)
-                text += QStringLiteral("  \u2191%1").arg(b.ahead);
-            if (b.behind)
-                text += QStringLiteral("  \u2193%1").arg(b.behind);
+            // A local branch shows how it stands against its upstream; a remote branch,
+            // how it stands against the branch we are on (it has no upstream of its own).
+            const int ahead = b.remote ? (b.hasHeadCompare ? b.headAhead : 0) : b.ahead;
+            const int behind = b.remote ? (b.hasHeadCompare ? b.headBehind : 0) : b.behind;
+            if (ahead)
+                text += QStringLiteral("  \u2191%1").arg(ahead);
+            if (behind)
+                text += QStringLiteral("  \u2193%1").arg(behind);
             if (!b.subject.isEmpty())
                 text += QStringLiteral("   \u00B7 %1").arg(b.subject);
             auto *item = new QListWidgetItem(text, m_list);
@@ -225,6 +229,20 @@ bool BranchDialog::select(const QString &name)
 
 void BranchDialog::setFilter(const QString &text) { m_filter->setText(text); }
 
+QString BranchDialog::rowText(const QString &branch) const
+{
+    for (int row = 0; row < m_list->count(); ++row) {
+        if (m_list->item(row)->data(kNameRole).toString() == branch)
+            return m_list->item(row)->text();
+    }
+    return {};
+}
+
+QString BranchDialog::detailsText() const
+{
+    return m_details->text();
+}
+
 int BranchDialog::visibleBranchCount() const
 {
     int count = 0;
@@ -282,6 +300,14 @@ void BranchDialog::updateButtons()
             text += QStringLiteral("  \u2192 %1").arg(b->upstream);
         if (b->upstreamGone)
             text += QStringLiteral(" (gone from the remote)");
+        if (b->remote && b->hasHeadCompare && !m_current.isEmpty()) {
+            auto n = [](int c) { return c == 1 ? QStringLiteral("1 commit") : QStringLiteral("%1 commits").arg(c); };
+            if (!b->headAhead && !b->headBehind)
+                text += QStringLiteral("\\nSame as %1").arg(m_current);
+            else
+                text += QStringLiteral("\\n%1 ahead of and %2 behind %3")
+                            .arg(n(b->headAhead), n(b->headBehind), m_current);
+        }
         if (!b->oid.isEmpty())
             text += QStringLiteral("\\n%1  %2").arg(b->oid, b->subject);
         text.replace(QStringLiteral("\\n"), QStringLiteral("\n"));

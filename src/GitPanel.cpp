@@ -126,6 +126,11 @@ GitPanel::GitPanel(QWidget *parent) : QWidget(parent)
         return button;
     };
     m_fetchButton = makeSync(QStringLiteral("Fetch"), QStringLiteral("Download what is new on the remotes. Changes none of your branches."));
+    m_fetchButton->setPopupMode(QToolButton::MenuButtonPopup);
+    auto *fetchMenu = new QMenu(m_fetchButton);
+    m_manageRemotes = fetchMenu->addAction(QStringLiteral("Remotes\u2026"));
+    m_manageTags = fetchMenu->addAction(QStringLiteral("Tags\u2026"));
+    m_fetchButton->setMenu(fetchMenu);
     m_pullButton = makeSync(QStringLiteral("Pull"), QStringLiteral("Fetch, then bring the remote branch into this one"));
     m_pushButton = makeSync(QStringLiteral("Push"), QStringLiteral("Send this branch to the remote"));
     m_pushButton->setPopupMode(QToolButton::MenuButtonPopup);
@@ -143,6 +148,8 @@ GitPanel::GitPanel(QWidget *parent) : QWidget(parent)
     sync->addStretch(1);
     m_sync->hide();
     connect(m_fetchButton, &QToolButton::clicked, this, [this] { emit fetchRequested(); });
+    connect(m_manageRemotes, &QAction::triggered, this, [this] { emit remotesRequested(); });
+    connect(m_manageTags, &QAction::triggered, this, [this] { emit tagsRequested(); });
     connect(m_pullButton, &QToolButton::clicked, this, [this] { emit pullRequested(); });
     connect(m_pushButton, &QToolButton::clicked, this, [this] { emit pushRequested(false); });
     connect(m_pushRemembered, &QAction::triggered, this, [this] { emit pushToRememberedRequested(); });

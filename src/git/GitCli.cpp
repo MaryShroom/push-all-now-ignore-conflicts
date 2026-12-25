@@ -4,6 +4,7 @@
 #include "GitStatusParser.h"
 
 #include <QFile>
+#include <QRegularExpression>
 #include <QFileInfo>
 #include <QSet>
 
@@ -658,13 +659,16 @@ GitResult<GitOutput> GitCli::commit(const QString &message, bool amend, std::sto
 GitResult<QList<GitBranch>> GitCli::branches(std::stop_token stop)
 {
     // Fields are separated by 0x1f, which cannot occur in a ref name or a subject line.
-    GitResult<Raw> result =
-        exec({QStringLiteral("for-each-ref"),
-              QStringLiteral("--format=%(HEAD)%1f%(refname)%1f%(upstream:short)%1f"
-                             "%(upstream:track,nobracket)%1f%(objectname:short)%1f%(contents:subject)%1f"
-                             "%(upstream:remotename)%1f%(upstream:remoteref)"),
-              QStringLiteral("refs/heads"), QStringLiteral("refs/remotes")},
-             true, nullptr, stop);
+    const QString base = QStringLiteral("--format=%(HEAD)%1f%(refname)%1f%(upstream:short)%1f"
+                                        "%(upstream:track,nobracket)%1f%(objectname:short)%1f%(contents:subject)%1f"
+                                        "%(upstream:remotename)%1f%(upstream:remoteref)");
+    // "ahead-behind" needs git 2.41. Without it, or with no commit to compare to, go without.
+    GitResult<Raw> result = exec({QStringLiteral("for-each-ref"), base + QStringLiteral("%1f%(ahead-behind:HEAD)"),
+                                  QStringLiteral("refs/heads"), QStringLiteral("refs/remotes")},
+                                 true, nullptr, stop);
+    if (!result && result.error().kind != GitErrorKind::Cancelled)
+        result = exec({QStringLiteral("for-each-ref"), base, QStringLiteral("refs/heads"), QStringLiteral("refs/remotes")},
+                      true, nullptr, stop);
     if (!result)
         return result.error();
 
@@ -707,6 +711,19 @@ GitResult<QList<GitBranch>> GitCli::branches(std::stop_token stop)
         const QString headsPrefix = QStringLiteral("refs/heads/");
         if (remoteRef.startsWith(headsPrefix))
             branch.upstreamBranch = remoteRef.mid(headsPrefix.size());
+        if (fields.size() >= 9) { // "3 1": ahead 3, behind 1
+            const QList<QByteArray> counts = fields[8].trimmed().split(' ');
+            bool okAhead = false, okBehind = false;
+            if (counts.size() == 2) {
+                const int a = counts[0].toInt(&okAhead);
+                const int b = counts[1].toInt(&okBehind);
+                if (okAhead && okBehind) {
+                    branch.hasHeadCompare = true;
+                    branch.headAhead = a;
+                    branch.headBehind = b;
+                }
+            }
+        }
         list.append(std::move(branch));
     }
     return list;
@@ -1008,4 +1025,146 @@ GitResult<GitOutput> GitCli::setRememberedPushRemotes(const QStringList &remotes
     return execForOutput({QStringLiteral("config"), QStringLiteral("--local"), QStringLiteral("panic.pushRemotes"),
                           remotes.join(QLatin1Char(' '))},
                          nullptr, stop);
+}
+
+// ---- managing remotes ----
+
+GitResult<GitOutput> GitCli::removeRemote(const QString &name, std::stop_token stop)
+{
+    if (badRemoteName(name))
+        return badRemote(name);
+    GitResult<GitOutput> result = execForOutput({QStringLiteral("remote"), QStringLiteral("remove"), name}, nullptr, stop);
+    if (!result)
+        return result;
+    // Forget it in the remembered push set too.
+    if (GitResult<QStringList> saved = rememberedPushRemotes(); saved && saved.value().contains(name)) {
+        QStringList rest = saved.value();
+        rest.removeAll(name);
+        (void)setRememberedPushRemotes(rest); // housekeeping: the rename itself already worked
+    }
+    return result;
+}
+
+GitResult<GitOutput> GitCli::renameRemote(const QString &oldName, const QString &newName, std::stop_token stop)
+{
+    if (badRemoteName(oldName))
+        return badRemote(oldName);
+    if (badRemoteName(newName))
+        return badRemote(newName);
+    GitResult<GitOutput> result =
+        execForOutput({QStringLiteral("remote"), QStringLiteral("rename"), oldName, newName}, nullptr, stop);
+    if (!result)
+        return result;
+    if (GitResult<QStringList> saved = rememberedPushRemotes(); saved && saved.value().contains(oldName)) {
+        QStringList names = saved.value();
+        names.replaceInStrings(QRegularExpression(QStringLiteral("^%1$").arg(QRegularExpression::escape(oldName))), newName);
+        (void)setRememberedPushRemotes(names);
+    }
+    return result;
+}
+
+GitResult<GitOutput> GitCli::setRemoteUrl(const QString &name, const QString &url, std::stop_token stop)
+{
+    if (badRemoteName(name))
+        return badRemote(name);
+    if (url.trimmed().isEmpty() || url.startsWith(QLatin1Char('-')))
+        return makeError(GitErrorKind::CommandFailed, QStringLiteral("Invalid remote address"));
+    return execForOutput({QStringLiteral("remote"), QStringLiteral("set-url"), QStringLiteral("--"), name, url.trimmed()},
+                         nullptr, stop);
+}
+
+// ---- tags ----
+
+namespace {
+GitError badTag(const QString &name, const QString &why)
+{
+    return makeError(GitErrorKind::CommandFailed, QStringLiteral("Invalid tag name '%1': %2").arg(name, why));
+}
+// Same rules as a branch name, minus the ones about HEAD: git check-ref-format for refs/tags/<name>.
+QString tagNameProblem(const QString &name)
+{
+    if (name == QLatin1String("HEAD") || name == QLatin1String("@"))
+        return QStringLiteral("that name is reserved");
+    return gitBranchNameProblem(name);
+}
+} // namespace
+
+GitResult<QList<GitTag>> GitCli::tags(std::stop_token stop)
+{
+    // For an annotated tag, %(*objectname) is the commit and %(contents:subject) the message.
+    GitResult<Raw> result = exec({QStringLiteral("for-each-ref"), QStringLiteral("--sort=-creatordate"),
+                                  QStringLiteral("--format=%(refname)%1f%(objecttype)%1f%(objectname:short)%1f"
+                                                 "%(*objectname:short)%1f%(contents:subject)"),
+                                  QStringLiteral("refs/tags")},
+                                 true, nullptr, stop);
+    if (!result)
+        return result.error();
+    const QString prefix = QStringLiteral("refs/tags/");
+    QList<GitTag> list;
+    for (const QByteArray &line : result.value().out.split('\n')) {
+        const QList<QByteArray> fields = line.split('\x1f');
+        if (fields.size() < 5)
+            continue;
+        const QString ref = QString::fromUtf8(fields[0]);
+        if (!ref.startsWith(prefix))
+            continue;
+        GitTag tag;
+        tag.name = ref.mid(prefix.size());
+        tag.annotated = fields[1] == "tag";
+        tag.oid = QString::fromLatin1(tag.annotated && !fields[3].isEmpty() ? fields[3] : fields[2]);
+        tag.subject = QString::fromUtf8(fields[4]);
+        list.append(std::move(tag));
+    }
+    return list;
+}
+
+GitResult<GitOutput> GitCli::createTag(const QString &name, const QString &message, const QString &atRevision,
+                                       std::stop_token stop)
+{
+    if (const QString why = tagNameProblem(name); !why.isEmpty())
+        return badTag(name, why);
+    if (atRevision.startsWith(QLatin1Char('-')))
+        return makeError(GitErrorKind::CommandFailed, QStringLiteral("Invalid revision"));
+    QStringList args = {QStringLiteral("tag")};
+    if (!message.trimmed().isEmpty())
+        args << QStringLiteral("-a") << QStringLiteral("-m") << message.trimmed();
+    args << QStringLiteral("--") << name;
+    if (!atRevision.isEmpty())
+        args << atRevision;
+    return execForOutput(args, nullptr, stop);
+}
+
+GitResult<GitOutput> GitCli::deleteTag(const QString &name, std::stop_token stop)
+{
+    if (const QString why = tagNameProblem(name); !why.isEmpty())
+        return badTag(name, why);
+    return execForOutput({QStringLiteral("tag"), QStringLiteral("-d"), QStringLiteral("--"), name}, nullptr, stop);
+}
+
+GitResult<GitOutput> GitCli::pushTags(const QString &remote, const QString &tag, std::stop_token stop)
+{
+    if (badRemoteName(remote))
+        return badRemote(remote);
+    QStringList args = {QStringLiteral("push"), remote};
+    if (tag.isEmpty()) {
+        args << QStringLiteral("--tags");
+    } else {
+        if (const QString why = tagNameProblem(tag); !why.isEmpty())
+            return badTag(tag, why);
+        args << QStringLiteral("refs/tags/%1:refs/tags/%1").arg(tag);
+    }
+    return execForOutput(args, nullptr, stop);
+}
+
+GitResult<GitOutput> GitCli::fetchTags(const QString &remote, std::stop_token stop)
+{
+    QStringList args = {QStringLiteral("fetch"), QStringLiteral("--tags")};
+    if (remote.isEmpty()) {
+        args << QStringLiteral("--all");
+    } else {
+        if (badRemoteName(remote))
+            return badRemote(remote);
+        args << remote;
+    }
+    return execForOutput(args, nullptr, stop);
 }

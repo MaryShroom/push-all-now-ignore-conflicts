@@ -58,6 +58,9 @@ signals:
     void pushToRemotesRequested();
     // The one-click entry for the remembered set.
     void pushToRememberedRequested();
+    // The entries of the menu next to Fetch: the remotes and the tags.
+    void remotesRequested();
+    void tagsRequested();
     void cancelRemoteRequested();
     // "Abort merge" was clicked while a merge waits to be finished.
     void abortMergeRequested();
@@ -88,6 +91,8 @@ private:
     QTreeWidget *m_tree = nullptr;
     QWidget *m_sync = nullptr; // Fetch, Pull, Push
     QToolButton *m_fetchButton = nullptr;
+    QAction *m_manageRemotes = nullptr;
+    QAction *m_manageTags = nullptr;
     QToolButton *m_pullButton = nullptr;
     QToolButton *m_pushButton = nullptr;
     QAction *m_forcePush = nullptr;

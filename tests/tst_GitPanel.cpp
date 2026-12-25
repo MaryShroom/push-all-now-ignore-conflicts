@@ -334,6 +334,43 @@ private slots:
         QVERIFY(!branch->isVisible());
     }
 
+    void fetchButtonMenuOpensRemotesAndTags()
+    {
+        GitPanel panel;
+        panel.resize(320, 400);
+        panel.show();
+        GitStatus status;
+        status.branch.head = "main";
+        status.branch.oid = "abc1234";
+        panel.showStatus(status);
+        QToolButton *fetchButton = nullptr;
+        for (auto *b : panel.findChildren<QToolButton *>()) {
+            if (b->text() == "Fetch")
+                fetchButton = b;
+        }
+        QVERIFY(fetchButton);
+        QVERIFY(fetchButton->menu());
+        QSignalSpy remotes(&panel, &GitPanel::remotesRequested);
+        QSignalSpy tags(&panel, &GitPanel::tagsRequested);
+        QSignalSpy fetch(&panel, &GitPanel::fetchRequested);
+        QAction *remotesAction = nullptr, *tagsAction = nullptr;
+        for (auto *a : fetchButton->menu()->actions()) {
+            if (a->text().startsWith("Remotes"))
+                remotesAction = a;
+            if (a->text().startsWith("Tags"))
+                tagsAction = a;
+        }
+        QVERIFY(remotesAction && tagsAction);
+        remotesAction->trigger();
+        QCOMPARE(remotes.count(), 1);
+        QCOMPARE(tags.count(), 0);
+        tagsAction->trigger();
+        QCOMPARE(tags.count(), 1);
+        QCOMPARE(fetch.count(), 0); // the menu entries are not a fetch
+        fetchButton->click();
+        QCOMPARE(fetch.count(), 1);
+    }
+
     void remoteButtonsFollowTheBranch()
     {
         GitPanel panel;

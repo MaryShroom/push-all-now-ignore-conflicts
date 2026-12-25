@@ -120,8 +120,22 @@ struct GitBranch {
     QString upstreamBranch; // ...and the branch's name there, e.g. "main"
     QString oid;      // abbreviated commit id
     QString subject;  // first line of the latest commit message
+    // How this branch compares with the commit we are on: it has `headAhead`
+    // commits ours lacks, and lacks `headBehind` of ours. Only when git can say.
+    bool hasHeadCompare = false;
+    int headAhead = 0;
+    int headBehind = 0;
 
     bool operator==(const GitBranch &) const = default;
+};
+
+struct GitTag {
+    QString name;
+    bool annotated = false; // has its own message and tagger, not just a name
+    QString oid;            // the commit it points at, abbreviated
+    QString subject;        // the tag message's first line, or the commit's for a plain tag
+
+    bool operator==(const GitTag &) const = default;
 };
 
 // A configured remote. Passwords inside the URLs are never kept.

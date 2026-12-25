@@ -1345,6 +1345,192 @@ private slots:
         QCOMPARE(git.rememberedPushRemotes().value(), QStringList({"good", "fine"}));
     }
 
+    void branchesSayHowTheyCompareWithTheCurrentOne()
+    {
+        Cloud cloud;
+        TestRepo mine, theirs;
+        cloud.connect(mine);
+        cloud.connect(theirs);
+        mine.write("a.txt", "1\n");
+        mine.commitAll("one");
+        mine.git({"push", "-q", "-u", "origin", "main"});
+        theirs.git({"pull", "-q", "origin", "main"});
+        theirs.git({"switch", "-q", "-c", "feature"});
+        theirs.write("f1.txt", "1\n");
+        theirs.commitAll("f1");
+        theirs.write("f2.txt", "2\n");
+        theirs.commitAll("f2");
+        theirs.git({"push", "-q", "origin", "feature"});
+        mine.write("m.txt", "m\n");
+        mine.commitAll("mine"); // main is now one ahead of where feature started
+        mine.git({"fetch", "-q"});
+
+        GitCli git(mine.path());
+        const auto list = git.branches();
+        QVERIFY(list);
+        bool sawFeature = false, sawMain = false;
+        for (const GitBranch &b : list.value()) {
+            if (b.name == "origin/feature") {
+                sawFeature = true;
+                QVERIFY(b.hasHeadCompare);
+                QCOMPARE(b.headAhead, 2);  // two commits we do not have
+                QCOMPARE(b.headBehind, 1); // one of ours it lacks
+            }
+            if (b.name == "main") {
+                sawMain = true;
+                QVERIFY(b.hasHeadCompare);
+                QCOMPARE(b.headAhead, 0);
+                QCOMPARE(b.headBehind, 0);
+            }
+        }
+        QVERIFY(sawFeature && sawMain);
+    }
+
+    void branchesStillListWhenGitCannotCompare()
+    {
+        TestRepo repo;
+        repo.write("a.txt", "1\n");
+        repo.commitAll("one");
+        // An older git: it refuses the field, and everything else still works.
+        FakeGit fake("case \"$*\" in *ahead-behind*) echo 'fatal: unknown field name: ahead-behind' >&2; exit 128;; esac\nexec git \"$@\"");
+        GitCli git(repo.path(), fake.path());
+        const auto list = git.branches();
+        QVERIFY(list);
+        QCOMPARE(list.value().size(), 1);
+        QVERIFY(!list.value()[0].hasHeadCompare);
+        QCOMPARE(list.value()[0].name, QString("main"));
+    }
+
+    void remotesCanBeRenamedReaddressedAndRemoved()
+    {
+        Cloud cloud;
+        TestRepo mine;
+        cloud.connect(mine);
+        mine.write("a.txt", "1\n");
+        mine.commitAll("one");
+        mine.git({"push", "-q", "-u", "origin", "main"});
+        GitCli git(mine.path());
+        QVERIFY(git.addRemote("second", "https://example.com/two.git"));
+        QVERIFY(git.setRememberedPushRemotes({"origin", "second"}));
+
+        QVERIFY(git.setRemoteUrl("second", "https://example.com/other.git"));
+        QCOMPARE(git.remotes().value()[1].fetchUrl, QString("https://example.com/other.git"));
+        QVERIFY(!git.setRemoteUrl("second", ""));
+        QVERIFY(!git.setRemoteUrl("second", "-oProxyCommand=x"));
+        QVERIFY(!git.setRemoteUrl("nowhere", "https://example.com/x.git"));
+        QVERIFY(!git.setRemoteUrl("-x", "https://example.com/x.git"));
+
+        // Renaming moves the remote branches and the branch's upstream with it.
+        QVERIFY(git.renameRemote("origin", "cloud"));
+        QCOMPARE(git.rememberedPushRemotes().value(), QStringList({"cloud", "second"}));
+        QCOMPARE(git.status().value().branch.upstream, QString("cloud/main"));
+        QVERIFY(!git.renameRemote("cloud", "second")); // taken
+        QVERIFY(!git.renameRemote("cloud", "-x"));
+        QVERIFY(!git.renameRemote("", "x"));
+
+        QVERIFY(git.removeRemote("second"));
+        QCOMPARE(git.rememberedPushRemotes().value(), QStringList({"cloud"}));
+        QCOMPARE(git.remotes().value().size(), 1);
+        QVERIFY(!git.removeRemote("second"));
+        QVERIFY(!git.removeRemote("--all"));
+        QVERIFY(git.removeRemote("cloud"));
+        QVERIFY(git.rememberedPushRemotes().value().isEmpty());
+        QVERIFY(git.remotes().value().isEmpty());
+    }
+
+    void tagsCanBeMadeListedAndDeleted()
+    {
+        TestRepo repo;
+        repo.write("a.txt", "1\n");
+        repo.commitAll("first");
+        GitCli git(repo.path());
+        QVERIFY(git.createTag("v1", "", ""));
+        repo.write("a.txt", "2\n");
+        repo.commitAll("second");
+        QVERIFY(git.createTag("v2", "Release two\n\nwith notes", ""));
+        QVERIFY(git.createTag("old", "", "HEAD~1"));
+
+        const auto list = git.tags();
+        QVERIFY(list);
+        QCOMPARE(list.value().size(), 3);
+        const QByteArray first = repo.git({"rev-parse", "--short", "HEAD~1"}).trimmed();
+        const QByteArray second = repo.git({"rev-parse", "--short", "HEAD"}).trimmed();
+        for (const GitTag &t : list.value()) {
+            if (t.name == "v1") {
+                QVERIFY(!t.annotated);
+                QCOMPARE(t.oid, QString(first));
+                QCOMPARE(t.subject, QString("first")); // a plain tag shows its commit's subject
+            } else if (t.name == "v2") {
+                QVERIFY(t.annotated);
+                QCOMPARE(t.oid, QString(second)); // the commit, not the tag object
+                QCOMPARE(t.subject, QString("Release two"));
+            } else {
+                QCOMPARE(t.name, QString("old"));
+                QCOMPARE(t.oid, QString(first));
+            }
+        }
+
+        QVERIFY(!git.createTag("v1", "", "")); // exists
+        for (const char *bad : {"", "-x", "a b", "a..b", "HEAD", "@", "x.lock", "a~1"})
+            QVERIFY2(!git.createTag(bad, "", ""), bad);
+        QVERIFY(!git.createTag("fine", "", "--all"));
+        QVERIFY(!git.createTag("fine", "", "no-such-commit"));
+
+        QVERIFY(git.deleteTag("old"));
+        QVERIFY(!git.deleteTag("old"));
+        QVERIFY(!git.deleteTag("-d"));
+        QCOMPARE(git.tags().value().size(), 2);
+    }
+
+    void tagsTravelToRemotesAndBack()
+    {
+        Cloud cloud;
+        TestRepo mine, theirs;
+        cloud.connect(mine);
+        cloud.connect(theirs);
+        mine.write("a.txt", "1\n");
+        mine.commitAll("one");
+        mine.git({"push", "-q", "-u", "origin", "main"});
+        GitCli git(mine.path());
+        QVERIFY(git.createTag("v1", "", ""));
+        QVERIFY(git.createTag("v2", "two", ""));
+
+        // One tag, then the rest.
+        QVERIFY(git.pushTags("origin", "v1"));
+        QVERIFY(!cloud.bare.git({"rev-parse", "-q", "--verify", "refs/tags/v1"}).isEmpty());
+        QVERIFY(cloud.bare.git({"rev-parse", "-q", "--verify", "refs/tags/v2"}).isEmpty());
+        QVERIFY(git.pushTags("origin", ""));
+        QVERIFY(!cloud.bare.git({"rev-parse", "-q", "--verify", "refs/tags/v2"}).isEmpty());
+        QVERIFY(!git.pushTags("origin", "no-such-tag"));
+        QVERIFY(!git.pushTags("-x", ""));
+        QVERIFY(!git.pushTags("origin", "a b"));
+
+        // The other side gets them, and a plain fetch is not needed.
+        theirs.git({"fetch", "-q", "origin"});
+        GitCli other(theirs.path());
+        QVERIFY(other.fetchTags("origin"));
+        QCOMPARE(other.tags().value().size(), 2);
+        QVERIFY(!other.fetchTags("nowhere"));
+
+        // A tag that moved on the remote is never silently replaced, in either direction.
+        mine.write("a.txt", "2\n");
+        mine.commitAll("two");
+        mine.git({"tag", "-f", "v1"});
+        const auto refused = git.pushTags("origin", "v1");
+        QVERIFY(!refused);
+        QCOMPARE(refused.error().kind, GitErrorKind::PushRejected);
+        const auto pushedAll = git.pushTags("origin", "");
+        QVERIFY(!pushedAll);
+        mine.git({"push", "-q", "origin", "main"});
+        const QByteArray before = theirs.git({"rev-parse", "v1"});
+        cloud.bare.git({"tag", "-f", "v1", "main"}); // someone moves it on the server
+        QVERIFY(!other.fetchTags("origin"));
+        QCOMPARE(theirs.git({"rev-parse", "v1"}), before);
+
+        // And fetching from every remote at once works.
+        QVERIFY(git.fetchTags(""));
+    }
+
     void failuresAreToldApart()
     {
         struct Case {

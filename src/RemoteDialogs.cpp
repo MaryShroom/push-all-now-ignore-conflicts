@@ -1,12 +1,16 @@
 #include "RemoteDialogs.h"
 
+#include "git/BranchName.h"
+
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QFormLayout>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QVBoxLayout>
 
@@ -198,4 +202,436 @@ bool PushToDialog::canPush() const
 void PushToDialog::update()
 {
     m_push->setEnabled(canPush());
+}
+
+// ---- RemotesDialog ----
+
+RemotesDialog::RemotesDialog(const QList<GitRemote> &remotes, QWidget *parent) : QDialog(parent), m_remotes(remotes)
+{
+    setWindowTitle(QStringLiteral("Remotes"));
+    resize(520, 420);
+    m_list = new QListWidget(this);
+    m_name = new QLineEdit(this);
+    m_name->setPlaceholderText(QStringLiteral("Name, such as origin"));
+    m_url = new QLineEdit(this);
+    m_url->setPlaceholderText(QStringLiteral("Address, such as git@github.com:you/project.git"));
+    m_problem = new QLabel(this);
+    m_problem->setWordWrap(true);
+
+    m_add = new QPushButton(QStringLiteral("Add"), this);
+    m_rename = new QPushButton(QStringLiteral("Rename"), this);
+    m_setUrl = new QPushButton(QStringLiteral("Change address"), this);
+    m_remove = new QPushButton(QStringLiteral("Remove\u2026"), this);
+    for (QPushButton *b : {m_add, m_rename, m_setUrl, m_remove})
+        b->setAutoDefault(false);
+
+    auto *form = new QFormLayout;
+    form->addRow(QStringLiteral("Name"), m_name);
+    form->addRow(QStringLiteral("Address"), m_url);
+    auto *row = new QHBoxLayout;
+    row->addWidget(m_add);
+    row->addWidget(m_rename);
+    row->addWidget(m_setUrl);
+    row->addStretch(1);
+    row->addWidget(m_remove);
+
+    auto *layout = new QVBoxLayout(this);
+    layout->addWidget(new QLabel(QStringLiteral("Pick a remote to rename it, change its address or remove it. "
+                                                "Fill in both fields and press Add for a new one."),
+                                 this));
+    layout->addWidget(m_list, 1);
+    layout->addLayout(form);
+    layout->addWidget(m_problem);
+    layout->addLayout(row);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
+    layout->addWidget(buttons);
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+
+    connect(m_list, &QListWidget::currentRowChanged, this, [this](int) {
+        if (const GitRemote *r = selectedRemote()) {
+            m_name->setText(r->name);
+            m_url->setText(r->fetchUrl);
+        }
+        update();
+    });
+    connect(m_name, &QLineEdit::textChanged, this, [this] { update(); });
+    connect(m_url, &QLineEdit::textChanged, this, [this] { update(); });
+    connect(m_add, &QPushButton::clicked, this, [this] { clickAdd(); });
+    connect(m_rename, &QPushButton::clicked, this, [this] { clickRename(); });
+    connect(m_setUrl, &QPushButton::clicked, this, [this] { clickSetUrl(); });
+    connect(m_remove, &QPushButton::clicked, this, [this] { clickRemove(); });
+    setRemotes(remotes);
+}
+
+void RemotesDialog::setRemotes(const QList<GitRemote> &remotes)
+{
+    const QString before = selectedName();
+    const QString typedName = m_name->text();
+    m_remotes = remotes;
+    m_list->blockSignals(true);
+    m_list->clear();
+    for (const GitRemote &r : m_remotes) {
+        auto *item = new QListWidgetItem(QStringLiteral("%1   %2").arg(r.name, r.fetchUrl), m_list);
+        item->setData(Qt::UserRole, r.name);
+    }
+    // Keep the selection if the remote is still there (a rename moves it to the new name).
+    for (int i = 0; i < m_list->count(); ++i) {
+        if (m_list->item(i)->data(Qt::UserRole).toString() == before ||
+            (!typedName.isEmpty() && m_list->item(i)->data(Qt::UserRole).toString() == typedName)) {
+            m_list->setCurrentRow(i);
+            break;
+        }
+    }
+    m_list->blockSignals(false);
+    if (const GitRemote *r = selectedRemote()) {
+        m_name->setText(r->name);
+        m_url->setText(r->fetchUrl);
+    } else {
+        m_name->clear();
+        m_url->clear();
+    }
+    update();
+}
+
+QString RemotesDialog::selectedName() const
+{
+    const QListWidgetItem *item = m_list->currentItem();
+    return item ? item->data(Qt::UserRole).toString() : QString();
+}
+
+const GitRemote *RemotesDialog::selectedRemote() const
+{
+    const QString name = selectedName();
+    for (const GitRemote &r : m_remotes) {
+        if (r.name == name)
+            return &r;
+    }
+    return nullptr;
+}
+
+QString RemotesDialog::problem() const
+{
+    const GitRemote *sel = selectedRemote();
+    const QString name = m_name->text().trimmed();
+    if (name.isEmpty() || (sel && name == sel->name))
+        return {};
+    return remoteNameProblem(name, m_remotes);
+}
+
+bool RemotesDialog::canAdd() const
+{
+    return !m_name->text().trimmed().isEmpty() && !m_url->text().trimmed().isEmpty() && problem().isEmpty() &&
+           !m_url->text().trimmed().startsWith(QLatin1Char('-')) &&
+           !(selectedRemote() && m_name->text().trimmed() == selectedRemote()->name);
+}
+
+bool RemotesDialog::canRename() const
+{
+    const GitRemote *sel = selectedRemote();
+    const QString name = m_name->text().trimmed();
+    return sel && !name.isEmpty() && name != sel->name && problem().isEmpty();
+}
+
+bool RemotesDialog::canSetUrl() const
+{
+    const GitRemote *sel = selectedRemote();
+    const QString url = m_url->text().trimmed();
+    return sel && !url.isEmpty() && url != sel->fetchUrl && !url.startsWith(QLatin1Char('-'));
+}
+
+bool RemotesDialog::canRemove() const
+{
+    return selectedRemote() != nullptr;
+}
+
+void RemotesDialog::clickAdd()
+{
+    if (canAdd())
+        emit addRequested(m_name->text().trimmed(), m_url->text().trimmed());
+}
+
+void RemotesDialog::clickRename()
+{
+    if (canRename())
+        emit renameRequested(selectedName(), m_name->text().trimmed());
+}
+
+void RemotesDialog::clickSetUrl()
+{
+    if (canSetUrl())
+        emit setUrlRequested(selectedName(), m_url->text().trimmed());
+}
+
+void RemotesDialog::clickRemove()
+{
+    if (canRemove())
+        emit removeRequested(selectedName());
+}
+
+int RemotesDialog::remoteCount() const
+{
+    return m_list->count();
+}
+
+void RemotesDialog::select(const QString &remote)
+{
+    for (int i = 0; i < m_list->count(); ++i) {
+        if (m_list->item(i)->data(Qt::UserRole).toString() == remote)
+            m_list->setCurrentRow(i);
+    }
+}
+
+void RemotesDialog::setFields(const QString &name, const QString &url)
+{
+    m_name->setText(name);
+    m_url->setText(url);
+}
+
+void RemotesDialog::update()
+{
+    m_problem->setText(problem());
+    m_add->setEnabled(canAdd());
+    m_rename->setEnabled(canRename());
+    m_setUrl->setEnabled(canSetUrl());
+    m_remove->setEnabled(canRemove());
+}
+
+// ---- TagsDialog ----
+
+namespace {
+constexpr int kTagRole = Qt::UserRole;
+}
+
+TagsDialog::TagsDialog(const QList<GitTag> &tags, const QList<GitRemote> &remotes, QWidget *parent)
+    : QDialog(parent), m_tags(tags)
+{
+    setWindowTitle(QStringLiteral("Tags"));
+    resize(560, 560);
+    m_filter = new QLineEdit(this);
+    m_filter->setPlaceholderText(QStringLiteral("Filter tags"));
+    m_filter->setClearButtonEnabled(true);
+    m_list = new QListWidget(this);
+    m_delete = new QPushButton(QStringLiteral("Delete\u2026"), this);
+
+    m_name = new QLineEdit(this);
+    m_name->setPlaceholderText(QStringLiteral("New tag name, such as v1.0"));
+    m_message = new QPlainTextEdit(this);
+    m_message->setPlaceholderText(QStringLiteral("Message (optional). With a message the tag is annotated: "
+                                                 "it records who made it and when. It needs your name and email."));
+    m_message->setFixedHeight(64);
+    m_problem = new QLabel(this);
+    m_problem->setWordWrap(true);
+    m_create = new QPushButton(QStringLiteral("Create at current commit"), this);
+
+    m_remote = new QComboBox(this);
+    for (const GitRemote &r : remotes)
+        m_remote->addItem(r.name, r.name);
+    m_push = new QPushButton(QStringLiteral("Push selected"), this);
+    m_pushAll = new QPushButton(QStringLiteral("Push all"), this);
+    m_fetch = new QPushButton(QStringLiteral("Fetch tags"), this);
+    for (QPushButton *b : {m_delete, m_create, m_push, m_pushAll, m_fetch})
+        b->setAutoDefault(false);
+
+    auto *layout = new QVBoxLayout(this);
+    layout->addWidget(m_filter);
+    layout->addWidget(m_list, 1);
+    auto *listRow = new QHBoxLayout;
+    listRow->addStretch(1);
+    listRow->addWidget(m_delete);
+    layout->addLayout(listRow);
+
+    layout->addWidget(new QLabel(QStringLiteral("<b>New tag</b>"), this));
+    layout->addWidget(m_name);
+    layout->addWidget(m_message);
+    layout->addWidget(m_problem);
+    auto *createRow = new QHBoxLayout;
+    createRow->addStretch(1);
+    createRow->addWidget(m_create);
+    layout->addLayout(createRow);
+
+    layout->addWidget(new QLabel(QStringLiteral("<b>Remote</b>"), this));
+    auto *remoteRow = new QHBoxLayout;
+    remoteRow->addWidget(m_remote, 1);
+    remoteRow->addWidget(m_push);
+    remoteRow->addWidget(m_pushAll);
+    remoteRow->addWidget(m_fetch);
+    layout->addLayout(remoteRow);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
+    layout->addWidget(buttons);
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+
+    connect(m_filter, &QLineEdit::textChanged, this, [this] { populate(); });
+    connect(m_list, &QListWidget::currentRowChanged, this, [this](int) { update(); });
+    connect(m_name, &QLineEdit::textChanged, this, [this] { update(); });
+    connect(m_create, &QPushButton::clicked, this, [this] { clickCreate(); });
+    connect(m_delete, &QPushButton::clicked, this, [this] { clickDelete(); });
+    connect(m_push, &QPushButton::clicked, this, [this] { clickPush(); });
+    connect(m_pushAll, &QPushButton::clicked, this, [this] { clickPushAll(); });
+    connect(m_fetch, &QPushButton::clicked, this, [this] { clickFetch(); });
+    populate();
+}
+
+void TagsDialog::setTags(const QList<GitTag> &tags)
+{
+    m_tags = tags;
+    populate();
+}
+
+void TagsDialog::populate()
+{
+    const QString needle = m_filter->text().trimmed();
+    const QString before = selectedName();
+    m_list->blockSignals(true);
+    m_list->clear();
+    for (const GitTag &t : m_tags) {
+        if (!needle.isEmpty() && !t.name.contains(needle, Qt::CaseInsensitive))
+            continue;
+        QString text = t.name;
+        if (t.annotated)
+            text += QStringLiteral("  (annotated)");
+        text += QStringLiteral("   \u00B7 %1").arg(t.oid);
+        if (!t.subject.isEmpty())
+            text += QStringLiteral("  %1").arg(t.subject);
+        auto *item = new QListWidgetItem(text, m_list);
+        item->setData(kTagRole, t.name);
+    }
+    for (int i = 0; i < m_list->count(); ++i) {
+        if (m_list->item(i)->data(kTagRole).toString() == before) {
+            m_list->setCurrentRow(i);
+            break;
+        }
+    }
+    m_list->blockSignals(false);
+    update();
+}
+
+QString TagsDialog::selectedName() const
+{
+    const QListWidgetItem *item = m_list->currentItem();
+    return item ? item->data(kTagRole).toString() : QString();
+}
+
+QString TagsDialog::remote() const
+{
+    return m_remote->currentData().toString();
+}
+
+QString TagsDialog::createProblem() const
+{
+    const QString name = m_name->text().trimmed();
+    if (name.isEmpty())
+        return {};
+    if (name == QLatin1String("HEAD") || name == QLatin1String("@"))
+        return QStringLiteral("'%1' cannot be used as a tag name").arg(name);
+    if (const QString why = gitBranchNameProblem(name); !why.isEmpty())
+        return why;
+    for (const GitTag &t : m_tags) {
+        if (t.name == name)
+            return QStringLiteral("A tag named '%1' already exists").arg(name);
+    }
+    return {};
+}
+
+QString TagsDialog::problem() const
+{
+    return createProblem();
+}
+
+bool TagsDialog::canCreate() const
+{
+    return !m_name->text().trimmed().isEmpty() && createProblem().isEmpty();
+}
+
+bool TagsDialog::canDelete() const
+{
+    return !selectedName().isEmpty();
+}
+
+bool TagsDialog::canPush() const
+{
+    return !selectedName().isEmpty() && !remote().isEmpty();
+}
+
+bool TagsDialog::canPushAll() const
+{
+    return !m_tags.isEmpty() && !remote().isEmpty();
+}
+
+bool TagsDialog::canFetch() const
+{
+    return !remote().isEmpty();
+}
+
+void TagsDialog::clickCreate()
+{
+    if (canCreate())
+        emit createRequested(m_name->text().trimmed(), m_message->toPlainText().trimmed());
+}
+
+void TagsDialog::clickDelete()
+{
+    if (canDelete())
+        emit deleteRequested(selectedName());
+}
+
+void TagsDialog::clickPush()
+{
+    if (canPush())
+        emit pushRequested(remote(), selectedName());
+}
+
+void TagsDialog::clickPushAll()
+{
+    if (canPushAll())
+        emit pushRequested(remote(), QString());
+}
+
+void TagsDialog::clickFetch()
+{
+    if (canFetch())
+        emit fetchRequested(remote());
+}
+
+void TagsDialog::select(const QString &tag)
+{
+    for (int i = 0; i < m_list->count(); ++i) {
+        if (m_list->item(i)->data(kTagRole).toString() == tag)
+            m_list->setCurrentRow(i);
+    }
+}
+
+void TagsDialog::setNewTag(const QString &name, const QString &message)
+{
+    m_name->setText(name);
+    m_message->setPlainText(message);
+}
+
+void TagsDialog::setRemote(const QString &remote)
+{
+    const int i = m_remote->findData(remote);
+    if (i >= 0)
+        m_remote->setCurrentIndex(i);
+}
+
+void TagsDialog::setFilter(const QString &text)
+{
+    m_filter->setText(text);
+}
+
+QStringList TagsDialog::shownTags() const
+{
+    QStringList names;
+    for (int i = 0; i < m_list->count(); ++i)
+        names << m_list->item(i)->data(kTagRole).toString();
+    return names;
+}
+
+void TagsDialog::update()
+{
+    m_problem->setText(createProblem());
+    m_create->setEnabled(canCreate());
+    m_delete->setEnabled(canDelete());
+    m_push->setEnabled(canPush());
+    m_pushAll->setEnabled(canPushAll());
+    m_fetch->setEnabled(canFetch());
 }

@@ -78,6 +78,10 @@ private:
     // useRemembered: skip the dialog and go to the remotes chosen last time.
     void pushToRemotes(bool useRemembered = false);
     void loadRememberedRemotes();
+    void openRemotes();
+    void openTags();
+    // A question with a destructive answer button and Cancel as the default.
+    bool confirmAction(const QString &title, const QString &detail, const QString &button);
     void startAskpass();
     void deleteBranch(const QString &name);
     void abortMerge();

@@ -63,6 +63,18 @@ public:
     GitResult<GitOutput> setRememberedPushRemotes(const QStringList &remotes,
                                                   std::stop_token stop = {}) override;
 
+    GitResult<GitOutput> removeRemote(const QString &name, std::stop_token stop = {}) override;
+    GitResult<GitOutput> renameRemote(const QString &oldName, const QString &newName,
+                                      std::stop_token stop = {}) override;
+    GitResult<GitOutput> setRemoteUrl(const QString &name, const QString &url,
+                                      std::stop_token stop = {}) override;
+    GitResult<QList<GitTag>> tags(std::stop_token stop = {}) override;
+    GitResult<GitOutput> createTag(const QString &name, const QString &message, const QString &atRevision,
+                                   std::stop_token stop = {}) override;
+    GitResult<GitOutput> deleteTag(const QString &name, std::stop_token stop = {}) override;
+    GitResult<GitOutput> pushTags(const QString &remote, const QString &tag, std::stop_token stop = {}) override;
+    GitResult<GitOutput> fetchTags(const QString &remote, std::stop_token stop = {}) override;
+
     void setAskpass(const QString &program, const QString &socketPath);
 
 private:

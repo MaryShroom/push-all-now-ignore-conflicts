@@ -135,4 +135,30 @@ public:
     virtual GitResult<QStringList> rememberedPushRemotes(std::stop_token stop = {}) = 0;
     virtual GitResult<GitOutput> setRememberedPushRemotes(const QStringList &remotes,
                                                           std::stop_token stop = {}) = 0;
+
+    // ---- managing remotes ----
+
+    virtual GitResult<GitOutput> removeRemote(const QString &name, std::stop_token stop = {}) = 0;
+    // Also renames the remote-tracking branches (origin/x -> new/x) and
+    // keeps a remembered push set in step.
+    virtual GitResult<GitOutput> renameRemote(const QString &oldName, const QString &newName,
+                                              std::stop_token stop = {}) = 0;
+    virtual GitResult<GitOutput> setRemoteUrl(const QString &name, const QString &url,
+                                              std::stop_token stop = {}) = 0;
+
+    // ---- tags ----
+
+    virtual GitResult<QList<GitTag>> tags(std::stop_token stop = {}) = 0;
+    // A plain tag on `atRevision` (empty: HEAD), or an annotated one when a
+    // message is given.
+    virtual GitResult<GitOutput> createTag(const QString &name, const QString &message,
+                                           const QString &atRevision, std::stop_token stop = {}) = 0;
+    virtual GitResult<GitOutput> deleteTag(const QString &name, std::stop_token stop = {}) = 0;
+    // One tag, or every tag when `tag` is empty. Never overwrites a tag that
+    // differs on the remote.
+    virtual GitResult<GitOutput> pushTags(const QString &remote, const QString &tag,
+                                          std::stop_token stop = {}) = 0;
+    // Downloads all tags of one remote, or of all remotes when `remote` is
+    // empty. Never replaces a tag we already have.
+    virtual GitResult<GitOutput> fetchTags(const QString &remote, std::stop_token stop = {}) = 0;
 };

@@ -42,6 +42,8 @@ public:
     bool select(const QString &name);
     void setFilter(const QString &text);
     int visibleBranchCount() const;
+    QString rowText(const QString &branch) const; // the list line of a branch
+    QString detailsText() const;
     QString createProblem() const; // why the typed new name is not usable, or empty
 
 signals:

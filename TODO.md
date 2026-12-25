@@ -79,9 +79,9 @@ Optional track, not decided yet. Does not block Stages 2 to 6. Weigh it against:
 - [x] Credentials: SSH keys and credential helpers work; password, passphrase and host-key questions open a dialog (`panic-askpass`)
 - [x] Ahead/behind on the Pull and Push buttons, refreshed after fetch
 - [x] Tests against local bare repositories
-- [ ] Ahead/behind for every remote branch in the branch list
-- [ ] Remove or rename a remote; edit its address
-- [ ] Fetch and push of tags
+- [x] Ahead/behind for every remote branch in the branch list
+- [x] Remove or rename a remote; edit its address
+- [x] Fetch and push of tags
 
 ## Later
 - [ ] Commit graph (lazy-loaded pages, custom-painted lanes; consider libgit2 or `git cat-file --batch`)
