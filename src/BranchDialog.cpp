@@ -266,7 +266,13 @@ QString BranchDialog::createProblem() const
 void BranchDialog::updateButtons()
 {
     const GitBranch *b = selected();
-    m_switch->setEnabled(b && !b->current);
+    // A remote branch whose local twin is the branch we are on: nothing to switch to.
+    const bool isCurrentTwin = b && b->remote && !m_current.isEmpty() && localNameFor(*b) == m_current;
+    m_switch->setEnabled(b && !b->current && !isCurrentTwin);
+    m_switch->setToolTip(isCurrentTwin ? QStringLiteral("You are already on %1, which is this branch here. "
+                                                        "To send it to a remote, use the arrow next to Push.")
+                                             .arg(m_current)
+                                       : QString());
     m_merge->setEnabled(b && !b->current);
     m_delete->setEnabled(b && !b->remote && !b->current);
 
@@ -296,7 +302,7 @@ void BranchDialog::updateButtons()
 void BranchDialog::doSwitch()
 {
     const GitBranch *b = selected();
-    if (!b || b->current)
+    if (!b || b->current || !m_switch->isEnabled())
         return;
     if (!b->remote) {
         emit switchRequested(b->name);

@@ -1,11 +1,14 @@
 #include "RemoteDialogs.h"
 
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QFormLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QPushButton>
+#include <QVBoxLayout>
 
 namespace {
 // Names git accepts for a remote, in the simple cases people use.
@@ -129,4 +132,67 @@ void PublishDialog::update()
     }
     m_problem->setText(problem());
     m_publish->setEnabled(canPublish());
+}
+
+PushToDialog::PushToDialog(const QString &branch, const QList<GitRemote> &remotes, QWidget *parent) : QDialog(parent)
+{
+    setWindowTitle(QStringLiteral("Push %1 to").arg(branch));
+    auto *intro = new QLabel(QStringLiteral("Send %1 to each remote you tick, one after the other. "
+                                            "If one refuses, the others still go.")
+                                 .arg(branch),
+                             this);
+    intro->setWordWrap(true);
+    m_list = new QListWidget(this);
+    for (const GitRemote &r : remotes) {
+        auto *item = new QListWidgetItem(QStringLiteral("%1   %2").arg(r.name, r.pushUrl.isEmpty() ? r.fetchUrl : r.pushUrl), m_list);
+        item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+        item->setCheckState(Qt::Checked);
+        item->setData(Qt::UserRole, r.name);
+    }
+    m_force = new QCheckBox(QStringLiteral("Overwrite with lease (after amending or rebasing)"), this);
+
+    auto *layout = new QVBoxLayout(this);
+    layout->addWidget(intro);
+    layout->addWidget(m_list);
+    layout->addWidget(m_force);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, this);
+    m_push = buttons->addButton(QStringLiteral("Push"), QDialogButtonBox::AcceptRole);
+    layout->addWidget(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    connect(m_list, &QListWidget::itemChanged, this, [this] { update(); });
+    update();
+}
+
+QStringList PushToDialog::selectedRemotes() const
+{
+    QStringList names;
+    for (int i = 0; i < m_list->count(); ++i) {
+        if (m_list->item(i)->checkState() == Qt::Checked)
+            names << m_list->item(i)->data(Qt::UserRole).toString();
+    }
+    return names;
+}
+
+bool PushToDialog::forceWithLease() const
+{
+    return m_force->isChecked();
+}
+
+void PushToDialog::setChecked(const QString &remote, bool checked)
+{
+    for (int i = 0; i < m_list->count(); ++i) {
+        if (m_list->item(i)->data(Qt::UserRole).toString() == remote)
+            m_list->item(i)->setCheckState(checked ? Qt::Checked : Qt::Unchecked);
+    }
+}
+
+bool PushToDialog::canPush() const
+{
+    return !selectedRemotes().isEmpty();
+}
+
+void PushToDialog::update()
+{
+    m_push->setEnabled(canPush());
 }

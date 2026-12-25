@@ -50,6 +50,8 @@ signals:
     void fetchRequested();
     void pullRequested();
     void pushRequested(bool forceWithLease);
+    // "Push to remotes...": choose several remotes to send this branch to.
+    void pushToRemotesRequested();
     void cancelRemoteRequested();
     // "Abort merge" was clicked while a merge waits to be finished.
     void abortMergeRequested();
@@ -83,6 +85,7 @@ private:
     QToolButton *m_pullButton = nullptr;
     QToolButton *m_pushButton = nullptr;
     QAction *m_forcePush = nullptr;
+    QAction *m_pushToRemotes = nullptr;
     QPushButton *m_cancelRemote = nullptr;
     QLabel *m_busyText = nullptr;
     QString m_busy;

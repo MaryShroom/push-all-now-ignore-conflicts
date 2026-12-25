@@ -4,7 +4,9 @@
 
 #include <QDialog>
 
+class QCheckBox;
 class QComboBox;
+class QListWidget;
 class QLabel;
 class QLineEdit;
 class QPushButton;
@@ -38,4 +40,28 @@ private:
     QLineEdit *m_url = nullptr;
     QLabel *m_problem = nullptr;
     QPushButton *m_publish = nullptr;
+};
+
+// Which remotes to push the current branch to, for the case of several: a
+// checkbox for each remote.
+class PushToDialog : public QDialog
+{
+    Q_OBJECT
+
+public:
+    PushToDialog(const QString &branch, const QList<GitRemote> &remotes, QWidget *parent = nullptr);
+
+    QStringList selectedRemotes() const;
+    bool forceWithLease() const;
+
+    // For tests.
+    void setChecked(const QString &remote, bool checked);
+    bool canPush() const;
+
+private:
+    void update();
+
+    QListWidget *m_list = nullptr;
+    QCheckBox *m_force = nullptr;
+    QPushButton *m_push = nullptr;
 };

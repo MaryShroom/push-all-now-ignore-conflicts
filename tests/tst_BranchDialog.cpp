@@ -101,6 +101,25 @@ private slots:
         QVERIFY(!dialog.isVisible()); // it closes once it has handed over
     }
 
+    void aRemoteTwinOfTheCurrentBranchHasNothingToSwitchTo()
+    {
+        BranchDialog dialog(sample());
+        dialog.show();
+        QSignalSpy sw(&dialog, &BranchDialog::switchRequested);
+        QSignalSpy create(&dialog, &BranchDialog::createRequested);
+        QVERIFY(dialog.select("origin/main")); // we are on main
+        QPushButton *switchButton = button(dialog, "Switch");
+        QVERIFY(!switchButton->isEnabled());
+        QVERIFY(switchButton->toolTip().contains("already on main"));
+        switchButton->click();
+        QCOMPARE(sw.count(), 0);
+        QCOMPARE(create.count(), 0);
+        QVERIFY(dialog.isVisible()); // the dialog stays: nothing happened on purpose
+        QVERIFY(dialog.select("origin/feature/login"));
+        QVERIFY(switchButton->isEnabled());
+        QVERIFY(switchButton->toolTip().isEmpty());
+    }
+
     void aRemoteBranchWithALocalTwinSwitchesToTheTwin()
     {
         BranchDialog dialog(sample());

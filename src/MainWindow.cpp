@@ -7,6 +7,7 @@
 #include "DiffView.h"
 #include "GitPanel.h"
 #include "RemoteDialogs.h"
+#include "git/PushToRemotes.h"
 #include "git/GitCli.h"
 #include "git/RepoSession.h"
 
@@ -727,6 +728,86 @@ void MainWindow::pushBranch(bool forceWithLease)
         });
 }
 
+void MainWindow::pushToRemotes()
+{
+    if (m_remoteBusy || !m_session || !m_session->runner())
+        return;
+    struct Plan {
+        QList<GitBranch> branches;
+        QList<GitRemote> remotes;
+    };
+    m_session->runner()->submit(
+        [](GitBackend &git, std::stop_token stop) -> GitResult<Plan> {
+            GitResult<QList<GitBranch>> branches = git.branches(stop);
+            if (!branches)
+                return branches.error();
+            GitResult<QList<GitRemote>> remotes = git.remotes(stop);
+            if (!remotes)
+                return remotes.error();
+            return Plan{branches.value(), remotes.value()};
+        },
+        this,
+        [this](GitResult<Plan> plan) {
+            if (!plan) {
+                if (plan.error().kind != GitErrorKind::Cancelled)
+                    statusBar()->showMessage(QStringLiteral("Could not read the branches: %1").arg(plan.error().message), 8000);
+                return;
+            }
+            const GitBranch *current = nullptr;
+            for (const GitBranch &b : plan.value().branches) {
+                if (b.current && !b.remote)
+                    current = &b;
+            }
+            if (!current) {
+                statusBar()->showMessage(QStringLiteral("Switch to a branch first: there is nothing to push from a detached HEAD"), 8000);
+                return;
+            }
+            if (plan.value().remotes.isEmpty()) {
+                statusBar()->showMessage(QStringLiteral("No remotes yet: use Publish to add one"), 8000);
+                return;
+            }
+            const QString name = current->name;
+            PushToDialog dialog(name, plan.value().remotes, this);
+            if (dialog.exec() != QDialog::Accepted)
+                return;
+            const bool force = dialog.forceWithLease();
+            if (force) {
+                QMessageBox box(QMessageBox::Warning, QStringLiteral("Force push %1?").arg(name),
+                                QStringLiteral("This replaces %1 on %2 with yours.\n"
+                                               "Commits that are only there will be lost for anyone who has not fetched them.\n\n"
+                                               "Git refuses on a remote where somebody pushed since your last fetch.")
+                                    .arg(name, dialog.selectedRemotes().join(QStringLiteral(", "))),
+                                QMessageBox::NoButton, this);
+                QPushButton *go = box.addButton(QStringLiteral("Force push"), QMessageBox::DestructiveRole);
+                box.addButton(QMessageBox::Cancel);
+                box.setDefaultButton(QMessageBox::Cancel);
+                box.exec();
+                if (box.clickedButton() != go)
+                    return;
+            }
+            // Where the branch goes on each remote: where it already follows, or its own name.
+            QList<GitPushTarget> targets;
+            bool upstreamGiven = !current->upstream.isEmpty();
+            for (const QString &remote : dialog.selectedRemotes()) {
+                GitPushTarget t;
+                t.remote = remote;
+                const bool tracked = remote == current->upstreamRemote && !current->upstreamBranch.isEmpty();
+                t.branch = tracked ? current->upstreamBranch : name;
+                if (!upstreamGiven) { // the first remote becomes what the branch follows
+                    t.setUpstream = true;
+                    upstreamGiven = true;
+                }
+                targets << t;
+            }
+            const QString remotesText = dialog.selectedRemotes().join(QStringLiteral(", "));
+            runRemote(QStringLiteral("Pushing to %1\u2026").arg(remotesText),
+                      QStringLiteral("Pushed %1 to %2").arg(name, remotesText),
+                      [name, targets, force](GitBackend &git, std::stop_token stop) {
+                          return ::pushToRemotes(git, name, targets, force, stop);
+                      });
+        });
+}
+
 void MainWindow::startAskpass()
 {
     if (m_askpass)
@@ -1052,6 +1133,7 @@ void MainWindow::createGitPanel()
     connect(m_gitPanel, &GitPanel::abortMergeRequested, this, [this] { abortMerge(); });
     connect(m_gitPanel, &GitPanel::fetchRequested, this, [this] { fetchRemotes(); });
     connect(m_gitPanel, &GitPanel::pullRequested, this, [this] { pullBranch(GitPullMode::FastForwardOnly); });
+    connect(m_gitPanel, &GitPanel::pushToRemotesRequested, this, [this] { pushToRemotes(); });
     connect(m_gitPanel, &GitPanel::pushRequested, this, [this](bool force) { pushBranch(force); });
     connect(m_gitPanel, &GitPanel::cancelRemoteRequested, this, [this] { m_remoteJob.cancel(); });
 

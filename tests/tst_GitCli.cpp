@@ -1,4 +1,5 @@
 #include "GitCli.h"
+#include "PushToRemotes.h"
 #include "BranchName.h"
 #include "TestRepo.h"
 
@@ -1213,6 +1214,110 @@ private slots:
         QVERIFY(!git.push("nowhere", "main", "main", false, false));
         QVERIFY(!git.push("origin", "no-such-branch", "main", false, false));
         QVERIFY(cloud.bare.git({"rev-parse", "--verify", "-q", "main"}).isEmpty());
+    }
+
+    void oneBranchGoesToEveryRemote()
+    {
+        Cloud github, gitlab;
+        TestRepo mine;
+        mine.git({"remote", "add", "github", github.bare.path()});
+        mine.git({"remote", "add", "gitlab", gitlab.bare.path()});
+        mine.write("a.txt", "1\n");
+        mine.commitAll("one");
+        GitCli git(mine.path());
+
+        const auto result = pushToRemotes(git, "main", {{"github", "main", true}, {"gitlab", "main", false}}, false);
+        QVERIFY2(result, qPrintable(result ? "" : result.error().stderrText));
+        QVERIFY(result.value().stderrText.contains("== github: pushed =="));
+        QVERIFY(result.value().stderrText.contains("== gitlab: pushed =="));
+        const QByteArray head = mine.git({"rev-parse", "HEAD"});
+        QCOMPARE(github.bare.git({"rev-parse", "main"}), head);
+        QCOMPARE(gitlab.bare.git({"rev-parse", "main"}), head);
+        // Only the first remote became what the branch follows.
+        const auto listed = git.branches();
+        QVERIFY(listed);
+        for (const GitBranch &b : listed.value()) {
+            if (b.name == "main")
+                QCOMPARE(b.upstream, QString("github/main"));
+        }
+
+        // The next change goes to both again.
+        mine.write("a.txt", "2\n");
+        mine.commitAll("two");
+        QVERIFY(pushToRemotes(git, "main", {{"github", "main", false}, {"gitlab", "main", false}}, false));
+        QCOMPARE(gitlab.bare.git({"rev-parse", "main"}), mine.git({"rev-parse", "HEAD"}));
+    }
+
+    void aRemoteThatRefusesDoesNotStopTheOthers()
+    {
+        Cloud github, gitlab, third;
+        TestRepo mine, theirs;
+        mine.git({"remote", "add", "github", github.bare.path()});
+        mine.git({"remote", "add", "gitlab", gitlab.bare.path()});
+        mine.git({"remote", "add", "third", third.bare.path()});
+        theirs.git({"remote", "add", "origin", gitlab.bare.path()});
+        mine.write("a.txt", "1\n");
+        mine.commitAll("one");
+        GitCli git(mine.path());
+        QVERIFY(pushToRemotes(git, "main", {{"github", "main", false}, {"gitlab", "main", false}, {"third", "main", false}}, false));
+
+        // gitlab moves on without us; github and third do not.
+        theirs.git({"pull", "-q", "origin", "main"});
+        theirs.write("t.txt", "t\n");
+        theirs.commitAll("theirs");
+        theirs.git({"push", "-q", "origin", "main"});
+        mine.write("a.txt", "2\n");
+        mine.commitAll("two");
+
+        const auto result = pushToRemotes(git, "main", {{"github", "main", false}, {"gitlab", "main", false}, {"third", "main", false}}, false);
+        QVERIFY(!result);
+        QCOMPARE(result.error().kind, GitErrorKind::PushRejected);
+        const QString report = result.error().stderrText;
+        QVERIFY2(report.contains("== github: pushed ==") && report.contains("== gitlab: FAILED ==")
+                     && report.contains("== third: pushed =="), qPrintable(report));
+        const QByteArray head = mine.git({"rev-parse", "HEAD"});
+        QCOMPARE(github.bare.git({"rev-parse", "main"}), head);
+        QCOMPARE(third.bare.git({"rev-parse", "main"}), head);
+        QCOMPARE(QString(gitlab.bare.git({"log", "-1", "--format=%s", "main"}).trimmed()), QString("theirs"));
+    }
+
+    void pushingToRemotesUnderADifferentNameAndWithLease()
+    {
+        Cloud one, two;
+        TestRepo mine;
+        mine.git({"remote", "add", "one", one.bare.path()});
+        mine.git({"remote", "add", "two", two.bare.path()});
+        mine.write("a.txt", "1\n");
+        mine.commitAll("one");
+        GitCli git(mine.path());
+        QVERIFY(pushToRemotes(git, "main", {{"one", "dev", false}, {"two", "main", false}}, false));
+        QVERIFY(!one.bare.git({"rev-parse", "--verify", "-q", "dev"}).isEmpty());
+        mine.git({"commit", "-q", "--amend", "-m", "reworded"});
+        QVERIFY(!pushToRemotes(git, "main", {{"one", "dev", false}, {"two", "main", false}}, false));
+        const auto forced = pushToRemotes(git, "main", {{"one", "dev", false}, {"two", "main", false}}, true);
+        QVERIFY(forced);
+        QCOMPARE(QString(two.bare.git({"log", "-1", "--format=%s", "main"}).trimmed()), QString("reworded"));
+    }
+
+    void pushingToNothingOrAMissingRemoteSaysSo()
+    {
+        TestRepo mine;
+        mine.write("a.txt", "1\n");
+        mine.commitAll("one");
+        GitCli git(mine.path());
+        QVERIFY(pushToRemotes(git, "main", {}, false)); // nothing to do is not an error
+        const auto result = pushToRemotes(git, "main", {{"nowhere", "main", false}}, false);
+        QVERIFY(!result);
+        QVERIFY(result.error().stderrText.contains("== nowhere: FAILED =="));
+
+        std::stop_source source;
+        source.request_stop();
+        Cloud c;
+        mine.git({"remote", "add", "c", c.bare.path()});
+        const auto cancelled = pushToRemotes(git, "main", {{"c", "main", false}}, false, source.get_token());
+        QVERIFY(!cancelled);
+        QCOMPARE(cancelled.error().kind, GitErrorKind::Cancelled);
+        QVERIFY(c.bare.git({"rev-parse", "--verify", "-q", "main"}).isEmpty());
     }
 
     void failuresAreToldApart()

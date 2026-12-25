@@ -379,16 +379,34 @@ private slots:
         // The force entry is in the menu and asks for the lease.
         QToolButton *pushButton = button("Push");
         QVERIFY(pushButton->menu());
-        QVERIFY(pushButton->menu()->actions().first()->isEnabled());
-        pushButton->menu()->actions().first()->trigger();
+        QAction *forceAction = nullptr;
+        for (auto *a : pushButton->menu()->actions()) {
+            if (a->text().startsWith("Force push"))
+                forceAction = a;
+        }
+        QVERIFY(forceAction);
+        forceAction->trigger();
         QCOMPARE(push.count(), 2);
         QCOMPARE(push.at(1).at(0).toBool(), true);
+
+        // Several remotes: the first menu entry.
+        QSignalSpy several(&panel, &GitPanel::pushToRemotesRequested);
+        QAction *severalAction = nullptr;
+        for (auto *a : pushButton->menu()->actions()) {
+            if (a->text().startsWith("Push to remotes"))
+                severalAction = a;
+        }
+        QVERIFY(severalAction);
+        QVERIFY(severalAction->isEnabled());
+        severalAction->trigger();
+        QCOMPARE(several.count(), 1);
 
         // Busy: everything off, a label and a Cancel button.
         panel.setBusy("Fetching...");
         QVERIFY(!button("Fetch")->isEnabled());
         QVERIFY(!button("Pull")->isEnabled());
         QVERIFY(!button("Push")->isEnabled());
+        QVERIFY(!severalAction->isEnabled());
         QPushButton *cancelButton = nullptr;
         for (auto *b : panel.findChildren<QPushButton *>()) {
             if (b->text() == "Cancel" && b->isVisible())

@@ -23,6 +23,34 @@ class tst_RemoteDialogs : public QObject
     }
 
 private slots:
+    void pushToDialogStartsWithEveryRemoteTicked()
+    {
+        PushToDialog dialog("main", remotes());
+        QCOMPARE(dialog.selectedRemotes(), QStringList({"backup", "origin"}));
+        QVERIFY(!dialog.forceWithLease());
+        QVERIFY(dialog.canPush());
+    }
+
+    void pushToDialogFollowsTheTicks()
+    {
+        PushToDialog dialog("main", remotes());
+        dialog.setChecked("backup", false);
+        QCOMPARE(dialog.selectedRemotes(), QStringList({"origin"}));
+        dialog.setChecked("origin", false);
+        QVERIFY(dialog.selectedRemotes().isEmpty());
+        QVERIFY(!dialog.canPush());
+        QPushButton *push = nullptr;
+        for (auto *b : dialog.findChildren<QPushButton *>()) {
+            if (b->text() == "Push")
+                push = b;
+        }
+        QVERIFY(push);
+        QVERIFY(!push->isEnabled());
+        dialog.setChecked("backup", true);
+        QVERIFY(push->isEnabled());
+        QCOMPARE(dialog.selectedRemotes(), QStringList({"backup"}));
+    }
+
     void originIsPickedFirst()
     {
         PublishDialog dialog("topic", remotes());

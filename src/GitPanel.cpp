@@ -130,6 +130,7 @@ GitPanel::GitPanel(QWidget *parent) : QWidget(parent)
     m_pushButton = makeSync(QStringLiteral("Push"), QStringLiteral("Send this branch to the remote"));
     m_pushButton->setPopupMode(QToolButton::MenuButtonPopup);
     auto *pushMenu = new QMenu(m_pushButton);
+    m_pushToRemotes = pushMenu->addAction(QStringLiteral("Push to remotes\u2026"));
     m_forcePush = pushMenu->addAction(QStringLiteral("Force push (with lease)\u2026"));
     m_pushButton->setMenu(pushMenu);
     m_busyText = new QLabel(m_sync);
@@ -142,6 +143,7 @@ GitPanel::GitPanel(QWidget *parent) : QWidget(parent)
     connect(m_fetchButton, &QToolButton::clicked, this, [this] { emit fetchRequested(); });
     connect(m_pullButton, &QToolButton::clicked, this, [this] { emit pullRequested(); });
     connect(m_pushButton, &QToolButton::clicked, this, [this] { emit pushRequested(false); });
+    connect(m_pushToRemotes, &QAction::triggered, this, [this] { emit pushToRemotesRequested(); });
     connect(m_forcePush, &QAction::triggered, this, [this] { emit pushRequested(true); });
     connect(m_cancelRemote, &QPushButton::clicked, this, [this] { emit cancelRemoteRequested(); });
 
@@ -312,6 +314,7 @@ void GitPanel::updateSync()
                                        : hasUpstream ? QStringLiteral("Send this branch to %1").arg(b.upstream)
                                                      : QStringLiteral("Send this branch to a remote for the first time"));
     m_forcePush->setEnabled(hasUpstream);
+    m_pushToRemotes->setEnabled(!busy && onBranch && !b.oid.isEmpty());
     m_sync->show();
 }
 

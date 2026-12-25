@@ -75,6 +75,7 @@ private:
     void fetchRemotes();
     void pullBranch(GitPullMode mode);
     void pushBranch(bool forceWithLease);
+    void pushToRemotes();
     void startAskpass();
     void deleteBranch(const QString &name);
     void abortMerge();

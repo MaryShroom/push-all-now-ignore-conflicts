@@ -73,6 +73,7 @@ Optional track, not decided yet. Does not block Stages 2 to 6. Weigh it against:
 - [x] Fetch (all remotes), with a busy label and Cancel (no percentage: git prints none without a terminal)
 - [x] Pull: fast-forward only, and when branches diverged offer a merge; stops on conflicts (reuses the merge banner)
 - [x] Push the current branch; Publish sets the upstream on first push
+- [x] Push one branch to several remotes in one go (arrow next to Push: Push to remotes)
 - [x] Force push only as `--force-with-lease`, behind a confirmation (amended commits)
 - [x] Credentials: SSH keys and credential helpers work; password, passphrase and host-key questions open a dialog (`panic-askpass`)
 - [x] Ahead/behind on the Pull and Push buttons, refreshed after fetch
