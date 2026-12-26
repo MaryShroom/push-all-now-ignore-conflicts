@@ -77,6 +77,8 @@ private slots:
     // that keeps U+2029 may change this test.
     void paragraphSeparatorDoesNotRoundTrip()
     {
+        if (qEnvironmentVariable("PANIC_EDITOR") == QLatin1String("custom"))
+            QSKIP("the custom editor keeps U+2029");
         Editor *editor = createEditor();
         std::unique_ptr<QWidget> holder(editor->widget());
         const QString text = QStringLiteral("a\u2029b");

@@ -1,7 +1,9 @@
 #include "PlainTextEditor.h"
 
 #include "CodeEditor.h"
+#include "ViewEditor.h"
 
+#include <QProcessEnvironment>
 #include <QTextBlock>
 #include <QTextCursor>
 #include <QTextDocument>
@@ -85,5 +87,9 @@ void PlainTextEditor::setCursorPosition(CursorPosition position)
 
 Editor *createEditor()
 {
+    // The custom editor is opt-in until it has what CodeEditor has (current line
+    // highlight, ...): start the app with PANIC_EDITOR=custom to try it.
+    if (qEnvironmentVariable("PANIC_EDITOR") == QLatin1String("custom"))
+        return new ViewEditor;
     return new PlainTextEditor;
 }

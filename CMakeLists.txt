@@ -59,6 +59,8 @@ add_library(panic_editor STATIC
     src/EditView.h
     src/PlainTextEditor.cpp
     src/PlainTextEditor.h
+    src/ViewEditor.cpp
+    src/ViewEditor.h
     src/TextView.cpp
     src/TextView.h
 )
