@@ -136,6 +136,12 @@ void TextView::ensureOffsetVisible(size_t offset)
         horizontal->setValue(x + qCeil(m_cellWidth) + 2 - textWidth);
 }
 
+void TextView::setHighlightCurrentLine(bool on)
+{
+    m_highlightCurrentLine = on;
+    viewport()->update();
+}
+
 void TextView::setSpanProvider(SpanProvider provider)
 {
     m_spanProvider = std::move(provider);
@@ -370,6 +376,12 @@ void TextView::paintLine(QPainter &painter, size_t line, int y, int viewportWidt
 
     if (style.background.isValid())
         painter.fillRect(QRect(gutter, y, viewportWidth - gutter, m_lineHeight), style.background);
+    const bool currentLine = m_highlightCurrentLine && m_rope.lineOfOffset(m_selections.primary().head) == line;
+    if (currentLine) {
+        QColor tint = pal.color(QPalette::Highlight);
+        tint.setAlpha(40);
+        painter.fillRect(QRect(gutter, y, viewportWidth - gutter, m_lineHeight), tint);
+    }
 
     const size_t lineStart = m_rope.lineStart(line);
     const size_t lineEnd = m_rope.lineEnd(line);
@@ -591,7 +603,7 @@ void TextView::paintLine(QPainter &painter, size_t line, int y, int viewportWidt
         painter.fillRect(QRect(0, y, gutter, m_lineHeight), tint);
     }
     painter.setFont(font());
-    painter.setPen(pal.color(QPalette::PlaceholderText));
+    painter.setPen(pal.color(currentLine ? QPalette::Text : QPalette::PlaceholderText));
     const QString number = style.gutter ? *style.gutter : QString::number(line + 1);
     painter.drawText(QRect(0, y, gutter - kGutterPadding, m_lineHeight),
                      Qt::AlignRight | Qt::AlignVCenter, number);

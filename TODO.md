@@ -26,7 +26,7 @@ Optional track, not decided yet. Does not block Stages 2 to 6. Weigh it against:
 - [x] Incremental highlighting (tree-sitter), parsed off the UI thread (C and C++; more languages are a grammar and a query file each, see `cmake/TreeSitter.cmake` and `src/highlight/`)
 - [ ] Folding and gutter markers (including git change marks)
 - [ ] Soft wrap, huge files, very long lines
-- [ ] Swap `CodeEditor` for the custom widget (started: `ViewEditor` exists and `PANIC_EDITOR=custom` selects it; still to do: current line highlight, then make it the default)
+- [x] Swap `CodeEditor` for the custom widget (`ViewEditor`; `PANIC_EDITOR=plain` brings the old one back until it is deleted)
 
 ## Stage 2: Repo status
 - [x] Detect a git repo from the opened folder

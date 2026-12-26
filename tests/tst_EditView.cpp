@@ -758,6 +758,33 @@ private slots:
         QCOMPARE(view->toPlainText(), QString("ab"));
     }
 
+    // ---- current line ----
+
+    void theCaretsLineIsTintedAndItsNumberIsDarker()
+    {
+        auto view = make("one\ntwo\nthree\n");
+        view->setCaretVisible(false);
+        view->setCursorPosition({1, 0});
+        auto tinted = [&](int line) {
+            const QImage image = view->viewport()->grab().toImage();
+            const QPoint inside = view->pointForCell(size_t(line), 40) + QPoint(0, 2); // empty space on the line
+            return image.pixelColor(inside) != view->palette().color(QPalette::Base);
+        };
+        QVERIFY(!tinted(0));
+        QVERIFY(tinted(1));
+        QVERIFY(!tinted(2));
+        view->setCursorPosition({2, 1});
+        QVERIFY(!tinted(1));
+        QVERIFY(tinted(2));
+        // Only the primary caret counts.
+        view->setCursorPosition({0, 0});
+        QTest::keyClick(view.get(), Qt::Key_Down, Qt::ControlModifier | Qt::AltModifier);
+        QVERIFY(tinted(1));
+        QVERIFY(!tinted(0));
+        view->setHighlightCurrentLine(false);
+        QVERIFY(!tinted(1));
+    }
+
     // ---- syntax highlighting ----
 
     void aFileNameTurnsHighlightingOnAndOff()

@@ -72,6 +72,10 @@ public:
     const Rope &rope() const { return m_rope; }
     void setText(const QString &text);
 
+    // Tints the line of the primary caret and draws its number in the text color.
+    // Off by default; a diff viewer has no caret.
+    void setHighlightCurrentLine(bool on);
+
     // Called for each visible line when painting. Call update() on the
     // viewport, or this function again, when its answers change.
     void setLineStyler(LineStyler styler);
@@ -206,6 +210,7 @@ private:
     mutable std::vector<ActionHit> m_actionHits; // filled while painting
 
     SpanProvider m_spanProvider;
+    bool m_highlightCurrentLine = false;
 
     QString m_preedit;
     std::string m_preeditUtf8;

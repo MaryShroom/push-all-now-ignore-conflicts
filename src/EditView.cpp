@@ -33,6 +33,7 @@ EditView::EditView(QWidget *parent) : TextView(parent)
 {
     setCaretVisible(true);
     setMultiCursorMouse(true);
+    setHighlightCurrentLine(true);
     setAttribute(Qt::WA_InputMethodEnabled, true);
     m_observer = m_session.buffer().addObserver([this](const TextChange &change) { noteChange(change); });
     connect(this, &TextView::selectionChanged, this, [this] { viewChangedSelection(); });

@@ -87,9 +87,9 @@ void PlainTextEditor::setCursorPosition(CursorPosition position)
 
 Editor *createEditor()
 {
-    // The custom editor is opt-in until it has what CodeEditor has (current line
-    // highlight, ...): start the app with PANIC_EDITOR=custom to try it.
-    if (qEnvironmentVariable("PANIC_EDITOR") == QLatin1String("custom"))
+    // The custom editor (EditView) is the editor. The old one, QPlainTextEdit
+    // underneath, stays for now as a way out: start with PANIC_EDITOR=plain.
+    if (qEnvironmentVariable("PANIC_EDITOR") != QLatin1String("plain"))
         return new ViewEditor;
     return new PlainTextEditor;
 }
