@@ -85,6 +85,28 @@ class tst_EditView : public QObject
     static QString japanese() { return QString::fromUtf8("\xE6\x97\xA5\xE6\x9C\xAC"); }      // two wide characters
     static QString kana() { return QString::fromUtf8("\xE3\x81\xAB\xE3\x81\xBB"); }         // two more
 
+    template<class Condition>
+    static bool waitUntil(Condition condition, int milliseconds = 10000)
+    {
+        QElapsedTimer timer;
+        timer.start();
+        while (!condition()) {
+            if (timer.elapsed() > milliseconds)
+                return false;
+            QTest::qWait(5);
+        }
+        return true;
+    }
+    // The colors of all the text, as the view would draw it.
+    static QList<QRgb> colorsOf(const EditView &view)
+    {
+        QList<QRgb> colors;
+        const size_t size = view.rope().size();
+        for (size_t i = 0; i < size; ++i)
+            colors.push_back(view.syntaxColorAt(i).isValid() ? view.syntaxColorAt(i).rgb() : 0);
+        return colors;
+    }
+
 private slots:
     void typingEditsAndReportsChanges()
     {
@@ -734,6 +756,137 @@ private slots:
         QCOMPARE(view->cursorPosition(), (EditView::CursorPosition{0, 3}));
         QTest::keyClick(view.get(), Qt::Key_Backspace);
         QCOMPARE(view->toPlainText(), QString("ab"));
+    }
+
+    // ---- syntax highlighting ----
+
+    void aFileNameTurnsHighlightingOnAndOff()
+    {
+        auto view = make("int x = 1;\nreturn x;\n");
+        QCOMPARE(view->languageName(), QString());
+        view->setFileName("main.c");
+        QCOMPARE(view->languageName(), QString("c"));
+        QVERIFY(waitUntil([&] { return view->syntaxColorAt(0).isValid(); }));
+        view->setFileName("main.cpp");
+        QCOMPARE(view->languageName(), QString("cpp"));
+        QVERIFY(waitUntil([&] { return view->syntaxColorAt(0).isValid(); }));
+        view->setFileName("notes.txt");
+        QCOMPARE(view->languageName(), QString());
+        QVERIFY(!view->syntaxColorAt(0).isValid());
+    }
+
+    void colorsFollowTheCode()
+    {
+        auto view = make("int x = 1; // note\nreturn x;\n");
+        view->setFileName("a.c");
+        QVERIFY(waitUntil([&] { return view->syntaxColorAt(0).isValid(); }));
+        const QColor type = view->syntaxColorAt(0);                 // int
+        const QColor keyword = view->syntaxColorAt(19);             // return
+        const QColor number = view->syntaxColorAt(8);               // 1
+        const QColor comment = view->syntaxColorAt(12);             // // note
+        QVERIFY(keyword.isValid() && number.isValid() && comment.isValid());
+        QVERIFY(type != keyword);
+        QVERIFY(number != comment);
+        QVERIFY(!view->syntaxColorAt(4).isValid()); // x is plain
+        QCOMPARE(view->syntaxColorAt(13), comment);
+    }
+
+    void typingKeepsTheColorsWhereTheyAreAndThenCatchesUp()
+    {
+        auto view = make("return 1;\n");
+        view->setFileName("a.c");
+        QVERIFY(waitUntil([&] { return view->syntaxColorAt(0).isValid(); }));
+        const QColor keyword = view->syntaxColorAt(0);
+        view->setCursorPosition({0, 0});
+        QTest::keyClick(view.get(), Qt::Key_Return); // everything moves down a line
+        // At once, with no round trip to the worker: "return" is still colored, one line down.
+        QCOMPARE(view->syntaxColorAt(1), keyword);
+        QVERIFY(!view->syntaxColorAt(0).isValid());
+        // Type a comment in front of it; later it is all comment.
+        view->setCursorPosition({0, 0});
+        typeText(*view, "// ");
+        QVERIFY(waitUntil([&] {
+            return view->syntaxColorAt(0).isValid() && view->syntaxColorAt(0) != keyword &&
+                   view->syntaxColorAt(2) == view->syntaxColorAt(0);
+        }));
+        QCOMPARE(view->syntaxColorAt(4), keyword); // the next line is code again
+    }
+
+    void editingThenUndoingEndsUpWithTheColorsOfAFreshLoad()
+    {
+        const QString original = "int main() {\n    return 0;\n}\n";
+        auto view = make(original);
+        view->setFileName("a.cpp");
+        QVERIFY(waitUntil([&] { return view->syntaxColorAt(0).isValid(); }));
+        view->setCursorPosition({1, 4});
+        typeText(*view, "if (x) /* c */ ");
+        QTest::keyClick(view.get(), Qt::Key_Return);
+        view->selectAll();
+        typeText(*view, "class A { int f() { return 1; } };");
+        QTest::keyClick(view.get(), Qt::Key_Z, Qt::ControlModifier);
+        QTest::keyClick(view.get(), Qt::Key_Z, Qt::ControlModifier);
+        auto fresh = make(view->toPlainText());
+        fresh->setFileName("a.cpp");
+        QVERIFY(waitUntil([&] { return colorsOf(*view) == colorsOf(*fresh) && view->syntaxColorAt(0).isValid(); }));
+        // And all the way back.
+        for (int i = 0; i < 100; ++i)
+            view->undo();
+        QCOMPARE(view->toPlainText(), original);
+        auto original_ = make(original);
+        original_->setFileName("a.cpp");
+        QVERIFY(waitUntil([&] { return colorsOf(*view) == colorsOf(*original_) && view->syntaxColorAt(0).isValid(); }));
+    }
+
+    void loadingNewTextStartsOver()
+    {
+        auto view = make("int a;\n");
+        view->setFileName("a.c");
+        QVERIFY(waitUntil([&] { return view->syntaxColorAt(0).isValid(); }));
+        view->setPlainText("// only a comment\n");
+        QVERIFY(waitUntil([&] { return view->syntaxColorAt(0).isValid(); }));
+        QCOMPARE(view->syntaxColorAt(0), view->syntaxColorAt(10));
+    }
+
+    void colorsOfALongFileFollowTheScrolling()
+    {
+        QString text;
+        for (int i = 0; i < 5000; ++i)
+            text += QString("int v%1 = %1; // line\n").arg(i);
+        auto view = make(text);
+        view->setFileName("a.c");
+        QVERIFY(waitUntil([&] { return view->syntaxColorAt(0).isValid(); }));
+        // Far from the top nothing has been asked for yet.
+        const size_t far = view->rope().lineStart(4000);
+        QVERIFY(!view->syntaxColorAt(far).isValid());
+        view->verticalScrollBar()->setValue(3990);
+        QVERIFY(waitUntil([&] { return view->syntaxColorAt(far).isValid(); }));
+    }
+
+    void colorsAreDrawn()
+    {
+        auto view = make("int f() { return 1; return 2; return 3; }\n");
+        view->setCaretVisible(false); // it is drawn in the text color
+        const QColor plainText = view->palette().color(QPalette::Text);
+        const QImage before = view->viewport()->grab().toImage();
+        view->setFileName("a.c");
+        QVERIFY(waitUntil([&] { return view->syntaxColorAt(0).isValid(); }));
+        const QColor keyword = view->syntaxColorAt(10); // "return"
+        QVERIFY(keyword.isValid());
+        auto closeTo = [](const QColor &a, const QColor &b) {
+            return std::abs(a.red() - b.red()) < 30 && std::abs(a.green() - b.green()) < 30 &&
+                   std::abs(a.blue() - b.blue()) < 30;
+        };
+        auto count = [&](const QImage &image, const QColor &color) {
+            int n = 0;
+            for (int y = 0; y < image.height(); ++y)
+                for (int x = view->gutterWidth(); x < image.width(); ++x) // not the line numbers
+                    n += closeTo(image.pixelColor(x, y), color);
+            return n;
+        };
+        QVERIFY(count(before, plainText) > 20);
+        const QImage after = view->viewport()->grab().toImage();
+        QVERIFY(count(after, keyword) > 20);
+        QVERIFY(count(after, plainText) < count(before, plainText) / 2); // most of it changed color
     }
 
     void hugeSelectionsAndManyCaretsStayResponsive()

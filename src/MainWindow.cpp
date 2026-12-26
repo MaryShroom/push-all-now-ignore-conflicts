@@ -353,6 +353,7 @@ void MainWindow::openFile(const QString &path)
 
     Editor *editor = createEditor();
     editor->setText(normalized);
+    editor->setFileName(info.fileName());
     m_files.insert(editor, OpenFile{filePath, eol, hasBom, info.lastModified().toMSecsSinceEpoch()});
 
     // If the editor can't hand the text back unchanged, saving would corrupt

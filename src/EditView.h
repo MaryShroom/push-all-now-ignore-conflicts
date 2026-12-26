@@ -1,9 +1,13 @@
 #pragma once
 
 #include "EditSession.h"
+#include "HighlightMap.h"
 #include "TextView.h"
 
 #include <QInputMethodEvent>
+#include <array>
+#include <atomic>
+#include <memory>
 #include <QString>
 #include <QVariant>
 
@@ -19,16 +23,33 @@
 //   the mouse is the primary selection, and middle click pastes it.
 // - The caret does not blink. Nothing runs while idle.
 // - Text is '\n' separated; a paste is converted to that.
+// - Syntax highlighting with tree-sitter, for the languages in highlight/Languages.h.
+//   Parsing happens on a thread of its own; typing never waits for it, and the
+//   colors catch up a moment later.
 // - Input methods (Chinese, Japanese, Korean, compose keys, emoji pickers). Text
 //   being composed is drawn at the primary caret and is not in the document
 //   until it is committed; a commit is typed at every caret. A click, a cursor
 //   key or any other change commits what is being composed first.
+namespace highlight {
+class SyntaxHighlighter;
+}
+
 class EditView : public TextView
 {
     Q_OBJECT
 
 public:
     explicit EditView(QWidget *parent = nullptr);
+    ~EditView() override;
+
+    // The name of the file, from which the language for syntax highlighting is
+    // chosen ("main.cpp"). A name with no known language turns it off.
+    void setFileName(const QString &fileName);
+    // "c", "cpp", or empty when there is no highlighting.
+    QString languageName() const { return m_languageName; }
+    // The color the text at `offset` is drawn in, or an invalid color for
+    // the ordinary text color. For tests.
+    QColor syntaxColorAt(size_t offset) const;
 
     // Replaces everything. Afterwards the text is unmodified, there is nothing
     // to undo and the caret is at the start.
@@ -76,6 +97,8 @@ protected:
     void mousePressEvent(QMouseEvent *event) override;
     void focusInEvent(QFocusEvent *event) override;
     void focusOutEvent(QFocusEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
+    void changeEvent(QEvent *event) override;
 
 private:
     template<class Command>
@@ -86,6 +109,9 @@ private:
     void pasteText(const QString &text, bool lines);
     void noteChange(const TextChange &change);
     void commitPreedit();
+    void highlightsReady();
+    void wantHighlights();
+    void buildTheme();
     struct Surrounding {
         size_t start = 0; // byte offset of the text in the document
         QString text;     // part of the primary caret's line
@@ -100,4 +126,15 @@ private:
     bool m_lastModified = false;
     size_t m_pendingLongest = 0;  // widest line touched by edits not yet shown
     int m_observer = 0;
+
+    struct TokenStyle {
+        QColor color;
+        bool italic = false;
+    };
+    std::array<TokenStyle, size_t(highlight::Token::Count)> m_theme;
+    highlight::HighlightMap m_highlights;
+    QString m_languageName;
+    bool m_resetting = false;
+    std::atomic<bool> m_highlightPosted{false};
+    std::unique_ptr<highlight::SyntaxHighlighter> m_highlighter; // null without a language
 };

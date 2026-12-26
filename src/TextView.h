@@ -52,6 +52,20 @@ public:
     };
     using LineStyler = std::function<LineStyle(size_t line)>;
 
+    // Colors for parts of a line, for syntax highlighting. Offsets are in the
+    // Rope. The provider appends the spans that overlap [from, to) to `out`,
+    // sorted and without overlaps; text between spans has the line's own color.
+    struct ColorSpan {
+        size_t start = 0;
+        size_t end = 0;
+        QColor color;
+        bool italic = false;
+        bool bold = false;
+    };
+    using SpanProvider = std::function<void(size_t from, size_t to, std::vector<ColorSpan> &out)>;
+    // Call update() on the viewport when its answers change.
+    void setSpanProvider(SpanProvider provider);
+
     explicit TextView(QWidget *parent = nullptr);
 
     void setRope(const Rope &rope);
@@ -190,6 +204,8 @@ private:
         int index;
     };
     mutable std::vector<ActionHit> m_actionHits; // filled while painting
+
+    SpanProvider m_spanProvider;
 
     QString m_preedit;
     std::string m_preeditUtf8;

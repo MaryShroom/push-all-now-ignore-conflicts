@@ -23,7 +23,7 @@ Optional track, not decided yet. Does not block Stages 2 to 6. Weigh it against:
 - [x] Custom read-only view: paint visible lines only, gutter, line coloring (can double as the Stage 3 diff viewer)
 - [x] Editing: cursor, selections ready for multi-cursor, undo/redo, clipboard
 - [x] IME (preedit) support
-- [ ] Incremental highlighting (tree-sitter), parsed off the UI thread
+- [x] Incremental highlighting (tree-sitter), parsed off the UI thread (C and C++; more languages are a grammar and a query file each, see `cmake/TreeSitter.cmake` and `src/highlight/`)
 - [ ] Folding and gutter markers (including git change marks)
 - [ ] Soft wrap, huge files, very long lines
 - [ ] Swap `CodeEditor` for the custom widget (started: `ViewEditor` exists and `PANIC_EDITOR=custom` selects it; still to do: current line highlight, then make it the default)
@@ -88,5 +88,4 @@ Optional track, not decided yet. Does not block Stages 2 to 6. Weigh it against:
 - [ ] Commit graph (lazy-loaded pages, custom-painted lanes; consider libgit2 or `git cat-file --batch`)
 - [ ] Rebase
 - [ ] Conflict resolution
-- [ ] Syntax highlighting (tree-sitter)
 - [ ] Native Wayland (`qt6-wayland`)

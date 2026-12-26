@@ -1,5 +1,5 @@
-cmake_minimum_required(VERSION 3.16)
-project(PANIC VERSION 0.0.1 LANGUAGES CXX)
+cmake_minimum_required(VERSION 3.18)
+project(PANIC VERSION 0.0.1 LANGUAGES C CXX)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE RelWithDebInfo)
@@ -28,6 +28,42 @@ add_library(panic_text STATIC
     src/text/TextBuffer.h
 )
 target_include_directories(panic_text PUBLIC src/text)
+
+# Syntax highlighting: tree-sitter parsing on a thread of its own, and the colors
+# it produces. Without tree-sitter (-DPANIC_TREE_SITTER=OFF) only the parts that
+# do not need it are built and no file gets highlighted.
+include(cmake/TreeSitter.cmake)
+add_library(panic_highlight STATIC
+    src/highlight/HighlightMap.cpp
+    src/highlight/HighlightMap.h
+    src/highlight/Languages.cpp
+    src/highlight/Languages.h
+    src/highlight/Token.cpp
+    src/highlight/Token.h
+)
+target_include_directories(panic_highlight PUBLIC src/highlight)
+target_link_libraries(panic_highlight PUBLIC panic_text)
+if(PANIC_TREE_SITTER)
+    set(panic_generated ${CMAKE_CURRENT_BINARY_DIR}/generated)
+    file(MAKE_DIRECTORY ${panic_generated})
+    panic_embed_text(${panic_generated}/query_c_common.cpp c_common ${CMAKE_CURRENT_SOURCE_DIR}/src/highlight/queries/c_common.scm)
+    panic_embed_text(${panic_generated}/query_c_only.cpp c_only ${CMAKE_CURRENT_SOURCE_DIR}/src/highlight/queries/c_only.scm)
+    panic_embed_text(${panic_generated}/query_cpp_extra.cpp cpp_extra ${CMAKE_CURRENT_SOURCE_DIR}/src/highlight/queries/cpp_extra.scm)
+    target_sources(panic_highlight PRIVATE
+        src/highlight/SyntaxHighlighter.cpp
+        src/highlight/SyntaxHighlighter.h
+        ${panic_generated}/query_c_common.cpp
+        ${panic_generated}/query_c_only.cpp
+        ${panic_generated}/query_cpp_extra.cpp
+    )
+    target_link_libraries(panic_highlight PUBLIC panic_ts_runtime panic_ts_c panic_ts_cpp)
+    target_compile_definitions(panic_highlight PUBLIC PANIC_HAVE_TREE_SITTER)
+endif()
+if(MSVC)
+    target_compile_options(panic_highlight PRIVATE /W4)
+else()
+    target_compile_options(panic_highlight PRIVATE -Wall -Wextra -Wpedantic)
+endif()
 
 # Everything that talks to git. No widgets, so tests can use it too.
 add_library(panic_git STATIC
@@ -65,7 +101,7 @@ add_library(panic_editor STATIC
     src/TextView.h
 )
 target_include_directories(panic_editor PUBLIC src)
-target_link_libraries(panic_editor PUBLIC Qt6::Widgets panic_text)
+target_link_libraries(panic_editor PUBLIC Qt6::Widgets panic_text panic_highlight)
 
 # How git asks for passwords without a terminal: a server in the IDE, and the
 # small program git runs to reach it.

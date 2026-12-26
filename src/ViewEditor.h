@@ -15,6 +15,7 @@ public:
 
     QWidget *widget() const override;
     void setText(const QString &text) override;
+    void setFileName(const QString &fileName) override;
     QString text() const override;
     bool isModified() const override;
     void setModified(bool modified) override;

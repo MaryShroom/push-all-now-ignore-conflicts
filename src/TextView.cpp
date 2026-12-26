@@ -136,6 +136,12 @@ void TextView::ensureOffsetVisible(size_t offset)
         horizontal->setValue(x + qCeil(m_cellWidth) + 2 - textWidth);
 }
 
+void TextView::setSpanProvider(SpanProvider provider)
+{
+    m_spanProvider = std::move(provider);
+    viewport()->update();
+}
+
 void TextView::setPreedit(size_t offset, const QString &text, const std::vector<PreeditFormat> &formats, int cursor)
 {
     if (text.isEmpty() && m_preedit.isEmpty())
@@ -436,22 +442,64 @@ void TextView::paintLine(QPainter &painter, size_t line, int y, int viewportWidt
 
     // Text, drawn in runs of ordinary characters. A run starts at its own cell,
     // so glyph widths that are not exactly one cell cannot add up to a drift.
+    // A run has one color: it ends where a colored span starts or ends.
+    std::vector<ColorSpan> colors;
+    if (m_spanProvider)
+        m_spanProvider(lineStart, lineEnd, colors);
+    size_t nextColor = 0;
+    // The document offset of a byte of the line as drawn, or none inside the composed text.
+    auto documentOffset = [&](size_t index) -> size_t {
+        if (!hasPre || index < prePos)
+            return lineStart + index;
+        if (index < prePos + preBytes)
+            return SIZE_MAX;
+        return lineStart + index - preBytes;
+    };
+    struct RunStyle {
+        QColor color;
+        bool italic = false;
+        bool bold = false;
+        bool operator==(const RunStyle &o) const { return color == o.color && italic == o.italic && bold == o.bold; }
+    };
+    const QColor lineColor = style.foreground.isValid() ? style.foreground : pal.color(QPalette::Text);
+    auto styleAt = [&](size_t index) {
+        RunStyle result{lineColor, false, style.bold};
+        const size_t offset = documentOffset(index);
+        if (offset == SIZE_MAX)
+            return result;
+        while (nextColor < colors.size() && colors[nextColor].end <= offset)
+            ++nextColor;
+        if (nextColor < colors.size() && colors[nextColor].start <= offset) {
+            const ColorSpan &span = colors[nextColor];
+            result.color = span.color.isValid() ? span.color : lineColor;
+            result.italic = span.italic;
+            result.bold = result.bold || span.bold;
+        }
+        return result;
+    };
     QFont drawFont = font();
-    drawFont.setBold(style.bold);
-    painter.setFont(drawFont);
-    painter.setPen(style.foreground.isValid() ? style.foreground : pal.color(QPalette::Text));
+    auto applyStyle = [&](const RunStyle &runStyle) {
+        drawFont.setBold(runStyle.bold);
+        drawFont.setItalic(runStyle.italic);
+        painter.setFont(drawFont);
+        painter.setPen(runStyle.color);
+    };
 
     const double baseline = y + m_ascent;
     QString run;
     size_t runColumn = 0;
+    RunStyle runStyle;
     auto flush = [&] {
-        if (!run.isEmpty())
+        if (!run.isEmpty()) {
+            applyStyle(runStyle);
             painter.drawText(QPointF(originX + double(runColumn) * m_cellWidth, baseline), run);
+        }
         run.clear();
     };
 
     size_t column = 0;
     for (size_t i = 0; i < text.size();) {
+        const size_t charIndex = i;
         const cell::Decoded d = cell::decode(text, i);
         i += d.length;
         if (d.codePoint == '\t') {
@@ -471,19 +519,26 @@ void TextView::paintLine(QPainter &painter, size_t line, int y, int viewportWidt
         }
         if (column >= lastColumn)
             break;
+        const RunStyle here = styleAt(charIndex);
         if (cells == 2) {
             flush();
             QString wide;
             appendCodePoint(wide, d.codePoint);
+            applyStyle(here);
             painter.drawText(QPointF(originX + double(column) * m_cellWidth, baseline), wide);
         } else {
-            if (run.isEmpty())
+            if (!run.isEmpty() && !(here == runStyle))
+                flush();
+            if (run.isEmpty()) {
                 runColumn = column;
+                runStyle = here;
+            }
             appendCodePoint(run, cell::displayCharacter(d.codePoint));
         }
         column += size_t(cells);
     }
     flush();
+    applyStyle(RunStyle{lineColor, false, style.bold}); // what the rest of painting expects
 
     // Underlines of the composed text, and its own caret.
     if (hasPre) {

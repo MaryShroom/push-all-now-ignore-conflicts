@@ -15,6 +15,10 @@ panic_add_test(tst_Patch)
 panic_add_test(tst_GitCli)
 panic_add_test(tst_RepoSession)
 panic_add_test(tst_Rope)
+if(PANIC_TREE_SITTER)
+    panic_add_test(tst_Highlight)
+    target_link_libraries(tst_Highlight PRIVATE panic_highlight)
+endif()
 panic_add_test(tst_TextBuffer)
 
 # Tests that need widgets. They run on any Qt platform plugin, e.g. QT_QPA_PLATFORM=offscreen.

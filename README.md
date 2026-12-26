@@ -25,6 +25,10 @@ cmake --build build
 ./build/panic
 ``` 
 
+### Syntax highlighting
+
+Highlighting uses tree-sitter. Its sources and the grammars are downloaded from GitHub the first time CMake configures (needs `git` and a network; about 80 MB and a minute or two, once), at the versions pinned in `cmake/TreeSitter.cmake`. Offline, point `FETCHCONTENT_SOURCE_DIR_TREE_SITTER`, `..._TREE_SITTER_C` and `..._TREE_SITTER_CPP` at checkouts, or configure with `-DPANIC_TREE_SITTER=OFF` to build without highlighting.
+
 ## Tests
 
 ``` bash

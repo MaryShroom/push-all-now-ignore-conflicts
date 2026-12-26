@@ -39,6 +39,10 @@ public:
     // and make the editor read-only when they differ.
     virtual QString text() const = 0;
 
+    // The file the text belongs to, by name ("main.cpp"), for editors that
+    // color syntax. Call it after opening; it does nothing by default.
+    virtual void setFileName(const QString &fileName) { Q_UNUSED(fileName); }
+
     // Whether the text differs from what was last marked saved. Editing sets
     // it, setModified(false) is how a save clears it, and undoing back to the
     // saved text clears it too.

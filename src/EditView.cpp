@@ -1,6 +1,10 @@
 #include "EditView.h"
 
 #include "CellLayout.h"
+#include "Languages.h"
+#ifdef PANIC_HAVE_TREE_SITTER
+#include "SyntaxHighlighter.h"
+#endif
 
 #include <QApplication>
 #include <QClipboard>
@@ -10,6 +14,7 @@
 #include <QKeyEvent>
 #include <QMimeData>
 #include <QMouseEvent>
+#include <QScrollBar>
 #include <QTextCharFormat>
 
 #include <algorithm>
@@ -31,12 +36,152 @@ EditView::EditView(QWidget *parent) : TextView(parent)
     setAttribute(Qt::WA_InputMethodEnabled, true);
     m_observer = m_session.buffer().addObserver([this](const TextChange &change) { noteChange(change); });
     connect(this, &TextView::selectionChanged, this, [this] { viewChangedSelection(); });
+
+    buildTheme();
+    setSpanProvider([this](size_t from, size_t to, std::vector<ColorSpan> &out) {
+        if (m_highlights.spans().empty())
+            return;
+        std::vector<highlight::Span> spans;
+        m_highlights.spansIn(from, to, spans);
+        for (const highlight::Span &span : spans) {
+            const TokenStyle &style = m_theme[size_t(span.token)];
+            if (style.color.isValid() || style.italic)
+                out.push_back(ColorSpan{span.start, span.end, style.color, style.italic, false});
+        }
+    });
+    connect(verticalScrollBar(), &QScrollBar::valueChanged, this, [this] { wantHighlights(); });
 }
+
+EditView::~EditView()
+{
+    // Stops the thread, so nothing can post to us after this.
+    m_highlighter.reset();
+}
+
+// ---- syntax highlighting -----------------------------------------------------------
+
+void EditView::buildTheme()
+{
+    using highlight::Token;
+    const bool dark = palette().color(QPalette::Base).lightness() < 128;
+    auto set = [&](Token token, const char *light, const char *darkColor, bool italic = false) {
+        m_theme[size_t(token)] = TokenStyle{QColor(dark ? darkColor : light), italic};
+    };
+    // Close to GitHub's two themes.
+    set(Token::Keyword, "#cf222e", "#ff7b72");
+    set(Token::Type, "#953800", "#ffa657");
+    set(Token::Function, "#8250df", "#d2a8ff");
+    set(Token::String, "#0a3069", "#a5d6ff");
+    set(Token::Escape, "#0550ae", "#79c0ff");
+    set(Token::Number, "#0550ae", "#79c0ff");
+    set(Token::Comment, "#6e7781", "#8b949e", true);
+    set(Token::Constant, "#0550ae", "#79c0ff");
+    set(Token::Preprocessor, "#cf222e", "#ff7b72");
+    set(Token::Label, "#953800", "#ffa657");
+    // Plain text: operators, properties, variables.
+    m_theme[size_t(Token::None)] = TokenStyle{};
+    m_theme[size_t(Token::Operator)] = TokenStyle{};
+    m_theme[size_t(Token::Property)] = TokenStyle{};
+}
+
+void EditView::changeEvent(QEvent *event)
+{
+    TextView::changeEvent(event);
+    if (event->type() == QEvent::PaletteChange) {
+        buildTheme();
+        viewport()->update();
+    }
+}
+
+void EditView::resizeEvent(QResizeEvent *event)
+{
+    TextView::resizeEvent(event);
+    wantHighlights();
+}
+
+QColor EditView::syntaxColorAt(size_t offset) const
+{
+    std::vector<highlight::Span> spans;
+    m_highlights.spansIn(offset, offset + 1, spans);
+    return spans.empty() ? QColor() : m_theme[size_t(spans.front().token)].color;
+}
+
+#ifdef PANIC_HAVE_TREE_SITTER
+
+void EditView::setFileName(const QString &fileName)
+{
+    const QByteArray name = fileName.toUtf8();
+    const highlight::Language *language = highlight::languageForFileName(std::string_view(name.constData(), size_t(name.size())));
+    const QString languageName = language ? QString::fromStdString(language->name) : QString();
+    if (languageName == m_languageName)
+        return;
+    m_highlighter.reset();
+    m_highlights.clear();
+    m_languageName.clear();
+    if (language) {
+        auto highlighter = std::make_unique<highlight::SyntaxHighlighter>(*language, [this] {
+            // On the worker's thread: ask the UI thread to collect, once at a time.
+            if (!m_highlightPosted.exchange(true))
+                QMetaObject::invokeMethod(this, [this] { highlightsReady(); }, Qt::QueuedConnection);
+        });
+        if (highlighter->ok()) {
+            m_highlighter = std::move(highlighter);
+            m_languageName = languageName;
+            m_highlighter->setDocument(m_session.rope());
+            wantHighlights();
+        } else {
+            qWarning("No syntax highlighting: %s", highlighter->error().c_str());
+        }
+    }
+    viewport()->update();
+}
+
+void EditView::highlightsReady()
+{
+    m_highlightPosted = false;
+    if (m_highlighter && m_highlighter->poll(m_highlights))
+        viewport()->update();
+}
+
+// Asks for colors for what is on screen and some way beyond it, unless what is
+// there already covers it.
+void EditView::wantHighlights()
+{
+    if (!m_highlighter)
+        return;
+    const Rope &rope = m_session.rope();
+    const size_t lines = rope.lineCount();
+    const size_t first = std::min(firstVisibleLine(), lines - 1);
+    const size_t visible = size_t(std::max(1, visibleLineCount())) + 1;
+    const size_t last = std::min(first + visible, lines - 1);
+    const size_t margin = std::max<size_t>(60, visible * 2);
+    auto lineStartOf = [&](size_t line) { return rope.lineStart(std::min(line, lines - 1)); };
+    auto lineEndOf = [&](size_t line) { return rope.lineEnd(std::min(line, lines - 1)); };
+    const size_t half = margin / 2;
+    if (m_highlights.covers(lineStartOf(first > half ? first - half : 0), lineEndOf(last + half)))
+        return;
+    m_highlighter->setRange(lineStartOf(first > margin ? first - margin : 0), lineEndOf(last + margin));
+}
+
+#else
+
+void EditView::setFileName(const QString &) {}
+void EditView::highlightsReady() {}
+void EditView::wantHighlights() {}
+
+#endif
 
 // The observer runs right after each edit, with the buffer as it is then, so
 // the lines it touched can be measured here. The scroll range only grows.
 void EditView::noteChange(const TextChange &change)
 {
+    if (!m_resetting) {
+        m_highlights.applyChange(change.offset, change.oldLength, change.newLength);
+#ifdef PANIC_HAVE_TREE_SITTER
+        if (m_highlighter)
+            m_highlighter->edited(m_session.rope(), change);
+#endif
+    }
     const Rope &rope = m_session.rope();
     const size_t first = rope.lineOfOffset(std::min(change.offset, rope.size()));
     const size_t last = rope.lineOfOffset(std::min(change.offset + change.newLength, rope.size()));
@@ -53,9 +198,18 @@ void EditView::setPlainText(const QString &text)
         QGuiApplication::inputMethod()->reset();
     }
     m_syncing = true;
+    m_resetting = true; // not an edit: the highlighter starts over below
     m_session.reset(toUtf8(text));
+    m_resetting = false;
     setRope(m_session.rope());
     m_syncing = false;
+    m_highlights.clear();
+#ifdef PANIC_HAVE_TREE_SITTER
+    if (m_highlighter) {
+        m_highlighter->setDocument(m_session.rope());
+        wantHighlights();
+    }
+#endif
     m_pendingLongest = 0;
     m_lastModified = false;
     emit textChanged();
@@ -135,8 +289,10 @@ void EditView::afterCommand(bool changed)
     setSelections(m_session.selections());
     m_syncing = false;
     ensureOffsetVisible(m_session.selections().primary().head);
-    if (changed)
+    if (changed) {
+        wantHighlights(); // text added past the colored part
         emit textChanged();
+    }
     const bool modified = isModified();
     if (modified != m_lastModified) {
         m_lastModified = modified;

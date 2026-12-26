@@ -21,6 +21,11 @@ void ViewEditor::setText(const QString &text)
     m_view->setPlainText(text);
 }
 
+void ViewEditor::setFileName(const QString &fileName)
+{
+    m_view->setFileName(fileName);
+}
+
 QString ViewEditor::text() const
 {
     return m_view->toPlainText();
