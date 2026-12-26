@@ -3,7 +3,9 @@
 #include "EditSession.h"
 #include "TextView.h"
 
+#include <QInputMethodEvent>
 #include <QString>
+#include <QVariant>
 
 // An editable text view: TextView plus the editing of text/EditSession.h.
 //
@@ -17,8 +19,10 @@
 //   the mouse is the primary selection, and middle click pastes it.
 // - The caret does not blink. Nothing runs while idle.
 // - Text is '\n' separated; a paste is converted to that.
-//
-// Not here yet: input methods (preedit), which come next.
+// - Input methods (Chinese, Japanese, Korean, compose keys, emoji pickers). Text
+//   being composed is drawn at the primary caret and is not in the document
+//   until it is committed; a commit is typed at every caret. A click, a cursor
+//   key or any other change commits what is being composed first.
 class EditView : public TextView
 {
     Q_OBJECT
@@ -58,6 +62,9 @@ public:
     void copy() const override;
     void paste();
 
+    QVariant inputMethodQuery(Qt::InputMethodQuery query) const override;
+    Q_INVOKABLE QVariant inputMethodQuery(Qt::InputMethodQuery query, QVariant argument) const;
+
 signals:
     void textChanged();
     void modifiedChanged(bool modified);
@@ -65,6 +72,7 @@ signals:
 
 protected:
     void keyPressEvent(QKeyEvent *event) override;
+    void inputMethodEvent(QInputMethodEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
     void focusInEvent(QFocusEvent *event) override;
     void focusOutEvent(QFocusEvent *event) override;
@@ -77,6 +85,14 @@ private:
     void setClipboard(const EditSession::ClipboardText &text) const;
     void pasteText(const QString &text, bool lines);
     void noteChange(const TextChange &change);
+    void commitPreedit();
+    struct Surrounding {
+        size_t start = 0; // byte offset of the text in the document
+        QString text;     // part of the primary caret's line
+        int cursor = 0;   // UTF-16 positions in text
+        int anchor = 0;
+    };
+    Surrounding surrounding() const;
 
     EditSession m_session;
     bool m_readOnly = false;

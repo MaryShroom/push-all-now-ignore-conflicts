@@ -5,9 +5,12 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QFocusEvent>
+#include <QGuiApplication>
+#include <QInputMethod>
 #include <QKeyEvent>
 #include <QMimeData>
 #include <QMouseEvent>
+#include <QTextCharFormat>
 
 #include <algorithm>
 
@@ -25,6 +28,7 @@ EditView::EditView(QWidget *parent) : TextView(parent)
 {
     setCaretVisible(true);
     setMultiCursorMouse(true);
+    setAttribute(Qt::WA_InputMethodEnabled, true);
     m_observer = m_session.buffer().addObserver([this](const TextChange &change) { noteChange(change); });
     connect(this, &TextView::selectionChanged, this, [this] { viewChangedSelection(); });
 }
@@ -44,6 +48,10 @@ void EditView::noteChange(const TextChange &change)
 
 void EditView::setPlainText(const QString &text)
 {
+    if (hasPreedit()) {
+        clearPreedit();
+        QGuiApplication::inputMethod()->reset();
+    }
     m_syncing = true;
     m_session.reset(toUtf8(text));
     setRope(m_session.rope());
@@ -216,12 +224,14 @@ void EditView::focusInEvent(QFocusEvent *event)
 
 void EditView::focusOutEvent(QFocusEvent *event)
 {
+    clearPreedit(); // the input method is not ours any more
     TextView::focusOutEvent(event);
     viewport()->update();
 }
 
 void EditView::mousePressEvent(QMouseEvent *event)
 {
+    commitPreedit();
     if (event->button() == Qt::MiddleButton) {
         setFocus(Qt::MouseFocusReason);
         QClipboard *clipboard = QApplication::clipboard();
@@ -239,6 +249,14 @@ void EditView::mousePressEvent(QMouseEvent *event)
 
 void EditView::keyPressEvent(QKeyEvent *event)
 {
+    // A key that reaches us while something is being composed was not wanted by
+    // the input method, so what it has is typed first.
+    const int key = event->key();
+    const bool modifierOnly = key == Qt::Key_Shift || key == Qt::Key_Control || key == Qt::Key_Alt ||
+                              key == Qt::Key_Meta || key == Qt::Key_AltGr || key == Qt::Key_CapsLock ||
+                              key == Qt::Key_NumLock || key == Qt::Key_ScrollLock;
+    if (!modifierOnly)
+        commitPreedit();
     using Move = EditSession::Move;
     const Qt::KeyboardModifiers mods = event->modifiers();
     const size_t page = size_t(std::max(1, visibleLineCount() - 1));
@@ -355,4 +373,154 @@ void EditView::keyPressEvent(QKeyEvent *event)
         }
     }
     event->accept();
+}
+
+// ---- input methods ------------------------------------------------------------
+
+// Asks the input method to commit, which comes back as an event. If it does not
+// answer, the composed text is dropped so it cannot be left on screen.
+void EditView::commitPreedit()
+{
+    if (!hasPreedit())
+        return;
+    QGuiApplication::inputMethod()->commit();
+    if (hasPreedit()) {
+        QInputMethodEvent empty;
+        QCoreApplication::sendEvent(this, &empty);
+    }
+}
+
+// The primary caret's line, or the part of it around the caret when it is very long.
+EditView::Surrounding EditView::surrounding() const
+{
+    constexpr size_t kWindow = 2048; // bytes either side
+    const Rope &rope = m_session.rope();
+    const Selection &primary = m_session.selections().primary();
+    const size_t line = rope.lineOfOffset(primary.head);
+    size_t from = rope.lineStart(line);
+    size_t to = rope.lineEnd(line);
+    const size_t lowest = std::min(primary.head, primary.anchor);
+    const size_t highest = std::max(primary.head, primary.anchor);
+    if (lowest > from + kWindow) {
+        from = lowest - kWindow;
+        while (from < lowest && !rope.isCharBoundary(from))
+            ++from;
+    }
+    if (highest + kWindow < to) {
+        to = highest + kWindow;
+        while (to > highest && !rope.isCharBoundary(to))
+            --to;
+    }
+    Surrounding result;
+    result.start = from;
+    const std::string bytes = rope.substr(from, to - from);
+    result.text = QString::fromUtf8(bytes.data(), static_cast<qsizetype>(bytes.size()));
+    result.cursor = int(rope.utf16Distance(from, primary.head));
+    result.anchor = int(rope.utf16Distance(from, primary.anchor));
+    return result;
+}
+
+QVariant EditView::inputMethodQuery(Qt::InputMethodQuery query) const
+{
+    return inputMethodQuery(query, QVariant());
+}
+
+QVariant EditView::inputMethodQuery(Qt::InputMethodQuery query, QVariant argument) const
+{
+    switch (query) {
+    case Qt::ImEnabled:
+        return !m_readOnly;
+    case Qt::ImHints:
+        return int(Qt::ImhMultiLine | Qt::ImhNoPredictiveText);
+    case Qt::ImCursorRectangle: {
+        const QRect rect = hasPreedit() ? preeditCursorRect() : caretRect(m_session.selections().primary().head);
+        return rect.translated(viewport()->pos());
+    }
+    case Qt::ImFont:
+        return font();
+    case Qt::ImCursorPosition:
+        return surrounding().cursor;
+    case Qt::ImAnchorPosition:
+        return surrounding().anchor;
+    case Qt::ImSurroundingText:
+        return surrounding().text;
+    case Qt::ImCurrentSelection: {
+        const Selection &primary = m_session.selections().primary();
+        const std::string bytes = m_session.rope().substr(primary.start(), primary.end() - primary.start());
+        return QString::fromUtf8(bytes.data(), static_cast<qsizetype>(bytes.size()));
+    }
+    case Qt::ImTextBeforeCursor:
+    case Qt::ImTextAfterCursor: {
+        const Surrounding around = surrounding();
+        const int count = std::max(0, argument.isValid() ? argument.toInt() : 0);
+        return query == Qt::ImTextBeforeCursor ? around.text.left(around.cursor).right(count)
+                                               : around.text.mid(around.cursor, count);
+    }
+    case Qt::ImMaximumTextLength:
+        return QVariant(); // no limit
+    default:
+        return QVariant();
+    }
+}
+
+void EditView::inputMethodEvent(QInputMethodEvent *event)
+{
+    if (m_readOnly) {
+        event->ignore();
+        return;
+    }
+    event->accept();
+
+    // What the input method says about how to draw the composed text.
+    std::vector<PreeditFormat> formats;
+    int cursor = event->preeditString().size(); // at the end, unless told otherwise
+    for (const QInputMethodEvent::Attribute &attribute : event->attributes()) {
+        if (attribute.type == QInputMethodEvent::TextFormat) {
+            const QTextCharFormat format = qvariant_cast<QTextFormat>(attribute.value).toCharFormat();
+            PreeditFormat f;
+            f.start = attribute.start;
+            f.length = attribute.length;
+            f.underline = format.underlineStyle() != QTextCharFormat::NoUnderline;
+            if (format.background().style() != Qt::NoBrush)
+                f.background = format.background().color();
+            formats.push_back(f);
+        } else if (attribute.type == QInputMethodEvent::Cursor) {
+            cursor = attribute.length > 0 ? attribute.start : -1; // length 0: the caret is hidden
+        }
+    }
+
+    const bool replaces = event->replacementLength() > 0;
+    const bool commits = !event->commitString().isEmpty();
+    clearPreedit();
+
+    if (replaces || commits) {
+        if (replaces) {
+            // Text around the primary caret is to be replaced: work on that one
+            // caret, with the range selected, so the commit takes its place.
+            const Surrounding around = surrounding();
+            const int from = std::clamp(around.cursor + event->replacementStart(), 0, int(around.text.size()));
+            const int to = std::clamp(from + event->replacementLength(), from, int(around.text.size()));
+            const size_t start = around.start + size_t(around.text.left(from).toUtf8().size());
+            const size_t end = around.start + size_t(around.text.left(to).toUtf8().size());
+            m_session.setSelections(SelectionSet(Selection{start, end, std::nullopt}));
+        }
+        const std::string bytes = toUtf8(event->commitString());
+        afterCommand(m_session.insertText(bytes));
+    }
+
+    const QString preedit = event->preeditString();
+    if (!preedit.isEmpty()) {
+        // Composing over the primary selection replaces it, as typing would.
+        // That is the only caret the composing is at, so the others stay as they are.
+        const Selection primary = m_session.selections().primary();
+        if (!primary.empty()) {
+            m_session.setSelections(SelectionSet(Selection{primary.anchor, primary.head, std::nullopt}));
+            afterCommand(m_session.insertText({}));
+        }
+        setPreedit(m_session.selections().primary().head, preedit, formats, cursor);
+        ensureOffsetVisible(m_session.selections().primary().head);
+    }
+    // The input method is told where the caret is, to place its window.
+    QGuiApplication::inputMethod()->update(Qt::ImCursorRectangle | Qt::ImCursorPosition | Qt::ImSurroundingText |
+                                           Qt::ImAnchorPosition | Qt::ImCurrentSelection);
 }

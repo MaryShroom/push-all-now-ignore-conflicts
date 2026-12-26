@@ -90,6 +90,27 @@ public:
     // Scrolls just enough to show `offset`.
     void ensureOffsetVisible(size_t offset);
 
+    // Text being composed by an input method. It is drawn inline at `offset`,
+    // pushing the rest of the line to the right, but it is not in the Rope.
+    // `formats` say how parts of it look (UTF-16 ranges into `text`); with none
+    // the whole thing is underlined. `cursor` is a UTF-16 position in `text`
+    // where a caret is drawn, or -1 for none. An empty text clears it.
+    struct PreeditFormat {
+        int start = 0;
+        int length = 0;
+        bool underline = true;
+        QColor background; // invalid: none
+    };
+    void setPreedit(size_t offset, const QString &text, const std::vector<PreeditFormat> &formats, int cursor);
+    void clearPreedit() { setPreedit(0, QString(), {}, -1); }
+    bool hasPreedit() const { return !m_preedit.isEmpty(); }
+    const QString &preeditText() const { return m_preedit; }
+    size_t preeditOffset() const { return m_preeditOffset; }
+    // Cell of `offset`, or of the cursor inside the preedit text, in viewport
+    // coordinates. For input methods to place their candidate windows.
+    QRect caretRect(size_t offset) const;
+    QRect preeditCursorRect() const;
+
     // Scrolling and geometry
     size_t firstVisibleLine() const;
     int visibleLineCount() const; // whole lines that fit
@@ -169,4 +190,10 @@ private:
         int index;
     };
     mutable std::vector<ActionHit> m_actionHits; // filled while painting
+
+    QString m_preedit;
+    std::string m_preeditUtf8;
+    size_t m_preeditOffset = 0;
+    std::vector<PreeditFormat> m_preeditFormats;
+    int m_preeditCursor = -1;
 };

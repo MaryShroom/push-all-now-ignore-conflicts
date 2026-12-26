@@ -80,6 +80,8 @@ void TextView::setRope(const Rope &rope)
     m_rope = rope;
     m_selections = SelectionSet();
     m_additive = false;
+    m_preedit.clear();
+    m_preeditUtf8.clear();
     computeLongestLine();
     updateScrollBars();
     viewport()->update();
@@ -120,7 +122,11 @@ void TextView::ensureOffsetVisible(size_t offset)
     else if (line >= first + visible)
         vertical->setValue(int(line - visible + 1));
 
-    const size_t column = cell::lineColumns(m_rope.substr(m_rope.lineStart(line), offset - m_rope.lineStart(line)), m_tabWidth);
+    size_t column = cell::lineColumns(m_rope.substr(m_rope.lineStart(line), offset - m_rope.lineStart(line)), m_tabWidth);
+    if (hasPreedit() && offset == m_preeditOffset) { // keep the end of what is being composed in view
+        const QByteArray utf8 = m_preedit.toUtf8();
+        column += cell::lineColumns(std::string_view(utf8.constData(), size_t(utf8.size())), m_tabWidth);
+    }
     QScrollBar *horizontal = horizontalScrollBar();
     const int textWidth = std::max(1, viewport()->width() - int(textOriginX()));
     const int x = qRound(double(column) * m_cellWidth);
@@ -128,6 +134,45 @@ void TextView::ensureOffsetVisible(size_t offset)
         horizontal->setValue(x);
     else if (x + qCeil(m_cellWidth) + 2 > horizontal->value() + textWidth)
         horizontal->setValue(x + qCeil(m_cellWidth) + 2 - textWidth);
+}
+
+void TextView::setPreedit(size_t offset, const QString &text, const std::vector<PreeditFormat> &formats, int cursor)
+{
+    if (text.isEmpty() && m_preedit.isEmpty())
+        return;
+    m_preedit = text;
+    const QByteArray utf8 = text.toUtf8();
+    m_preeditUtf8.assign(utf8.constData(), static_cast<size_t>(utf8.size()));
+    m_preeditOffset = std::min(offset, m_rope.size());
+    m_preeditFormats = formats;
+    m_preeditCursor = cursor < 0 ? -1 : std::min<int>(cursor, int(text.size()));
+    if (!text.isEmpty()) {
+        // Make room to scroll to the end of the line, as an edit would.
+        const size_t line = m_rope.lineOfOffset(m_preeditOffset);
+        const std::string before = m_rope.substr(m_rope.lineStart(line), m_rope.lineEnd(line) - m_rope.lineStart(line));
+        m_longestLine = std::max(m_longestLine, cell::lineColumns(before, m_tabWidth) + cell::lineColumns(m_preeditUtf8, m_tabWidth));
+        updateScrollBars();
+    }
+    viewport()->update();
+}
+
+QRect TextView::caretRect(size_t offset) const
+{
+    offset = std::min(offset, m_rope.size());
+    const size_t line = m_rope.lineOfOffset(offset);
+    const size_t start = m_rope.lineStart(line);
+    const size_t column = cell::lineColumns(m_rope.substr(start, offset - start), m_tabWidth);
+    return QRect(pointForCell(line, column), QSize(2, m_lineHeight));
+}
+
+QRect TextView::preeditCursorRect() const
+{
+    QRect rect = caretRect(m_preeditOffset);
+    const QString upToCursor = m_preedit.left(m_preeditCursor < 0 ? int(m_preedit.size()) : m_preeditCursor);
+    const QByteArray utf8 = upToCursor.toUtf8();
+    const size_t columns = cell::lineColumns(std::string_view(utf8.constData(), size_t(utf8.size())), m_tabWidth);
+    rect.translate(qRound(double(columns) * m_cellWidth), 0);
+    return rect;
 }
 
 void TextView::setText(const QString &text)
@@ -323,14 +368,28 @@ void TextView::paintLine(QPainter &painter, size_t line, int y, int viewportWidt
     const size_t lineStart = m_rope.lineStart(line);
     const size_t lineEnd = m_rope.lineEnd(line);
     // Enough bytes to cover every visible cell: a cell is at least one byte.
-    const std::string text = readLine(line, (lastColumn + 4) * 4);
-    const bool textCut = text.size() < lineEnd - lineStart;
+    std::string text = readLine(line, (lastColumn + 4) * 4);
+    const size_t readSize = text.size();
+    const bool textCut = readSize < lineEnd - lineStart;
+
+    // Text being composed is put into the line for drawing only.
+    const size_t preBytes = m_preeditUtf8.size();
+    size_t prePos = 0;
+    bool hasPre = false;
+    if (!m_preedit.isEmpty() && m_preeditOffset >= lineStart && m_preeditOffset <= lineEnd &&
+        m_preeditOffset - lineStart <= readSize) {
+        prePos = m_preeditOffset - lineStart;
+        text.insert(prePos, m_preeditUtf8);
+        hasPre = true;
+    }
 
     // Columns of offsets on this line, for the selections and the carets.
     auto columnOf = [&](size_t offset) -> size_t {
-        const size_t inLine = offset - lineStart;
-        if (inLine > text.size())
+        size_t inLine = offset - lineStart;
+        if (inLine > readSize)
             return SIZE_MAX / 2; // beyond what we read, so beyond the screen
+        if (hasPre && inLine > prePos)
+            inLine += preBytes;
         return cell::columnOfByte(text, inLine, m_tabWidth);
     };
     const size_t firstSelection = m_selections.firstEndingAtOrAfter(lineStart);
@@ -357,6 +416,21 @@ void TextView::paintLine(QPainter &painter, size_t line, int y, int viewportWidt
             QColor color = pal.color(QPalette::Highlight);
             color.setAlpha(110);
             painter.fillRect(QRectF(left, y, right - left, m_lineHeight), color);
+        }
+    }
+
+    // Backgrounds of the parts of the composed text that have one.
+    auto preeditColumn = [&](int unit) {
+        const QByteArray head = m_preedit.left(unit).toUtf8();
+        return cell::columnOfByte(text, prePos + size_t(head.size()), m_tabWidth);
+    };
+    if (hasPre) {
+        for (const PreeditFormat &f : m_preeditFormats) {
+            if (!f.background.isValid() || f.length <= 0)
+                continue;
+            const double left = originX + double(preeditColumn(f.start)) * m_cellWidth;
+            const double right = originX + double(preeditColumn(f.start + f.length)) * m_cellWidth;
+            painter.fillRect(QRectF(left, y, right - left, m_lineHeight), f.background);
         }
     }
 
@@ -411,6 +485,29 @@ void TextView::paintLine(QPainter &painter, size_t line, int y, int viewportWidt
     }
     flush();
 
+    // Underlines of the composed text, and its own caret.
+    if (hasPre) {
+        painter.setPen(QPen(pal.color(QPalette::Text), 1));
+        const double underlineY = y + m_ascent + 2;
+        auto underline = [&](int from, int to) {
+            const double left = originX + double(preeditColumn(from)) * m_cellWidth;
+            const double right = originX + double(preeditColumn(to)) * m_cellWidth;
+            painter.drawLine(QPointF(left, underlineY), QPointF(right, underlineY));
+        };
+        if (m_preeditFormats.empty()) {
+            underline(0, int(m_preedit.size()));
+        } else {
+            for (const PreeditFormat &f : m_preeditFormats) {
+                if (f.underline && f.length > 0)
+                    underline(f.start, f.start + f.length);
+            }
+        }
+        if (m_caretVisible && hasFocus() && m_preeditCursor >= 0) {
+            painter.fillRect(QRectF(originX + double(preeditColumn(m_preeditCursor)) * m_cellWidth, y, 2, m_lineHeight),
+                             pal.color(QPalette::Text));
+        }
+    }
+
     // Carets, over the text.
     if (m_caretVisible && hasFocus()) {
         for (size_t index = firstSelection; index < m_selections.size(); ++index) {
@@ -419,6 +516,8 @@ void TextView::paintLine(QPainter &painter, size_t line, int y, int viewportWidt
                 break;
             if (sel.head < lineStart || sel.head > lineEnd)
                 continue;
+            if (hasPre && sel.head == m_preeditOffset)
+                continue; // the composed text has the caret
             const size_t column = columnOf(sel.head);
             if (column > lastColumn + 8)
                 continue;

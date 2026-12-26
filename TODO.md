@@ -22,7 +22,7 @@ Optional track, not decided yet. Does not block Stages 2 to 6. Weigh it against:
 - [x] Fuzz tests: buffer against a simple reference model (`tests/tst_Rope.cpp`, `tests/tst_TextBuffer.cpp`)
 - [x] Custom read-only view: paint visible lines only, gutter, line coloring (can double as the Stage 3 diff viewer)
 - [x] Editing: cursor, selections ready for multi-cursor, undo/redo, clipboard
-- [ ] IME (preedit) support
+- [x] IME (preedit) support
 - [ ] Incremental highlighting (tree-sitter), parsed off the UI thread
 - [ ] Folding and gutter markers (including git change marks)
 - [ ] Soft wrap, huge files, very long lines

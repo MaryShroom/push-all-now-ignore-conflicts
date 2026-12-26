@@ -6,6 +6,7 @@
 #include <QMimeData>
 #include <QScrollBar>
 #include <QSignalSpy>
+#include <QTextCharFormat>
 #include <QtTest>
 
 class tst_EditView : public QObject
@@ -65,6 +66,24 @@ class tst_EditView : public QObject
         piece(bytes.size());
         return out;
     }
+
+    // What an input method sends: text being composed, with its caret.
+    static void compose(EditView &view, const QString &preedit, int cursor = -1)
+    {
+        QList<QInputMethodEvent::Attribute> attributes;
+        attributes << QInputMethodEvent::Attribute(QInputMethodEvent::Cursor, cursor < 0 ? int(preedit.size()) : cursor, 1);
+        QInputMethodEvent event(preedit, attributes);
+        QApplication::sendEvent(&view, &event);
+    }
+    static void commit(EditView &view, const QString &text, int replaceFrom = 0, int replaceLength = 0,
+                       const QString &preedit = {})
+    {
+        QInputMethodEvent event(preedit, {});
+        event.setCommitString(text, replaceFrom, replaceLength);
+        QApplication::sendEvent(&view, &event);
+    }
+    static QString japanese() { return QString::fromUtf8("\xE6\x97\xA5\xE6\x9C\xAC"); }      // two wide characters
+    static QString kana() { return QString::fromUtf8("\xE3\x81\xAB\xE3\x81\xBB"); }         // two more
 
 private slots:
     void typingEditsAndReportsChanges()
@@ -422,6 +441,299 @@ private slots:
         view->clearFocus();
         const QImage without = view->viewport()->grab().toImage();
         QVERIFY(without.pixelColor(caretPoint).rgb() != text.rgb());
+    }
+
+    // ---- input methods ----
+
+    void composedTextIsShownButIsNotInTheDocument()
+    {
+        auto view = make("ab");
+        view->setCursorPosition({0, 1});
+        compose(*view, kana());
+        QVERIFY(view->hasPreedit());
+        QCOMPARE(view->preeditText(), kana());
+        QCOMPARE(view->preeditOffset(), size_t(1));
+        QCOMPARE(view->toPlainText(), QString("ab"));
+        QVERIFY(!view->isModified());
+        QVERIFY(!view->session().buffer().canUndo());
+    }
+
+    void aCommitTypesTheTextAndEndsTheComposition()
+    {
+        auto view = make("ab");
+        view->setCursorPosition({0, 1});
+        compose(*view, kana());
+        commit(*view, japanese());
+        QVERIFY(!view->hasPreedit());
+        QCOMPARE(view->toPlainText(), QString("a") + japanese() + "b");
+        QCOMPARE(view->cursorPosition(), (EditView::CursorPosition{0, 3}));
+        QVERIFY(view->isModified());
+        view->undo();
+        QCOMPARE(view->toPlainText(), QString("ab"));
+    }
+
+    void aCommitCanStartTheNextComposition()
+    {
+        auto view = make();
+        compose(*view, kana());
+        commit(*view, kana().left(1), 0, 0, kana().mid(1));
+        QCOMPARE(view->toPlainText(), kana().left(1));
+        QCOMPARE(view->preeditText(), kana().mid(1));
+        QCOMPARE(view->preeditOffset(), view->toPlainText().toUtf8().size() * 1u);
+    }
+
+    void anEmptyEventCancelsTheComposition()
+    {
+        auto view = make("ab");
+        compose(*view, kana());
+        QInputMethodEvent empty;
+        QApplication::sendEvent(view.get(), &empty);
+        QVERIFY(!view->hasPreedit());
+        QCOMPARE(view->toPlainText(), QString("ab"));
+        QVERIFY(!view->isModified());
+    }
+
+    void composingHappensAtThePrimaryCaretAndACommitIsTypedAtEveryCaret()
+    {
+        auto view = make("a\nb\nc");
+        view->setCursorPosition({0, 1});
+        QTest::keyClick(view.get(), Qt::Key_Down, Qt::ControlModifier | Qt::AltModifier);
+        QTest::keyClick(view.get(), Qt::Key_Down, Qt::ControlModifier | Qt::AltModifier);
+        QCOMPARE(view->selections().size(), size_t(3));
+        compose(*view, kana());
+        QCOMPARE(view->preeditOffset(), view->selections().primary().head);
+        commit(*view, "X");
+        QCOMPARE(view->toPlainText(), QString("aX\nbX\ncX"));
+        QCOMPARE(view->selections().size(), size_t(3));
+    }
+
+    void composingOverASelectionReplacesIt()
+    {
+        auto view = make("one two three");
+        view->select(4, 7);
+        compose(*view, kana());
+        QCOMPARE(view->toPlainText(), QString("one  three"));
+        QCOMPARE(view->preeditOffset(), size_t(4));
+        commit(*view, "2");
+        QCOMPARE(view->toPlainText(), QString("one 2 three"));
+    }
+
+    void aCommitCanReplaceTextAroundTheCaret()
+    {
+        auto view = make("abcdef");
+        view->setCursorPosition({0, 4});
+        commit(*view, "X", -2, 3); // from c, three characters: cde
+        QCOMPARE(view->toPlainText(), QString("abXf"));
+        QCOMPARE(view->cursorPosition(), (EditView::CursorPosition{0, 3}));
+        // Positions count UTF-16 units, and a range past the text is cut to it.
+        view->setPlainText(QString::fromUtf8("\xF0\x9F\x98\x80x"));
+        view->setCursorPosition({0, 3});
+        commit(*view, "Y", -3, 99);
+        QCOMPARE(view->toPlainText(), QString("Y"));
+    }
+
+    void composedTextPushesTheRestOfTheLineAside()
+    {
+        // The same line drawn with the text composed and with it typed: apart from
+        // the underline, the characters are in the same places.
+        auto composing = make("ab");
+        composing->clearFocus();
+        composing->setCursorPosition({0, 1});
+        auto typed = make(QString("a") + japanese().left(1) + "b");
+        typed->clearFocus();
+        // Focus is gone, so composing from here goes through the event directly.
+        composing->setCursorPosition({0, 1});
+        compose(*composing, japanese().left(1));
+        QVERIFY(composing->hasPreedit());
+        const QImage a = composing->viewport()->grab().toImage();
+        const QImage b = typed->viewport()->grab().toImage();
+        const int glyphRows = composing->lineHeight() * 6 / 10;
+        const int from = composing->gutterWidth();
+        for (int y = 0; y < glyphRows; ++y)
+            for (int x = from; x < a.width(); ++x)
+                QVERIFY2(a.pixel(x, y) == b.pixel(x, y), qPrintable(QString("pixel %1,%2 differs").arg(x).arg(y)));
+        // And the composed part is underlined.
+        int underlined = 0;
+        for (int y = glyphRows; y < composing->lineHeight(); ++y)
+            for (int x = from; x < a.width(); ++x)
+                underlined += a.pixel(x, y) != b.pixel(x, y);
+        QVERIFY(underlined > 0);
+    }
+
+    void composedTextWithFormatsDrawsOnlyWhatItIsToldTo()
+    {
+        auto view = make("ab");
+        view->clearFocus();
+        view->setCursorPosition({0, 1});
+        QTextCharFormat plain; // no underline, but a background
+        plain.setBackground(QBrush(Qt::red));
+        QList<QInputMethodEvent::Attribute> attributes;
+        attributes << QInputMethodEvent::Attribute(QInputMethodEvent::TextFormat, 0, 1, plain);
+        QInputMethodEvent event(japanese().left(1), attributes);
+        QApplication::sendEvent(view.get(), &event);
+        const QImage image = view->viewport()->grab().toImage();
+        const QPoint inside = view->pointForCell(0, 1) + QPoint(1, 1);
+        QVERIFY(image.pixelColor(inside).red() > 200);
+        QVERIFY(image.pixelColor(inside).green() < 60);
+        // The cell after the wide character is not.
+        const QPoint after = view->pointForCell(0, 3) + QPoint(1, 1);
+        QVERIFY(image.pixelColor(after) != QColor(Qt::red));
+    }
+
+    void theComposedTextHasTheCaretAndTheOrdinaryOneIsHidden()
+    {
+        auto view = make("ab");
+        view->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(view.get()));
+        view->setCursorPosition({0, 1});
+        const QColor text = view->palette().color(QPalette::Text);
+        const QPoint start = view->pointForCell(0, 1) + QPoint(0, 1);
+        // The input method hides its caret (length 0): nothing is drawn where the text began.
+        QList<QInputMethodEvent::Attribute> attributes;
+        attributes << QInputMethodEvent::Attribute(QInputMethodEvent::Cursor, 0, 0);
+        QInputMethodEvent hidden(japanese(), attributes);
+        QApplication::sendEvent(view.get(), &hidden);
+        QVERIFY(view->hasFocus());
+        QVERIFY(view->viewport()->grab().toImage().pixelColor(start).rgb() != text.rgb());
+        // With it at the end, it is drawn there, two cells per character on.
+        compose(*view, japanese());
+        const QPoint end = view->pointForCell(0, 5) + QPoint(0, 1);
+        QCOMPARE(view->viewport()->grab().toImage().pixelColor(end).rgb(), text.rgb());
+    }
+
+    void selectionsAfterTheComposedTextMoveAsideToo()
+    {
+        // "c" is selected, after the place where text is being composed.
+        auto composing = make("abcd");
+        composing->clearFocus();
+        SelectionSet two(Selection{2, 3, std::nullopt});
+        two.add(Selection{1, 1, std::nullopt}, true);
+        composing->setSelections(two);
+        QCOMPARE(composing->selections().primary().head, size_t(1));
+        compose(*composing, japanese().left(1));
+        // The same, typed: the wide character is three bytes, so "c" is at 5..6.
+        auto typed = make(QString("a") + japanese().left(1) + "bcd");
+        typed->clearFocus();
+        typed->select(5, 6);
+        const QImage a = composing->viewport()->grab().toImage();
+        const QImage b = typed->viewport()->grab().toImage();
+        const int glyphRows = composing->lineHeight() * 6 / 10;
+        for (int y = 0; y < glyphRows; ++y)
+            for (int x = composing->gutterWidth(); x < a.width(); ++x)
+                QVERIFY2(a.pixel(x, y) == b.pixel(x, y), qPrintable(QString("pixel %1,%2 differs").arg(x).arg(y)));
+    }
+
+    void keysAndClicksFlushWhatIsBeingComposed()
+    {
+        auto view = make("ab");
+        view->setCursorPosition({0, 1});
+        compose(*view, kana());
+        QTest::keyClick(view.get(), Qt::Key_Right); // the input method did not want it
+        QVERIFY(!view->hasPreedit());
+        QCOMPARE(view->cursorPosition(), (EditView::CursorPosition{0, 2}));
+
+        compose(*view, kana());
+        QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::NoModifier, QPoint(view->gutterWidth() + 6, 4));
+        QVERIFY(!view->hasPreedit());
+        QCOMPARE(view->toPlainText(), QString("ab"));
+    }
+
+    void aModifierKeyAloneDoesNotEndTheComposition()
+    {
+        auto view = make("ab");
+        compose(*view, kana());
+        QTest::keyClick(view.get(), Qt::Key_Shift);
+        QTest::keyClick(view.get(), Qt::Key_Control);
+        QVERIFY(view->hasPreedit());
+    }
+
+    void loadingTextAndLosingFocusDropWhatIsBeingComposed()
+    {
+        auto view = make("ab");
+        compose(*view, kana());
+        view->setPlainText("zz");
+        QVERIFY(!view->hasPreedit());
+        compose(*view, kana());
+        QFocusEvent out(QEvent::FocusOut); // clearFocus() sends none while the window is not the active one
+        QApplication::sendEvent(view.get(), &out);
+        QVERIFY(!view->hasPreedit());
+        QCOMPARE(view->toPlainText(), QString("zz"));
+    }
+
+    void aReadOnlyViewIgnoresInputMethods()
+    {
+        auto view = make("ab");
+        view->setReadOnly(true);
+        compose(*view, kana());
+        QVERIFY(!view->hasPreedit());
+        commit(*view, "x");
+        QCOMPARE(view->toPlainText(), QString("ab"));
+        QCOMPARE(view->inputMethodQuery(Qt::ImEnabled).toBool(), false);
+    }
+
+    void theInputMethodCanAskWhereTheCaretIsAndWhatIsAroundIt()
+    {
+        auto view = make("first\nsecond line\nthird");
+        view->setCursorPosition({1, 3});
+        QCOMPARE(view->inputMethodQuery(Qt::ImEnabled).toBool(), true);
+        QCOMPARE(view->inputMethodQuery(Qt::ImSurroundingText).toString(), QString("second line"));
+        QCOMPARE(view->inputMethodQuery(Qt::ImCursorPosition).toInt(), 3);
+        QCOMPARE(view->inputMethodQuery(Qt::ImAnchorPosition).toInt(), 3);
+        QCOMPARE(view->inputMethodQuery(Qt::ImTextBeforeCursor, 2).toString(), QString("ec"));
+        QCOMPARE(view->inputMethodQuery(Qt::ImTextAfterCursor, 4).toString(), QString("ond "));
+        view->select(7, 12); // "econd" ("first\n" is 6 bytes)
+        QCOMPARE(view->inputMethodQuery(Qt::ImCurrentSelection).toString(), QString("econd"));
+        QCOMPARE(view->inputMethodQuery(Qt::ImAnchorPosition).toInt(), 1);
+        QCOMPARE(view->inputMethodQuery(Qt::ImCursorPosition).toInt(), 6);
+        // The rectangle is where the cell is, in the widget's coordinates.
+        view->setCursorPosition({1, 3});
+        const QRect rect = view->inputMethodQuery(Qt::ImCursorRectangle).toRect();
+        const QPoint cell = view->pointForCell(1, 3) + view->viewport()->pos();
+        QCOMPARE(rect.topLeft(), cell);
+        QCOMPARE(rect.height(), view->lineHeight());
+        // Through the invokable form too, the way the platform asks.
+        QVariant answer;
+        QVERIFY(QMetaObject::invokeMethod(view.get(), "inputMethodQuery", Q_RETURN_ARG(QVariant, answer),
+                                          Q_ARG(Qt::InputMethodQuery, Qt::ImTextBeforeCursor), Q_ARG(QVariant, 1)));
+        QCOMPARE(answer.toString(), QString("c"));
+    }
+
+    void theCandidateWindowFollowsTheCaretInsideTheComposition()
+    {
+        auto view = make("ab");
+        view->setCursorPosition({0, 1});
+        const QRect before = view->inputMethodQuery(Qt::ImCursorRectangle).toRect();
+        compose(*view, kana(), 1); // caret after the first wide character: two cells on
+        const QRect middle = view->inputMethodQuery(Qt::ImCursorRectangle).toRect();
+        QCOMPARE(middle.x() - before.x(), qRound(2 * view->cellWidth()));
+        compose(*view, kana()); // at the end: four cells on
+        const QRect end = view->inputMethodQuery(Qt::ImCursorRectangle).toRect();
+        QCOMPARE(end.x() - before.x(), qRound(4 * view->cellWidth()));
+    }
+
+    void aVeryLongLineIsOnlyReportedNearTheCaret()
+    {
+        auto view = make(QString(100000, 'x') + "\nshort");
+        view->setCursorPosition({0, 50000});
+        const QString around = view->inputMethodQuery(Qt::ImSurroundingText).toString();
+        QVERIFY(around.size() < 10000);
+        const int cursor = view->inputMethodQuery(Qt::ImCursorPosition).toInt();
+        QVERIFY(cursor > 0 && cursor < around.size());
+        // Replacing around the caret still lands in the right place.
+        commit(*view, "Y", -1, 1);
+        QCOMPARE(view->toPlainText().count('Y'), 1);
+        QCOMPARE(view->toPlainText().indexOf('Y'), 49999);
+        QCOMPARE(view->toPlainText().size(), 100000 + 1 + 5);
+    }
+
+    void anEmojiCommitsAsOneCharacter()
+    {
+        auto view = make("ab");
+        view->setCursorPosition({0, 1});
+        commit(*view, QString::fromUtf8("\xF0\x9F\x98\x80"));
+        QCOMPARE(view->cursorPosition(), (EditView::CursorPosition{0, 3}));
+        QTest::keyClick(view.get(), Qt::Key_Backspace);
+        QCOMPARE(view->toPlainText(), QString("ab"));
     }
 
     void hugeSelectionsAndManyCaretsStayResponsive()
