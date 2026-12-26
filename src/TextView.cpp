@@ -17,6 +17,7 @@
 
 namespace {
 constexpr int kGutterPadding = 6;
+constexpr int kMarkWidth = 3; // the git change bar, inside the left padding
 constexpr int kTextPadding = 4;
 constexpr int kAutoScrollMs = 40;
 
@@ -196,6 +197,12 @@ void TextView::setText(const QString &text)
 void TextView::setLineStyler(LineStyler styler)
 {
     m_styler = std::move(styler);
+    viewport()->update();
+}
+
+void TextView::setGutterMarkProvider(GutterMarkProvider provider)
+{
+    m_gutterMarks = std::move(provider);
     viewport()->update();
 }
 
@@ -607,6 +614,28 @@ void TextView::paintLine(QPainter &painter, size_t line, int y, int viewportWidt
     const QString number = style.gutter ? *style.gutter : QString::number(line + 1);
     painter.drawText(QRect(0, y, gutter - kGutterPadding, m_lineHeight),
                      Qt::AlignRight | Qt::AlignVCenter, number);
+
+    if (m_gutterMarks) {
+        const GutterMark mark = m_gutterMarks(line);
+        if (mark.bar.isValid())
+            painter.fillRect(QRect(0, y, kMarkWidth, m_lineHeight), mark.bar);
+        if (mark.deletedAbove || mark.deletedBelow) {
+            const QColor color = mark.deletedColor.isValid() ? mark.deletedColor : QColor(0xe5, 0x39, 0x35);
+            const int size = std::clamp(m_lineHeight / 4, 3, 6);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(color);
+            painter.setRenderHint(QPainter::Antialiasing, false);
+            if (mark.deletedAbove) { // pointing right, at the boundary
+                const QPoint points[3] = {{0, y}, {size + 1, y + size / 2}, {0, y + size + 1}};
+                painter.drawPolygon(points, 3);
+            }
+            if (mark.deletedBelow) {
+                const int bottom = y + m_lineHeight;
+                const QPoint points[3] = {{0, bottom}, {size + 1, bottom - size / 2 - 1}, {0, bottom - size - 2}};
+                painter.drawPolygon(points, 3);
+            }
+        }
+    }
 
     // Action labels, right-aligned, drawn over the text.
     if (!style.actions.isEmpty()) {

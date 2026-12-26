@@ -146,6 +146,7 @@ void MainWindow::startRepoSession()
     closeDiffTab(); // it reads through the old session's runner
     // Dropping the old session cancels its running git command and stops watching.
     delete m_session;
+    m_baseOid.reset();
     auto cli = std::make_unique<GitCli>(m_rootPath);
     startAskpass();
     if (m_askpass && m_askpass->socketPath().size() > 0) {
@@ -161,6 +162,10 @@ void MainWindow::startRepoSession()
     });
     connect(m_session, &RepoSession::statusReady, this, [this](const GitStatus &status) {
         m_lastStatus = status;
+        if (!m_baseOid || *m_baseOid != status.branch.oid) {
+            m_baseOid = status.branch.oid; // a commit, checkout or pull: HEAD moved
+            refreshChangeBases();
+        }
         m_gitPanel->showStatus(status);
         updateCommitPanel(status);
         if (m_diffView)
@@ -302,6 +307,48 @@ void MainWindow::updateTabTitle(Editor *editor)
     m_tabs->setTabText(index, title);
 }
 
+void MainWindow::refreshChangeBases()
+{
+    for (auto it = m_files.keyBegin(); it != m_files.keyEnd(); ++it)
+        refreshChangeBase(const_cast<Editor *>(*it));
+}
+
+// Fetches the file as committed at HEAD and gives it to the editor, which marks
+// the lines that differ. A file outside the repository, a new one or one that
+// is not valid UTF-8 gets no marks.
+void MainWindow::refreshChangeBase(Editor *editor)
+{
+    if (!editor || !m_session || !m_session->runner())
+        return;
+    const QString path = m_files.value(editor).path;
+    const QString relative = QDir(m_session->root()).relativeFilePath(path);
+    if (path.isEmpty() || relative.startsWith(QStringLiteral("../")) || QDir::isAbsolutePath(relative)) {
+        editor->setChangeBase(std::nullopt);
+        return;
+    }
+    const QPointer<Editor> guard(editor);
+    const std::optional<QString> oid = m_baseOid;
+    m_session->runner()->submit(
+        [relative](GitBackend &git, std::stop_token stop) { return git.fileAtHead(relative, stop); }, this,
+        [this, guard, oid](GitResult<std::optional<QByteArray>> result) {
+            if (!guard || !m_files.contains(guard.data()))
+                return;
+            if (oid != m_baseOid && m_baseOid) // HEAD moved again: a newer fetch is coming
+                return;
+            std::optional<QString> base;
+            if (result && result.value().has_value()) {
+                QByteArray bytes = *result.value();
+                if (bytes.startsWith(kUtf8Bom))
+                    bytes.remove(0, kUtf8Bom.size());
+                QStringDecoder decoder(QStringConverter::Utf8);
+                const QString text = decoder(bytes);
+                if (!decoder.hasError())
+                    base = normalizeEol(text);
+            }
+            guard->setChangeBase(base);
+        });
+}
+
 void MainWindow::openFile(const QString &path)
 {
     const QFileInfo info(path);
@@ -366,6 +413,8 @@ void MainWindow::openFile(const QString &path)
         if (editor == currentEditor())
             updateCursorLabel();
     });
+
+    refreshChangeBase(editor);
 
     const int index = m_tabs->addTab(editor->widget(), info.fileName());
     m_tabs->setTabToolTip(index, faithful ? filePath : filePath + QStringLiteral(" (read-only)"));

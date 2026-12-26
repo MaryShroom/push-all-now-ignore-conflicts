@@ -96,6 +96,10 @@ private:
         qint64 mtime = 0; // when we last read or wrote it, to notice outside changes
     };
 
+    // Git change marks: each editor compares itself with its file as of HEAD.
+    void refreshChangeBase(Editor *editor);
+    void refreshChangeBases();
+
     Editor *editorAt(int index) const;
     Editor *currentEditor() const;
     int tabIndexForPath(const QString &path) const;
@@ -123,6 +127,7 @@ private:
     DiffView *m_diffView = nullptr; // one tab, reused for whichever file is picked
     RepoSession *m_session = nullptr;
     GitStatus m_lastStatus;
+    std::optional<QString> m_baseOid; // HEAD when the change marks were last fetched
     AskpassServer *m_askpass = nullptr;
     GitJob m_remoteJob;
     bool m_remoteBusy = false;

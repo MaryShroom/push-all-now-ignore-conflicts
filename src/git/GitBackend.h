@@ -2,6 +2,7 @@
 
 #include "GitTypes.h"
 
+#include <optional>
 #include <stop_token>
 
 // What the UI needs from git. Implementations (the git CLI first, maybe
@@ -39,6 +40,12 @@ public:
     // Untracked takes exactly one path and shows the file as all added.
     virtual GitResult<QByteArray> diff(const QStringList &paths, GitDiffSide side,
                                        std::stop_token stop = {}) = 0;
+
+    // The contents of a file as committed at HEAD, byte for byte. `relativePath`
+    // is relative to the repository root. The value is empty when HEAD has no such
+    // file: an unborn branch, an untracked or new file, a directory.
+    virtual GitResult<std::optional<QByteArray>> fileAtHead(const QString &relativePath,
+                                                            std::stop_token stop = {}) = 0;
 
     virtual GitResult<GitOutput> stage(const QStringList &paths, std::stop_token stop = {}) = 0;
     virtual GitResult<GitOutput> unstage(const QStringList &paths, std::stop_token stop = {}) = 0;

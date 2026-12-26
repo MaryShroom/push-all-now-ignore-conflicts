@@ -24,7 +24,8 @@ Optional track, not decided yet. Does not block Stages 2 to 6. Weigh it against:
 - [x] Editing: cursor, selections ready for multi-cursor, undo/redo, clipboard
 - [x] IME (preedit) support
 - [x] Incremental highlighting (tree-sitter), parsed off the UI thread (C and C++; more languages are a grammar and a query file each, see `cmake/TreeSitter.cmake` and `src/highlight/`)
-- [ ] Folding and gutter markers (including git change marks)
+- [x] Git change marks in the gutter (added, modified, removed lines against HEAD; computed off the UI thread)
+- [ ] Folding (with fold markers in the gutter)
 - [ ] Soft wrap, huge files, very long lines
 - [x] Swap `CodeEditor` for the custom widget (`ViewEditor`; `PANIC_EDITOR=plain` brings the old one back until it is deleted)
 

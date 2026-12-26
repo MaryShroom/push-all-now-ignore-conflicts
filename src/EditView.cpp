@@ -51,10 +51,12 @@ EditView::EditView(QWidget *parent) : TextView(parent)
         }
     });
     connect(verticalScrollBar(), &QScrollBar::valueChanged, this, [this] { wantHighlights(); });
+    setGutterMarkProvider([this](size_t line) { return gutterMarkFor(line); });
 }
 
 EditView::~EditView()
 {
+    m_changeWorker.reset();
     // Stops the thread, so nothing can post to us after this.
     m_highlighter.reset();
 }
@@ -83,6 +85,9 @@ void EditView::buildTheme()
     m_theme[size_t(Token::None)] = TokenStyle{};
     m_theme[size_t(Token::Operator)] = TokenStyle{};
     m_theme[size_t(Token::Property)] = TokenStyle{};
+    // Git's usual green, blue and red.
+    m_markColors = {QColor(dark ? "#3fb950" : "#2da44e"), QColor(dark ? "#58a6ff" : "#0969da"),
+                    QColor(dark ? "#f85149" : "#cf222e")};
 }
 
 void EditView::changeEvent(QEvent *event)
@@ -172,6 +177,118 @@ void EditView::wantHighlights() {}
 
 #endif
 
+// ---- git change marks --------------------------------------------------------------
+
+void EditView::setChangeBase(const std::optional<QString> &base)
+{
+    ++m_baseId;
+    m_runs.clear();
+    m_deletions.clear();
+    m_marksLineCount = m_session.rope().lineCount();
+    if (!base) {
+        m_hasBase = false;
+        m_base = Rope();
+        viewport()->update();
+        return;
+    }
+    m_hasBase = true;
+    m_base = Rope(toUtf8(*base));
+    if (!m_changeWorker) {
+        // The worker keeps the line hashes of the base it saw last, which is
+        // most of the work when only the text changed.
+        struct Cache {
+            uint64_t baseId = 0;
+            std::vector<uint64_t> hashes;
+        };
+        auto cache = std::make_shared<Cache>();
+        m_changeWorker = std::make_unique<LatestWorker<ChangeInput, ChangeResult>>(
+            [cache](const ChangeInput &in) {
+                if (cache->baseId != in.baseId) {
+                    cache->hashes = diff::lineHashes(in.base);
+                    cache->baseId = in.baseId;
+                }
+                const auto hunks = diff::diffLines(cache->hashes, diff::lineHashes(in.text));
+                return ChangeResult{in.baseId, in.version, diff::changeMarks(hunks)};
+            },
+            [this] {
+                // On the worker's thread: ask the UI thread to collect, once at a time.
+                if (!m_changesPosted.exchange(true))
+                    QMetaObject::invokeMethod(this, [this] { changesReady(); }, Qt::QueuedConnection);
+            });
+    }
+    submitChanges();
+    viewport()->update();
+}
+
+void EditView::submitChanges()
+{
+    if (!m_hasBase || !m_changeWorker)
+        return;
+    m_changeWorker->submit(ChangeInput{m_session.rope(), m_base, m_baseId, ++m_changeVersion});
+}
+
+void EditView::changesReady()
+{
+    m_changesPosted = false;
+    if (!m_changeWorker)
+        return;
+    std::optional<ChangeResult> result = m_changeWorker->take();
+    // Not about the current base or text: a newer result is on its way.
+    if (!result || result->baseId != m_baseId || result->version != m_changeVersion)
+        return;
+    m_runs.clear();
+    m_deletions.clear();
+    for (const diff::ChangeMark &mark : result->marks) {
+        if (mark.kind == diff::ChangeKind::Deleted)
+            m_deletions.push_back(mark.firstLine);
+        else
+            m_runs.push_back(mark);
+    }
+    m_marksLineCount = m_session.rope().lineCount();
+    viewport()->update();
+}
+
+// Keeps the marks on the right lines while an edit's own comparison is pending.
+void EditView::shiftMarks(const TextChange &change)
+{
+    const Rope &rope = m_session.rope();
+    const size_t lines = rope.lineCount();
+    const long delta = long(lines) - long(m_marksLineCount);
+    m_marksLineCount = lines;
+    if (delta == 0 || (m_runs.empty() && m_deletions.empty()))
+        return;
+    const size_t line = rope.lineOfOffset(std::min(change.offset, rope.size()));
+    auto moved = [&](size_t value) { return size_t(std::max(long(line) + 1, long(value) + delta)); };
+    for (diff::ChangeMark &run : m_runs) {
+        if (run.firstLine > line)
+            run.firstLine = moved(run.firstLine);
+        else if (line < run.firstLine + run.lineCount) // the edit is inside it
+            run.lineCount = size_t(std::max(1L, long(run.lineCount) + delta));
+    }
+    for (size_t &deletion : m_deletions)
+        if (deletion > line)
+            deletion = moved(deletion);
+}
+
+TextView::GutterMark EditView::gutterMarkFor(size_t line) const
+{
+    GutterMark mark;
+    if (!m_hasBase)
+        return mark;
+    auto next = std::upper_bound(m_runs.begin(), m_runs.end(), line,
+                                 [](size_t l, const diff::ChangeMark &run) { return l < run.firstLine; });
+    if (next != m_runs.begin()) {
+        const diff::ChangeMark &run = *(next - 1);
+        if (line < run.firstLine + run.lineCount)
+            mark.bar = m_markColors[run.kind == diff::ChangeKind::Added ? 0 : 1];
+    }
+    mark.deletedColor = m_markColors[2];
+    mark.deletedAbove = std::binary_search(m_deletions.begin(), m_deletions.end(), line);
+    mark.deletedBelow = line + 1 == m_session.rope().lineCount() &&
+                        std::binary_search(m_deletions.begin(), m_deletions.end(), line + 1);
+    return mark;
+}
+
 // The observer runs right after each edit, with the buffer as it is then, so
 // the lines it touched can be measured here. The scroll range only grows.
 void EditView::noteChange(const TextChange &change)
@@ -183,6 +300,8 @@ void EditView::noteChange(const TextChange &change)
             m_highlighter->edited(m_session.rope(), change);
 #endif
     }
+    if (!m_resetting && m_hasBase)
+        shiftMarks(change);
     const Rope &rope = m_session.rope();
     const size_t first = rope.lineOfOffset(std::min(change.offset, rope.size()));
     const size_t last = rope.lineOfOffset(std::min(change.offset + change.newLength, rope.size()));
@@ -213,6 +332,10 @@ void EditView::setPlainText(const QString &text)
 #endif
     m_pendingLongest = 0;
     m_lastModified = false;
+    m_runs.clear();
+    m_deletions.clear();
+    m_marksLineCount = m_session.rope().lineCount();
+    submitChanges();
     emit textChanged();
     emit modifiedChanged(false);
     emit cursorPositionChanged();
@@ -286,6 +409,7 @@ void EditView::afterCommand(bool changed)
     if (changed) {
         setRopeAfterEdit(m_session.rope(), m_pendingLongest);
         m_pendingLongest = 0;
+        submitChanges();
     }
     setSelections(m_session.selections());
     m_syncing = false;

@@ -2,12 +2,15 @@
 
 #include "EditSession.h"
 #include "HighlightMap.h"
+#include "LatestWorker.h"
+#include "LineDiff.h"
 #include "TextView.h"
 
 #include <QInputMethodEvent>
 #include <array>
 #include <atomic>
 #include <memory>
+#include <optional>
 #include <QString>
 #include <QVariant>
 
@@ -26,6 +29,10 @@
 // - Syntax highlighting with tree-sitter, for the languages in highlight/Languages.h.
 //   Parsing happens on a thread of its own; typing never waits for it, and the
 //   colors catch up a moment later.
+// - Git change marks in the gutter: given the text of the file at HEAD
+//   (setChangeBase), lines that were added, modified or removed since then get a
+//   green, blue or red mark. The comparison runs on a thread of its own and the
+//   marks follow edits at once, then settle when it is done.
 // - Input methods (Chinese, Japanese, Korean, compose keys, emoji pickers). Text
 //   being composed is drawn at the primary caret and is not in the document
 //   until it is committed; a commit is typed at every caret. A click, a cursor
@@ -50,6 +57,12 @@ public:
     // The color the text at `offset` is drawn in, or an invalid color for
     // the ordinary text color. For tests.
     QColor syntaxColorAt(size_t offset) const;
+
+    // The text that change marks are measured against, normally the file as
+    // committed (with '\n' line endings). No value: no marks.
+    void setChangeBase(const std::optional<QString> &base);
+    // For tests: the gutter mark that is drawn for a line.
+    GutterMark gutterMarkFor(size_t line) const;
 
     // Replaces everything. Afterwards the text is unmodified, there is nothing
     // to undo and the caret is at the start.
@@ -112,6 +125,9 @@ private:
     void highlightsReady();
     void wantHighlights();
     void buildTheme();
+    void submitChanges();
+    void changesReady();
+    void shiftMarks(const TextChange &change);
     struct Surrounding {
         size_t start = 0; // byte offset of the text in the document
         QString text;     // part of the primary caret's line
@@ -137,4 +153,27 @@ private:
     bool m_resetting = false;
     std::atomic<bool> m_highlightPosted{false};
     std::unique_ptr<highlight::SyntaxHighlighter> m_highlighter; // null without a language
+
+    // Git change marks.
+    struct ChangeInput {
+        Rope text;
+        Rope base;
+        uint64_t baseId = 0;
+        uint64_t version = 0;
+    };
+    struct ChangeResult {
+        uint64_t baseId = 0;
+        uint64_t version = 0;
+        std::vector<diff::ChangeMark> marks;
+    };
+    std::unique_ptr<LatestWorker<ChangeInput, ChangeResult>> m_changeWorker;
+    std::atomic<bool> m_changesPosted{false};
+    bool m_hasBase = false;
+    Rope m_base;
+    uint64_t m_baseId = 0;        // bumped when the base changes, so old results are dropped
+    uint64_t m_changeVersion = 0; // bumped on every submit
+    std::vector<diff::ChangeMark> m_runs;  // Added and Modified, sorted
+    std::vector<size_t> m_deletions;       // lines that have removed lines above them, sorted
+    size_t m_marksLineCount = 1;
+    std::array<QColor, 3> m_markColors;    // added, modified, deleted
 };

@@ -191,6 +191,39 @@ private slots:
         QVERIFY(!result.error().message.isEmpty());
     }
 
+    void fileAtHeadIsTheCommittedBytes()
+    {
+        TestRepo repo;
+        GitCli git(repo.path());
+        repo.write("a.txt", "one\r\ntwo\n");
+        repo.write("dir/b.txt", "b");
+        // No commit yet: nothing at HEAD, and that is not an error.
+        auto none = git.fileAtHead("a.txt");
+        QVERIFY(none);
+        QVERIFY(!none.value().has_value());
+
+        repo.git({"add", "-A"});
+        repo.commitAll("first");
+        repo.write("a.txt", "changed\n"); // the work tree does not matter
+        auto committed = git.fileAtHead("a.txt");
+        QVERIFY(committed);
+        QVERIFY(committed.value().has_value());
+        QCOMPARE(*committed.value(), QByteArray("one\r\ntwo\n"));
+        QCOMPARE(*git.fileAtHead("dir/b.txt").value(), QByteArray("b"));
+
+        repo.write("new.txt", "x");
+        QVERIFY(!git.fileAtHead("new.txt").value().has_value());   // untracked
+        QVERIFY(!git.fileAtHead("missing.txt").value().has_value());
+        QVERIFY(!git.fileAtHead("dir").value().has_value());       // a directory
+        QVERIFY(!git.fileAtHead("-x").value().has_value());        // odd names are just paths
+
+        std::stop_source stop;
+        stop.request_stop();
+        auto cancelled = git.fileAtHead("a.txt", stop.get_token());
+        QVERIFY(!cancelled);
+        QCOMPARE(cancelled.error().kind, GitErrorKind::Cancelled);
+    }
+
     void lastCommitMessageIsTheWholeMessage()
     {
         TestRepo repo;

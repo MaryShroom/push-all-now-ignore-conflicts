@@ -66,6 +66,18 @@ public:
     // Call update() on the viewport when its answers change.
     void setSpanProvider(SpanProvider provider);
 
+    // A thin colored bar at the left edge of a line's gutter, with small red
+    // triangles where lines were removed. Used for git change marks.
+    struct GutterMark {
+        QColor bar;                  // invalid: no bar
+        bool deletedAbove = false;   // lines were removed just above this line
+        bool deletedBelow = false;   // ... or just below it (the end of the text)
+        QColor deletedColor;         // the triangles; invalid: red
+    };
+    using GutterMarkProvider = std::function<GutterMark(size_t line)>;
+    // Call update() on the viewport when its answers change.
+    void setGutterMarkProvider(GutterMarkProvider provider);
+
     explicit TextView(QWidget *parent = nullptr);
 
     void setRope(const Rope &rope);
@@ -210,6 +222,7 @@ private:
     mutable std::vector<ActionHit> m_actionHits; // filled while painting
 
     SpanProvider m_spanProvider;
+    GutterMarkProvider m_gutterMarks;
     bool m_highlightCurrentLine = false;
 
     QString m_preedit;

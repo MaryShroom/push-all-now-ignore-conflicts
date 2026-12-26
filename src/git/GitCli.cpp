@@ -555,6 +555,27 @@ GitResult<QByteArray> GitCli::diff(const QStringList &paths, GitDiffSide side, s
     return result.value().out;
 }
 
+GitResult<std::optional<QByteArray>> GitCli::fileAtHead(const QString &relativePath, std::stop_token stop)
+{
+    const GitResult<QString> root = ensureRoot(stop);
+    if (!root)
+        return root.error();
+    // cat-file gives the blob as stored: no filters, no line ending conversion.
+    GitResult<Raw> result = run({QStringLiteral("cat-file"), QStringLiteral("blob"),
+                                 QStringLiteral("HEAD:") + relativePath},
+                                true, nullptr, root.value(), stop);
+    if (!result)
+        return result.error();
+    const Raw &raw = result.value();
+    if (raw.exitCode == 0)
+        return std::optional<QByteArray>(raw.out);
+    if (raw.cancelled)
+        return gitCancelledError();
+    if (raw.signal != 0)
+        return failureFrom(raw.err, raw.exitCode, raw.signal);
+    return std::optional<QByteArray>(); // not in HEAD, or no HEAD yet
+}
+
 GitResult<GitOutput> GitCli::stage(const QStringList &paths, std::stop_token stop)
 {
     if (paths.isEmpty())

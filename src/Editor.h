@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QObject>
+#include <optional>
 #include <QString>
 
 class QWidget;
@@ -42,6 +43,10 @@ public:
     // The file the text belongs to, by name ("main.cpp"), for editors that
     // color syntax. Call it after opening; it does nothing by default.
     virtual void setFileName(const QString &fileName) { Q_UNUSED(fileName); }
+
+    // The text of the file as committed, for editors that mark changed lines in
+    // the gutter. No value: no marks. Does nothing by default.
+    virtual void setChangeBase(const std::optional<QString> &base) { Q_UNUSED(base); }
 
     // Whether the text differs from what was last marked saved. Editing sets
     // it, setModified(false) is how a save clears it, and undoing back to the

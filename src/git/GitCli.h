@@ -23,6 +23,8 @@ public:
     GitResult<QStringList> workTreeDirectories(std::stop_token stop = {}) override;
     GitResult<QByteArray> diff(const QStringList &paths, GitDiffSide side,
                                std::stop_token stop = {}) override;
+    GitResult<std::optional<QByteArray>> fileAtHead(const QString &relativePath,
+                                                    std::stop_token stop = {}) override;
     GitResult<GitOutput> stage(const QStringList &paths, std::stop_token stop = {}) override;
     GitResult<GitOutput> unstage(const QStringList &paths, std::stop_token stop = {}) override;
     GitResult<GitOutput> discard(const QStringList &paths, std::stop_token stop = {}) override;

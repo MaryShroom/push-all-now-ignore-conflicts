@@ -279,6 +279,37 @@ private slots:
         QVERIFY(image.pixelColor(inPlain) != red);
     }
 
+    void gutterMarksAreDrawnAtTheLeftEdge()
+    {
+        auto view = make("a\nb\nc\nd");
+        const QColor green(10, 200, 10), red(230, 20, 20);
+        view->setGutterMarkProvider([&](size_t line) {
+            TextView::GutterMark m;
+            if (line == 1)
+                m.bar = green;
+            if (line == 2)
+                m.deletedAbove = true; // lines were removed between b and c
+            if (line == 3) {
+                m.deletedBelow = true; // ... and at the end
+                m.deletedColor = red;
+            }
+            return m;
+        });
+        const QImage image = view->viewport()->grab().toImage();
+        const int lh = view->lineHeight();
+        QCOMPARE(image.pixelColor(1, lh + lh / 2), green);
+        QCOMPARE(image.pixelColor(1, lh / 2), image.pixelColor(1, lh / 2 + 1)); // line 0: nothing
+        QVERIFY(image.pixelColor(1, lh / 2) != green);
+        QVERIFY(image.pixelColor(view->gutterWidth() - 1, lh + lh / 2) != green);
+        // A triangle at the top of line 2, in the default red.
+        const QColor above = image.pixelColor(0, 2 * lh + 1);
+        QVERIFY(above.red() > 200 && above.green() < 100 && above.blue() < 100);
+        // And one at the bottom of line 3.
+        QCOMPARE(image.pixelColor(0, 4 * lh - 2), red);
+        // Nothing of it reaches line 0.
+        QVERIFY(image.pixelColor(0, 1) != red);
+    }
+
     void gutterTextOverrideAndWidth()
     {
         auto view = make("a\nb");

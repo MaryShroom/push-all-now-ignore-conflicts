@@ -916,6 +916,145 @@ private slots:
         QVERIFY(count(after, plainText) < count(before, plainText) / 2); // most of it changed color
     }
 
+    // ---- git change marks ----
+
+    // One entry per line: A (added) or M (modified) or . for none, with "v"
+    // before it if lines were removed just above, and "^" after it if just below.
+    static QString marksOf(const EditView &view)
+    {
+        QString out;
+        const size_t lines = view.rope().lineCount();
+        for (size_t line = 0; line < lines; ++line) {
+            const auto mark = view.gutterMarkFor(line);
+            if (mark.deletedAbove)
+                out += 'v';
+            out += !mark.bar.isValid() ? '.' : (mark.bar.blue() > mark.bar.green() ? 'M' : 'A');
+            if (mark.deletedBelow)
+                out += '^';
+        }
+        return out;
+    }
+    // Delivered without running the event loop, so no worker result can arrive in between.
+    static void press(EditView &view, int key, Qt::KeyboardModifiers mods = {})
+    {
+        QKeyEvent event(QEvent::KeyPress, key, mods);
+        QApplication::sendEvent(&view, &event);
+    }
+
+    void changeMarksFollowTheBase()
+    {
+        auto view = make("a\nB\nc\nnew\nd\n");
+        QCOMPARE(marksOf(*view), QString("......")); // no base: no marks
+        view->setChangeBase(QString("a\nb\nc\nd\ne\n"));
+        // b changed, a line was added, e was removed (above the empty last line)
+        QTRY_COMPARE(marksOf(*view), QString(".M.A.v."));
+    }
+
+    void changeMarksForDeletionAtTheEnd()
+    {
+        auto view = make("a");
+        view->setChangeBase(QString("a\nb"));
+        QTRY_COMPARE(marksOf(*view), QString(".^"));
+    }
+
+    void noBaseOrAnUnchangedTextHasNoMarks()
+    {
+        auto view = make("a\nb\n");
+        view->setChangeBase(QString("a\nb\n"));
+        QTest::qWait(100);
+        QCOMPARE(marksOf(*view), QString("..."));
+        view->setChangeBase(QString("zzz\n"));
+        QTRY_VERIFY(marksOf(*view) != QString("..."));
+        view->setChangeBase(std::nullopt);
+        QCOMPARE(marksOf(*view), QString("...")); // gone at once
+        QTest::qWait(100);
+        QCOMPARE(marksOf(*view), QString("..."));
+    }
+
+    void changeMarksFollowEditsAtOnce()
+    {
+        auto view = make("a\nb\nc\nDD\n");
+        view->setChangeBase(QString("a\nb\nc\nd\n"));
+        QTRY_COMPARE(marksOf(*view), QString("...M."));
+        // A new first line pushes the mark down before the comparison has run.
+        press(*view, Qt::Key_Return);
+        QCOMPARE(marksOf(*view), QString("....M."));
+        press(*view, Qt::Key_Backspace);
+        QCOMPARE(marksOf(*view), QString("...M."));
+        // The settled answer is the same.
+        QTest::qWait(100);
+        QCOMPARE(marksOf(*view), QString("...M."));
+    }
+
+    void changeMarksGrowWhenTypingInAnAddedLine()
+    {
+        auto view = make("a\nx\nb\n");
+        view->setChangeBase(QString("a\nb\n"));
+        QTRY_COMPARE(marksOf(*view), QString(".A.."));
+        press(*view, Qt::Key_Down);
+        press(*view, Qt::Key_End);
+        press(*view, Qt::Key_Return);
+        QCOMPARE(marksOf(*view), QString(".AA.."));
+        QTest::qWait(100);
+        QCOMPARE(marksOf(*view), QString(".AA.."));
+    }
+
+    void changeMarksFollowUndo()
+    {
+        auto view = make("a\nb\n");
+        view->setChangeBase(QString("a\nb\n"));
+        press(*view, Qt::Key_Down);
+        type(*view, "z");
+        QTRY_COMPARE(marksOf(*view), QString(".M."));
+        view->undo();
+        QTRY_COMPARE(marksOf(*view), QString("..."));
+        view->redo();
+        QTRY_COMPARE(marksOf(*view), QString(".M."));
+    }
+
+    void anOldBaseDoesNotWinOverANewOne()
+    {
+        auto view = make("x\n");
+        view->setChangeBase(QString("x\n")); // no marks for this one
+        view->setChangeBase(QString("y\n")); // right away replaced
+        QTRY_COMPARE(marksOf(*view), QString("M."));
+        view->setChangeBase(QString("x\n"));
+        QTRY_COMPARE(marksOf(*view), QString(".."));
+    }
+
+    void setPlainTextRecomputesAgainstTheBase()
+    {
+        auto view = make("a\n");
+        view->setChangeBase(QString("a\n"));
+        view->setPlainText("a\nb\n");
+        QTRY_COMPARE(marksOf(*view), QString(".A."));
+    }
+
+    void destroyingWhileTheComparisonRuns()
+    {
+        QString big;
+        for (int i = 0; i < 100000; ++i)
+            big += QString("line %1\n").arg(i);
+        for (int round = 0; round < 5; ++round) {
+            auto view = make(big + "x");
+            view->setChangeBase(big);
+            view.reset(); // joins the worker; must not crash or hang
+        }
+    }
+
+    void marksArePaintedInTheGutter()
+    {
+        auto view = make("a\nb\n");
+        view->setCaretVisible(false);
+        view->setChangeBase(QString("a\n"));
+        QTRY_COMPARE(marksOf(*view), QString(".A."));
+        const QImage image = view->viewport()->grab().toImage();
+        const int lh = view->lineHeight();
+        const QColor bar = view->gutterMarkFor(1).bar;
+        QCOMPARE(image.pixelColor(1, lh + lh / 2), bar);
+        QVERIFY(image.pixelColor(1, lh / 2) != bar);
+    }
+
     void hugeSelectionsAndManyCaretsStayResponsive()
     {
         QString text;

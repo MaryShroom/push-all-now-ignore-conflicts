@@ -20,6 +20,9 @@ add_library(panic_text STATIC
     src/text/CellLayout.h
     src/text/EditSession.cpp
     src/text/EditSession.h
+    src/text/LatestWorker.h
+    src/text/LineDiff.cpp
+    src/text/LineDiff.h
     src/text/Rope.cpp
     src/text/Rope.h
     src/text/SelectionSet.cpp
