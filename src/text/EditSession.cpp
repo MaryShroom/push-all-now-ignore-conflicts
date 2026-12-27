@@ -125,6 +125,14 @@ size_t EditSession::columnAt(size_t offset) const
     return cell::columnOfByte(m_buffer.lineText(line), offset - rope.lineStart(line), m_tabWidth);
 }
 
+size_t EditSession::rowFrom(size_t line, bool up, size_t steps) const
+{
+    if (m_rowMover)
+        return m_rowMover(line, up, steps);
+    const size_t last = m_buffer.rope().lineCount() - 1;
+    return up ? (line > steps ? line - steps : 0) : std::min(line + steps, last);
+}
+
 size_t EditSession::offsetAtColumn(size_t line, size_t column) const
 {
     return m_buffer.rope().lineStart(line) + cell::byteOfColumn(m_buffer.lineText(line), column, m_tabWidth);
@@ -182,14 +190,10 @@ size_t EditSession::headForMove(const Selection &s, Move how, size_t lines, std:
         const size_t step = how == Move::Up || how == Move::Down ? 1 : std::max<size_t>(1, lines);
         const size_t column = s.goalColumn ? *s.goalColumn : columnAt(head);
         *goal = column;
-        if (up) {
-            if (line == 0)
-                return 0;
-            return offsetAtColumn(line > step ? line - step : 0, column);
-        }
-        if (line + 1 >= rope.lineCount())
-            return rope.size();
-        return offsetAtColumn(std::min(line + step, rope.lineCount() - 1), column);
+        const size_t target = rowFrom(line, up, step);
+        if (target == line) // the first or the last row
+            return up ? rope.lineStart(line) : rope.lineEnd(line);
+        return offsetAtColumn(target, column);
     }
     case Move::WordLeft:
         return wordBoundary(head, false);
@@ -251,10 +255,10 @@ bool EditSession::addCaret(int lineDelta)
     const Rope &rope = m_buffer.rope();
     const Selection &from = lineDelta < 0 ? m_selections.items().front() : m_selections.items().back();
     const size_t line = rope.lineOfOffset(from.head);
-    if (lineDelta < 0 ? line == 0 : line + 1 >= rope.lineCount())
+    const size_t target = rowFrom(line, lineDelta < 0, 1);
+    if (target == line)
         return false;
     const size_t column = from.goalColumn ? *from.goalColumn : columnAt(from.head);
-    const size_t target = lineDelta < 0 ? line - 1 : line + 1;
     const size_t at = offsetAtColumn(target, column);
     SelectionSet next = m_selections;
     next.add({at, at, column}, true);

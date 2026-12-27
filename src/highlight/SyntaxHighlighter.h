@@ -1,5 +1,6 @@
 #pragma once
 
+#include "FoldMap.h"
 #include "HighlightMap.h"
 #include "Languages.h"
 #include "Rope.h"
@@ -55,6 +56,13 @@ public:
     // the edits made since it was computed. True if the map changed.
     bool poll(HighlightMap &map);
 
+    // The ranges of lines that can be folded (blocks, multi-line comments and
+    // macros, preprocessor conditionals), found in the syntax tree. They come
+    // with each parse, along with the colors. takeFolds() hands over the newest
+    // ones once, and only if they are for the text as it is now (`revision()`);
+    // a newer parse is on its way otherwise. Sorted by header.
+    bool takeFolds(std::vector<FoldRange> &out);
+
     // For tests: how many edits there have been, and what the worker has
     // parsed. Equal when it is caught up.
     uint64_t revision() const { return m_revision; }
@@ -67,6 +75,8 @@ private:
         size_t rangeStart = 0;
         size_t rangeEnd = 0;
         std::vector<Span> spans;
+        bool hasFolds = false; // set when the text was parsed again for this result
+        std::vector<FoldRange> folds;
     };
     // A TSInputEdit, without tree-sitter's header: points are (row, byte column).
     struct Edit {
@@ -89,6 +99,9 @@ private:
         TextChange change;
     };
     std::deque<Logged> m_log; // changes since the newest result that was taken
+    std::vector<FoldRange> m_folds;
+    uint64_t m_foldsRevision = 0;
+    bool m_foldsFresh = false;
 
     // Shared with the worker.
     mutable std::mutex m_mutex;

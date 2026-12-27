@@ -29,6 +29,11 @@
 // - Syntax highlighting with tree-sitter, for the languages in highlight/Languages.h.
 //   Parsing happens on a thread of its own; typing never waits for it, and the
 //   colors catch up a moment later.
+// - Folding: the ranges come from the syntax tree for C and C++ (blocks,
+//   block comments, macros, #if), and from indentation for anything else. See
+//   TextView for what folding does to lines on screen; the caret movement
+//   commands skip hidden lines. Ctrl+Shift+[ folds around the caret and
+//   Ctrl+Shift+] unfolds.
 // - Git change marks in the gutter: given the text of the file at HEAD
 //   (setChangeBase), lines that were added, modified or removed since then get a
 //   green, blue or red mark. The comparison runs on a thread of its own and the
@@ -127,7 +132,9 @@ private:
     void buildTheme();
     void submitChanges();
     void changesReady();
-    void shiftMarks(const TextChange &change);
+    void shiftMarks(size_t line, long delta);
+    void submitIndentFolds();
+    void indentFoldsReady();
     struct Surrounding {
         size_t start = 0; // byte offset of the text in the document
         QString text;     // part of the primary caret's line
@@ -153,6 +160,20 @@ private:
     bool m_resetting = false;
     std::atomic<bool> m_highlightPosted{false};
     std::unique_ptr<highlight::SyntaxHighlighter> m_highlighter; // null without a language
+
+    // Fold ranges by indentation, for text without a grammar.
+    struct FoldInput {
+        Rope text;
+        int tabWidth = 4;
+        uint64_t version = 0;
+    };
+    struct FoldResult {
+        uint64_t version = 0;
+        std::vector<FoldRange> ranges;
+    };
+    std::unique_ptr<LatestWorker<FoldInput, FoldResult>> m_foldWorker;
+    std::atomic<bool> m_foldsPosted{false};
+    uint64_t m_foldVersion = 0;
 
     // Git change marks.
     struct ChangeInput {

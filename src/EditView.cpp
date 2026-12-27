@@ -52,11 +52,17 @@ EditView::EditView(QWidget *parent) : TextView(parent)
     });
     connect(verticalScrollBar(), &QScrollBar::valueChanged, this, [this] { wantHighlights(); });
     setGutterMarkProvider([this](size_t line) { return gutterMarkFor(line); });
+    setFoldingEnabled(true);
+    m_session.setRowMover([this](size_t line, bool up, size_t steps) {
+        return foldMap().moveRows(line, up, steps, m_session.rope().lineCount());
+    });
+    submitIndentFolds();
 }
 
 EditView::~EditView()
 {
     m_changeWorker.reset();
+    m_foldWorker.reset();
     // Stops the thread, so nothing can post to us after this.
     m_highlighter.reset();
 }
@@ -124,6 +130,7 @@ void EditView::setFileName(const QString &fileName)
     m_highlighter.reset();
     m_highlights.clear();
     m_languageName.clear();
+    setFoldRanges({}); // from the new source
     if (language) {
         auto highlighter = std::make_unique<highlight::SyntaxHighlighter>(*language, [this] {
             // On the worker's thread: ask the UI thread to collect, once at a time.
@@ -139,14 +146,23 @@ void EditView::setFileName(const QString &fileName)
             qWarning("No syntax highlighting: %s", highlighter->error().c_str());
         }
     }
+    if (!m_highlighter)
+        submitIndentFolds();
+    else
+        ++m_foldVersion; // an answer from the indentation worker is not wanted any more
     viewport()->update();
 }
 
 void EditView::highlightsReady()
 {
     m_highlightPosted = false;
-    if (m_highlighter && m_highlighter->poll(m_highlights))
+    if (!m_highlighter)
+        return;
+    if (m_highlighter->poll(m_highlights))
         viewport()->update();
+    std::vector<FoldRange> folds;
+    if (m_highlighter->takeFolds(folds))
+        setFoldRanges(std::move(folds));
 }
 
 // Asks for colors for what is on screen and some way beyond it, unless what is
@@ -158,8 +174,8 @@ void EditView::wantHighlights()
     const Rope &rope = m_session.rope();
     const size_t lines = rope.lineCount();
     const size_t first = std::min(firstVisibleLine(), lines - 1);
-    const size_t visible = size_t(std::max(1, visibleLineCount())) + 1;
-    const size_t last = std::min(first + visible, lines - 1);
+    const size_t last = std::min(lastVisibleLine() + 1, lines - 1);
+    const size_t visible = last - first + 1; // folded lines are not on screen, but they are in between
     const size_t margin = std::max<size_t>(60, visible * 2);
     auto lineStartOf = [&](size_t line) { return rope.lineStart(std::min(line, lines - 1)); };
     auto lineEndOf = [&](size_t line) { return rope.lineEnd(std::min(line, lines - 1)); };
@@ -176,6 +192,35 @@ void EditView::highlightsReady() {}
 void EditView::wantHighlights() {}
 
 #endif
+
+// ---- folding ------------------------------------------------------------------------
+
+// Text with no grammar folds by indentation, worked out on a thread of its own.
+void EditView::submitIndentFolds()
+{
+    if (m_highlighter)
+        return;
+    if (!m_foldWorker) {
+        m_foldWorker = std::make_unique<LatestWorker<FoldInput, FoldResult>>(
+            [](const FoldInput &in) { return FoldResult{in.version, foldsByIndentation(in.text, in.tabWidth)}; },
+            [this] {
+                if (!m_foldsPosted.exchange(true))
+                    QMetaObject::invokeMethod(this, [this] { indentFoldsReady(); }, Qt::QueuedConnection);
+            });
+    }
+    m_foldWorker->submit(FoldInput{m_session.rope(), tabWidth(), ++m_foldVersion});
+}
+
+void EditView::indentFoldsReady()
+{
+    m_foldsPosted = false;
+    if (!m_foldWorker)
+        return;
+    std::optional<FoldResult> result = m_foldWorker->take();
+    if (!result || result->version != m_foldVersion || m_highlighter)
+        return; // out of date: a newer one is coming
+    setFoldRanges(std::move(result->ranges));
+}
 
 // ---- git change marks --------------------------------------------------------------
 
@@ -249,15 +294,10 @@ void EditView::changesReady()
 }
 
 // Keeps the marks on the right lines while an edit's own comparison is pending.
-void EditView::shiftMarks(const TextChange &change)
+void EditView::shiftMarks(size_t line, long delta)
 {
-    const Rope &rope = m_session.rope();
-    const size_t lines = rope.lineCount();
-    const long delta = long(lines) - long(m_marksLineCount);
-    m_marksLineCount = lines;
     if (delta == 0 || (m_runs.empty() && m_deletions.empty()))
         return;
-    const size_t line = rope.lineOfOffset(std::min(change.offset, rope.size()));
     auto moved = [&](size_t value) { return size_t(std::max(long(line) + 1, long(value) + delta)); };
     for (diff::ChangeMark &run : m_runs) {
         if (run.firstLine > line)
@@ -300,9 +340,16 @@ void EditView::noteChange(const TextChange &change)
             m_highlighter->edited(m_session.rope(), change);
 #endif
     }
-    if (!m_resetting && m_hasBase)
-        shiftMarks(change);
     const Rope &rope = m_session.rope();
+    if (!m_resetting) {
+        const size_t lines = rope.lineCount();
+        const long delta = long(lines) - long(m_marksLineCount);
+        m_marksLineCount = lines;
+        const size_t line = rope.lineOfOffset(std::min(change.offset, rope.size()));
+        adjustFoldsForEdit(line, delta);
+        if (m_hasBase)
+            shiftMarks(line, delta);
+    }
     const size_t first = rope.lineOfOffset(std::min(change.offset, rope.size()));
     const size_t last = rope.lineOfOffset(std::min(change.offset + change.newLength, rope.size()));
     for (size_t line = first; line <= last; ++line) {
@@ -336,6 +383,8 @@ void EditView::setPlainText(const QString &text)
     m_deletions.clear();
     m_marksLineCount = m_session.rope().lineCount();
     submitChanges();
+    if (!m_highlighter)
+        submitIndentFolds();
     emit textChanged();
     emit modifiedChanged(false);
     emit cursorPositionChanged();
@@ -410,6 +459,8 @@ void EditView::afterCommand(bool changed)
         setRopeAfterEdit(m_session.rope(), m_pendingLongest);
         m_pendingLongest = 0;
         submitChanges();
+        if (!m_highlighter)
+            submitIndentFolds();
     }
     setSelections(m_session.selections());
     m_syncing = false;
@@ -545,6 +596,19 @@ void EditView::keyPressEvent(QKeyEvent *event)
         m_session.move(how, extend, lines);
         afterCommand(false);
     };
+
+    // Folding.
+    if ((mods & Qt::ControlModifier) && (mods & Qt::ShiftModifier) && !(mods & Qt::AltModifier) &&
+        (key == Qt::Key_BracketLeft || key == Qt::Key_BraceLeft || key == Qt::Key_BracketRight ||
+         key == Qt::Key_BraceRight)) {
+        const size_t line = m_session.rope().lineOfOffset(m_session.selections().primary().head);
+        if (key == Qt::Key_BracketLeft || key == Qt::Key_BraceLeft)
+            foldAt(line);
+        else
+            unfoldAt(line);
+        event->accept();
+        return;
+    }
 
     // Multi-cursor commands.
     if ((mods & Qt::ControlModifier) && (mods & Qt::AltModifier) && !(mods & Qt::ShiftModifier) &&

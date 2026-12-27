@@ -310,6 +310,184 @@ private slots:
         QVERIFY(image.pixelColor(0, 1) != red);
     }
 
+    // ---- folding ----
+
+    static std::unique_ptr<TextView> makeFolding(int lines, int rows, std::vector<FoldRange> ranges)
+    {
+        QString text;
+        for (int i = 0; i < lines; ++i)
+            text += QString("l%1\n").arg(i);
+        text.chop(1);
+        auto view = std::make_unique<TextView>();
+        view->setText(text);
+        view->setFoldingEnabled(true);
+        view->setFoldRanges(std::move(ranges));
+        view->resize(400, view->lineHeight() * rows + 2);
+        view->show();
+        return view;
+    }
+    static QPoint arrowPoint(const TextView &view, int row)
+    {
+        return QPoint(view.gutterWidth() - 2, row * view.lineHeight() + view.lineHeight() / 2);
+    }
+
+    void foldingHidesLinesAndShrinksTheScrollRange()
+    {
+        auto view = makeFolding(10, 4, {{2, 5}});
+        QCOMPARE(view->verticalScrollBar()->maximum(), 6); // 10 rows, 4 on screen
+        QVERIFY(view->toggleFold(2));
+        QVERIFY(view->isFolded(2));
+        QCOMPARE(view->verticalScrollBar()->maximum(), 3); // 7 rows
+        // Row 3 shows line 6.
+        view->verticalScrollBar()->setValue(3);
+        QCOMPARE(view->firstVisibleLine(), size_t(6));
+        QCOMPARE(view->lastVisibleLine(), size_t(9));
+        view->verticalScrollBar()->setValue(0);
+        QCOMPARE(view->lastVisibleLine(), size_t(6)); // rows: 0 1 2 6
+        QVERIFY(view->toggleFold(2));
+        QVERIFY(!view->isFolded(2));
+        QCOMPARE(view->verticalScrollBar()->maximum(), 6);
+    }
+
+    void pointsAndOffsetsUseRows()
+    {
+        auto view = makeFolding(10, 8, {{2, 5}});
+        view->toggleFold(2);
+        const int lh = view->lineHeight();
+        QCOMPARE(view->pointForCell(6, 0).y(), 3 * lh);
+        QCOMPARE(view->pointForCell(2, 0).y(), 2 * lh);
+        QCOMPARE(view->pointForCell(4, 0).y(), 2 * lh); // hidden: with its header
+        const size_t sixth = view->rope().lineStart(6);
+        QCOMPARE(view->offsetAt(QPoint(view->gutterWidth() + 6, 3 * lh + 2)), sixth);
+        // Below the last row clamps to the last line.
+        QCOMPARE(view->offsetAt(QPoint(view->gutterWidth() + 6, 7 * lh + 2)), view->rope().lineStart(9));
+    }
+
+    void onlyVisibleLinesArePainted()
+    {
+        auto view = makeFolding(10, 8, {{2, 5}});
+        view->toggleFold(2);
+        std::set<size_t> asked;
+        view->setLineStyler([&](size_t line) {
+            asked.insert(line);
+            return TextView::LineStyle();
+        });
+        view->viewport()->grab();
+        QCOMPARE(asked, (std::set<size_t>{0, 1, 2, 6, 7, 8, 9}));
+    }
+
+    void clickingTheArrowFolds()
+    {
+        auto view = makeFolding(10, 8, {{2, 5}});
+        click(*view, arrowPoint(*view, 2));
+        QVERIFY(view->isFolded(2));
+        QVERIFY(!view->hasSelection()); // it was not a line selection
+        click(*view, arrowPoint(*view, 2));
+        QVERIFY(!view->isFolded(2));
+        // A line with nothing to fold: the click selects the line, as in any gutter.
+        click(*view, arrowPoint(*view, 7));
+        QCOMPARE(view->selectedText(), QString("l7\n"));
+    }
+
+    void clickingTheLabelUnfolds()
+    {
+        auto view = makeFolding(10, 8, {{2, 5}});
+        view->toggleFold(2);
+        view->viewport()->grab(); // paints, and so places the label
+        const int x = view->gutterWidth() + 4 + int(view->cellWidth() * 4.5); // after "l2 "
+        click(*view, QPoint(x, 2 * view->lineHeight() + view->lineHeight() / 2));
+        QVERIFY(!view->isFolded(2));
+    }
+
+    void aCaretInsideAFoldOpensIt()
+    {
+        auto view = makeFolding(10, 8, {{2, 5}});
+        view->toggleFold(2);
+        QSignalSpy spy(view.get(), &TextView::foldsChanged);
+        view->setCaretVisible(true);
+        const size_t inside = view->rope().lineStart(4) + 1;
+        view->select(inside, inside);
+        QVERIFY(!view->isFolded(2));
+        QCOMPARE(spy.count(), 1);
+        QCOMPARE(view->selectionStart(), inside);
+    }
+
+    void aSelectionMayCoverAFold()
+    {
+        auto view = makeFolding(10, 8, {{2, 5}});
+        view->toggleFold(2);
+        view->select(view->rope().lineStart(1), view->rope().lineStart(8)); // head in view, tail across
+        QVERIFY(view->isFolded(2));
+        QVERIFY(view->selectedText().contains("l4")); // the hidden lines are selected too
+    }
+
+    void foldingMovesACaretOutOfTheHiddenLines()
+    {
+        auto view = makeFolding(10, 8, {{2, 5}});
+        const size_t atLine5 = view->rope().lineStart(5) + 1;
+        view->select(atLine5, atLine5);
+        QVERIFY(view->foldAt(5)); // the innermost range around line 5
+        QVERIFY(view->isFolded(2));
+        QCOMPARE(view->selectionStart(), view->rope().lineEnd(2));
+        QVERIFY(!view->foldAt(5)); // already folded, nothing outside it
+        QVERIFY(!view->foldAt(8));
+    }
+
+    void foldAtPrefersTheInnermostUnfoldedRange()
+    {
+        auto view = makeFolding(12, 12, {{0, 10}, {2, 6}, {3, 4}});
+        QVERIFY(view->foldAt(3));
+        QVERIFY(view->isFolded(3));
+        QVERIFY(!view->isFolded(2));
+        QVERIFY(view->foldAt(3)); // the next one out
+        QVERIFY(view->isFolded(2));
+        QVERIFY(view->foldAt(3));
+        QVERIFY(view->isFolded(0));
+        QCOMPARE(view->foldMap().folds(), (std::vector<FoldRange>{{0, 10}}));
+        // Opening the outer one leaves the inner ones as they were.
+        QVERIFY(view->unfoldAt(0));
+        QCOMPARE(view->foldMap().folds(), (std::vector<FoldRange>{{2, 6}}));
+    }
+
+    void foldAllAndUnfoldAll()
+    {
+        auto view = makeFolding(20, 8, {{0, 9}, {2, 4}, {12, 15}});
+        view->foldAll();
+        QCOMPARE(view->foldMap().folds(), (std::vector<FoldRange>{{0, 9}, {12, 15}}));
+        QCOMPARE(view->verticalScrollBar()->maximum(), 20 - 9 - 3 - 8 + 0);
+        view->unfoldAll();
+        QVERIFY(view->foldMap().empty());
+    }
+
+    void newRangesKeepFoldsThatStillStartWhereTheyDid()
+    {
+        auto view = makeFolding(12, 8, {{2, 5}, {7, 9}});
+        view->toggleFold(2);
+        view->toggleFold(7);
+        view->setFoldRanges({{2, 6}, {8, 10}}); // the first grew, the second moved
+        QCOMPARE(view->foldMap().folds(), (std::vector<FoldRange>{{2, 6}}));
+        view->setFoldRanges({});
+        QVERIFY(view->foldMap().empty());
+    }
+
+    void aFoldedHeaderIsSelectedWithItsLines()
+    {
+        auto view = makeFolding(10, 8, {{2, 5}});
+        view->toggleFold(2);
+        click(*view, QPoint(3, 2 * view->lineHeight() + 2)); // the line number
+        QCOMPARE(view->selectedText(), QString("l2\nl3\nl4\nl5\n"));
+    }
+
+    void withoutFoldingThereIsNoArrowColumn()
+    {
+        auto view = make("a\nb");
+        const int plain = view->gutterWidth();
+        view->setFoldingEnabled(true);
+        QVERIFY(view->gutterWidth() > plain);
+        view->setFoldingEnabled(false);
+        QCOMPARE(view->gutterWidth(), plain);
+    }
+
     void gutterTextOverrideAndWidth()
     {
         auto view = make("a\nb");

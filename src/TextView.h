@@ -1,5 +1,6 @@
 #pragma once
 
+#include "FoldMap.h"
 #include "Rope.h"
 #include "SelectionSet.h"
 
@@ -77,6 +78,35 @@ public:
     using GutterMarkProvider = std::function<GutterMark(size_t line)>;
     // Call update() on the viewport when its answers change.
     void setGutterMarkProvider(GutterMarkProvider provider);
+
+    // ---- folding ----
+    // With folding on, the gutter has a column of arrows. The ranges that can be
+    // folded are given by the owner (sorted by header; they may be nested);
+    // which of them are folded is kept here. A folded range shows its header
+    // line followed by a "..." label, and its other lines take no room: rows on
+    // screen are not the same as lines of text. Everything that takes a line
+    // (scrolling, painting, clicks, firstVisibleLine) goes through that mapping.
+    // A caret is never left inside a folded range: moving it there unfolds it.
+    void setFoldingEnabled(bool on);
+    bool foldingEnabled() const { return m_foldColumn; }
+    // Replaces the foldable ranges. Folds that no longer have a range starting on
+    // their header are dropped, the others take the new end.
+    void setFoldRanges(std::vector<FoldRange> ranges);
+    const std::vector<FoldRange> &foldRanges() const { return m_foldable; }
+    // The folds that are on, as the map uses them (nested ones are left out).
+    const FoldMap &foldMap() const { return m_foldMap; }
+    bool isFolded(size_t headerLine) const { return m_foldMap.startingAt(headerLine) != nullptr; }
+    // Folds the innermost range around `line` that is not folded yet. True if
+    // something was folded. Carets that were inside move to the end of the header.
+    bool foldAt(size_t line);
+    // Unfolds the fold that hides `line`, or that starts on it. True if any.
+    bool unfoldAt(size_t line);
+    // The arrow in the gutter: folds or unfolds the range that starts on `line`.
+    bool toggleFold(size_t headerLine);
+    void foldAll();
+    void unfoldAll();
+    // Whole lines to show on `line`'s account: the last line of text that is on screen.
+    size_t lastVisibleLine() const;
 
     explicit TextView(QWidget *parent = nullptr);
 
@@ -157,6 +187,7 @@ public:
     QRect actionRect(size_t line, int index) const;
 
 signals:
+    void foldsChanged();
     void selectionChanged();
     void lineActionTriggered(size_t line, int index);
 
@@ -166,6 +197,11 @@ protected:
     // edit touched; the scroll range only ever grows with edits and is exact
     // again after setRope().
     void setRopeAfterEdit(const Rope &rope, size_t longestLine);
+
+    // An edit happened at `line`, and the text got `delta` lines longer (or
+    // shorter). Keeps folds on their lines; one that the edit reaches into is
+    // unfolded. Call it before setRopeAfterEdit.
+    void adjustFoldsForEdit(size_t line, long delta);
 
     void paintEvent(QPaintEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
@@ -191,6 +227,18 @@ private:
     void extendSelectionTo(const QPoint &point);
     void autoScrollTick();
     bool actionAt(const QPoint &point, size_t *line, int *index) const;
+
+    size_t rowOfLine(size_t line) const { return m_foldMap.displayOfLine(line); }
+    size_t lineOfRow(size_t row) const { return m_foldMap.lineOfDisplay(row); }
+    size_t rowCount() const { return m_foldMap.displayCount(m_rope.lineCount()); }
+    int foldColumnWidth() const;
+    const FoldRange *foldableAt(size_t line) const; // the range that starts on `line`
+    void rebuildFolds();
+    void foldsWereChanged();
+    void pullSelectionsOutOfFolds();
+    void revealSelections();
+    bool placeholderAt(const QPoint &point, size_t *line) const;
+    bool foldArrowAt(const QPoint &point, size_t *line) const;
 
     Rope m_rope;
     LineStyler m_styler;
@@ -220,6 +268,16 @@ private:
         int index;
     };
     mutable std::vector<ActionHit> m_actionHits; // filled while painting
+
+    bool m_foldColumn = false;
+    std::vector<FoldRange> m_foldable;  // sorted by header
+    std::vector<FoldRange> m_collapsed; // folded, nested ones included
+    FoldMap m_foldMap;                  // what m_collapsed comes to
+    struct PlaceholderHit {
+        QRect rect;
+        size_t line;
+    };
+    mutable std::vector<PlaceholderHit> m_placeholderHits; // filled while painting
 
     SpanProvider m_spanProvider;
     GutterMarkProvider m_gutterMarks;

@@ -3,6 +3,7 @@
 #include "SelectionSet.h"
 #include "TextBuffer.h"
 
+#include <functional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -42,6 +43,13 @@ public:
     // "\t", or some spaces.
     void setIndentUnit(std::string unit) { m_indentUnit = unit.empty() ? std::string("    ") : std::move(unit); }
     const std::string &indentUnit() const { return m_indentUnit; }
+
+    // Up, Down, PageUp, PageDown and addCaret move by lines on screen. With
+    // folding some lines are hidden, so the view can say where `steps` rows
+    // up or down from a line is. It returns `line` if there is nowhere to go.
+    // Without one, every line is a row.
+    using RowMover = std::function<size_t(size_t line, bool up, size_t steps)>;
+    void setRowMover(RowMover mover) { m_rowMover = std::move(mover); }
 
     // ---- moving ----
     enum class Move {
@@ -112,12 +120,14 @@ private:
     void restore(SelectionSet selections);
     size_t wordBoundary(size_t offset, bool forward) const;
     size_t headForMove(const Selection &s, Move how, size_t lines, std::optional<size_t> *goal) const;
+    size_t rowFrom(size_t line, bool up, size_t steps) const;
     size_t columnAt(size_t offset) const;
     size_t offsetAtColumn(size_t line, size_t column) const;
     void finishMove(std::vector<Selection> items);
 
     TextBuffer m_buffer;
     SelectionSet m_selections;
+    RowMover m_rowMover;
     int m_tabWidth = 4;
     std::string m_indentUnit = "    ";
     std::unordered_map<uint64_t, StepSelections> m_history;

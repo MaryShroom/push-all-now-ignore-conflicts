@@ -1055,6 +1055,195 @@ private slots:
         QVERIFY(image.pixelColor(1, lh / 2) != bar);
     }
 
+    // ---- folding ----
+
+    static std::vector<FoldRange> rangesOf(const EditView &view) { return view.foldRanges(); }
+
+    void textFoldsByIndentation()
+    {
+        auto view = make("a\n  b\n  c\nd\ne\n");
+        QTRY_COMPARE(rangesOf(*view), (std::vector<FoldRange>{{0, 2}}));
+        view->setPlainText("x\n  y\nz\n  w\n");
+        QTRY_COMPARE(rangesOf(*view), (std::vector<FoldRange>{{0, 1}, {2, 3}}));
+    }
+
+    void cAndCppFoldBySyntax()
+    {
+        auto view = make("int f(int a) {\n"        // 0
+                         "    if (a) {\n"           // 1
+                         "        return 1;\n"      // 2
+                         "    } else {\n"           // 3
+                         "        return 2;\n"      // 4
+                         "    }\n"                  // 5
+                         "}\n"                      // 6
+                         "struct S\n"               // 7
+                         "{\n"                      // 8
+                         "    int x;\n"             // 9
+                         "};\n"                     // 10
+                         "/* one\n"                 // 11
+                         "   two */\n"              // 12
+                         "int g() { return 0; }\n"); // 13: nothing to fold
+        view->setFileName("a.c");
+        // The if block stops short of "} else {", which opens the next block;
+        // the brace of the struct is alone on its line, so the struct's line is its header.
+        QTRY_COMPARE(rangesOf(*view), (std::vector<FoldRange>{{0, 6}, {1, 2}, {3, 5}, {7, 10}, {11, 12}}));
+    }
+
+    void preprocessorBlocksAndCasesFold()
+    {
+        auto view = make("#ifdef X\n"   // 0
+                         "int a;\n"
+                         "#endif\n"     // 2
+                         "void f(int v) {\n" // 3
+                         "    switch (v) {\n"     // 4
+                         "    case 1:\n"           // 5
+                         "        v++;\n"
+                         "        break;\n"
+                         "    default:\n"          // 8
+                         "        break;\n"
+                         "    }\n"                 // 10
+                         "}\n");                   // 11
+        view->setFileName("a.cpp");
+        QTRY_VERIFY(!rangesOf(*view).empty());
+        const auto ranges = rangesOf(*view);
+        auto has = [&](size_t h, size_t l) { return std::find(ranges.begin(), ranges.end(), FoldRange{h, l}) != ranges.end(); };
+        QVERIFY(has(0, 2));   // #ifdef .. #endif
+        QVERIFY(has(3, 11));  // the function
+        QVERIFY(has(4, 10));  // the switch
+        QVERIFY(has(5, 7));   // case 1: its lines
+    }
+
+    void foldedLinesAreSkippedByTheCaret()
+    {
+        auto view = make("a\n  b\n  c\nd\ne\n");
+        QTRY_COMPARE(rangesOf(*view), (std::vector<FoldRange>{{0, 2}}));
+        view->toggleFold(0);
+        QCOMPARE(view->foldMap().folds(), (std::vector<FoldRange>{{0, 2}}));
+        QTest::keyClick(view.get(), Qt::Key_Down);
+        QCOMPARE(view->rope().lineOfOffset(view->selections().primary().head), size_t(3));
+        QTest::keyClick(view.get(), Qt::Key_Up);
+        QCOMPARE(view->rope().lineOfOffset(view->selections().primary().head), size_t(0));
+        QTest::keyClick(view.get(), Qt::Key_PageDown);
+        QCOMPARE(view->rope().lineOfOffset(view->selections().primary().head), size_t(5)); // the empty last line
+    }
+
+    void shortcutsFoldAndUnfoldAroundTheCaret()
+    {
+        auto view = make("a\n  b\n  c\nd\n");
+        QTRY_COMPARE(rangesOf(*view), (std::vector<FoldRange>{{0, 2}}));
+        QTest::keyClick(view.get(), Qt::Key_Down); // on b
+        QTest::keyClick(view.get(), Qt::Key_BraceLeft, Qt::ControlModifier | Qt::ShiftModifier);
+        QVERIFY(view->isFolded(0));
+        QCOMPARE(view->rope().lineOfOffset(view->selections().primary().head), size_t(0)); // moved out
+        QTest::keyClick(view.get(), Qt::Key_BraceRight, Qt::ControlModifier | Qt::ShiftModifier);
+        QVERIFY(!view->isFolded(0));
+    }
+
+    void foldsFollowEditsAbove()
+    {
+        auto view = make("x\na\n  b\n  c\nd\n");
+        QTRY_COMPARE(rangesOf(*view), (std::vector<FoldRange>{{1, 3}}));
+        view->toggleFold(1);
+        // A line break at the very start pushes everything down. No event loop runs
+        // here, so this is the view's own bookkeeping and not a new answer from the worker.
+        press(*view, Qt::Key_Return);
+        QVERIFY(view->isFolded(2));
+        QVERIFY(!view->isFolded(1));
+        QCOMPARE(rangesOf(*view), (std::vector<FoldRange>{{2, 4}}));
+        press(*view, Qt::Key_Backspace);
+        QVERIFY(view->isFolded(1));
+        QCOMPARE(rangesOf(*view), (std::vector<FoldRange>{{1, 3}}));
+        QTest::qWait(100);
+        QVERIFY(view->isFolded(1)); // and the worker agrees
+        QCOMPARE(rangesOf(*view), (std::vector<FoldRange>{{1, 3}}));
+    }
+
+    void typingOnAFoldedHeaderKeepsTheFold()
+    {
+        auto view = make("a\n  b\n  c\nd\n");
+        QTRY_COMPARE(rangesOf(*view), (std::vector<FoldRange>{{0, 2}}));
+        view->toggleFold(0);
+        QTest::keyClick(view.get(), Qt::Key_End);
+        type(*view, "z");
+        QVERIFY(view->isFolded(0));
+        QTest::qWait(100);
+        QVERIFY(view->isFolded(0));
+        QCOMPARE(view->toPlainText(), QString("az\n  b\n  c\nd\n"));
+    }
+
+    void aLineBreakInAFoldedHeaderOpensTheFold()
+    {
+        auto view = make("a\n  b\n  c\nd\n");
+        QTRY_COMPARE(rangesOf(*view), (std::vector<FoldRange>{{0, 2}}));
+        view->toggleFold(0);
+        QTest::keyClick(view.get(), Qt::Key_End);
+        press(*view, Qt::Key_Return);
+        QVERIFY(!view->isFolded(0));
+    }
+
+    void replacingEverythingDropsFolds()
+    {
+        auto view = make("a\n  b\n  c\nd\n");
+        QTRY_COMPARE(rangesOf(*view), (std::vector<FoldRange>{{0, 2}}));
+        view->toggleFold(0);
+        view->selectAll();
+        type(*view, "q");
+        QVERIFY(view->foldMap().empty());
+        view->setPlainText("a\n  b\n");
+        QVERIFY(view->foldMap().empty());
+    }
+
+    void syntaxFoldsSurviveReparsing()
+    {
+        auto view = make("int f() {\n    return 1;\n}\nint g() {\n    return 2;\n}\n");
+        view->setFileName("a.c");
+        QTRY_COMPARE(rangesOf(*view), (std::vector<FoldRange>{{0, 2}, {3, 5}}));
+        view->toggleFold(3);
+        QTest::keyClick(view.get(), Qt::Key_End);
+        type(*view, " "); // on the header of the first function
+        QTRY_COMPARE(view->toPlainText().left(10), QString("int f() { "));
+        QTest::qWait(300); // the new parse has come and gone
+        QVERIFY(view->isFolded(3));
+        QCOMPARE(rangesOf(*view), (std::vector<FoldRange>{{0, 2}, {3, 5}}));
+        // Breaking the header's brace away takes its range with it.
+        view->selectAll();
+        type(*view, "int h;\n");
+        QTRY_VERIFY(rangesOf(*view).empty());
+        QVERIFY(view->foldMap().empty());
+    }
+
+    void switchingToAGrammarChangesTheSource()
+    {
+        auto view = make("int f()\n{\n  int a;\n}\n");
+        QTRY_COMPARE(rangesOf(*view), (std::vector<FoldRange>{{1, 2}}));   // by indentation
+        view->setFileName("a.c");
+        QTRY_COMPARE(rangesOf(*view), (std::vector<FoldRange>{{0, 3}}));   // by syntax
+        view->setFileName("a.txt");
+        QTRY_COMPARE(rangesOf(*view), (std::vector<FoldRange>{{1, 2}}));
+    }
+
+    void foldingPaintsAndTheGutterShowsArrows()
+    {
+        auto view = make("a\n  b\n  c\nd\n");
+        QTRY_COMPARE(rangesOf(*view), (std::vector<FoldRange>{{0, 2}}));
+        view->setCaretVisible(false);
+        const int lh = view->lineHeight();
+        auto arrowInk = [&](int row) {
+            const QImage image = view->viewport()->grab().toImage();
+            const int right = view->gutterWidth();
+            int ink = 0;
+            for (int x = right - lh; x < right; ++x)
+                for (int y = row * lh; y < (row + 1) * lh; ++y)
+                    ink += image.pixelColor(x, y) != image.pixelColor(right - lh, row * lh) ? 1 : 0;
+            return ink;
+        };
+        QVERIFY(arrowInk(0) > 4);  // an arrow on the foldable line
+        QCOMPARE(arrowInk(1), 0);  // none on a line inside it
+        view->toggleFold(0);
+        QVERIFY(arrowInk(0) > 4);  // the other arrow
+        QCOMPARE(arrowInk(1), 0);  // row 1 is now "d"
+    }
+
     void hugeSelectionsAndManyCaretsStayResponsive()
     {
         QString text;

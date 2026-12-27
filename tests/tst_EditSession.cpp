@@ -1,4 +1,5 @@
 #include "EditSession.h"
+#include "FoldMap.h"
 
 #include <QtTest>
 
@@ -64,6 +65,44 @@ class tst_EditSession : public QObject
     Q_OBJECT
 
 private slots:
+    void rowMoverSkipsHiddenLines()
+    {
+        EditSession s;
+        load(s, "a\nb|\nc\nd\ne"); // offsets: b ends at 3, the text ends at 9
+        FoldMap map;
+        map.set({{1, 3}}); // c and d are hidden
+        s.setRowMover([&](size_t line, bool up, size_t steps) { return map.moveRows(line, up, steps, 5); });
+        s.move(EditSession::Move::Down, false);
+        QCOMPARE(s.selections().primary().head, size_t(9)); // line 4, column 1
+        s.move(EditSession::Move::Down, false);
+        QCOMPARE(s.selections().primary().head, size_t(9)); // the last row: end of it
+        s.move(EditSession::Move::Up, false);
+        QCOMPARE(s.selections().primary().head, size_t(3)); // back on b, same column
+        s.move(EditSession::Move::PageDown, false, 10);
+        QCOMPARE(s.selections().primary().head, size_t(9));
+        s.move(EditSession::Move::PageUp, false, 10);
+        QCOMPARE(s.selections().primary().head, size_t(1)); // the first row: column 1 of line 0
+        s.move(EditSession::Move::Up, false);
+        QCOMPARE(s.selections().primary().head, size_t(0));
+    }
+
+    void rowMoverAppliesToExtendingAndAddingCarets()
+    {
+        EditSession s;
+        load(s, "a\nb|\nc\nd\ne");
+        FoldMap map;
+        map.set({{1, 3}});
+        s.setRowMover([&](size_t line, bool up, size_t steps) { return map.moveRows(line, up, steps, 5); });
+        s.move(EditSession::Move::Down, true);
+        QCOMPARE(s.selections().primary().start(), size_t(3));
+        QCOMPARE(s.selections().primary().end(), size_t(9)); // takes the hidden lines along
+        s.move(EditSession::Move::Left, false);
+        QVERIFY(s.addCaret(+1));
+        QCOMPARE(s.selections().size(), size_t(2));
+        QCOMPARE(s.selections().items().back().head, size_t(9));
+        QVERIFY(!s.addCaret(+1)); // nothing below the last row
+    }
+
     void notationRoundTrips()
     {
         EditSession s;

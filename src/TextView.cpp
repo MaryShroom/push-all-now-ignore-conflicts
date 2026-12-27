@@ -79,6 +79,9 @@ void TextView::changeEvent(QEvent *event)
 void TextView::setRope(const Rope &rope)
 {
     m_rope = rope;
+    m_collapsed.clear();
+    m_foldable.clear();
+    m_foldMap.set({});
     m_selections = SelectionSet();
     m_additive = false;
     m_preedit.clear();
@@ -93,6 +96,7 @@ void TextView::setRopeAfterEdit(const Rope &rope, size_t longestLine)
 {
     m_rope = rope;
     m_longestLine = std::max(m_longestLine, longestLine);
+    rebuildFolds();
     updateScrollBars();
     viewport()->update();
 }
@@ -108,6 +112,7 @@ void TextView::setSelections(const SelectionSet &selections)
     if (selections == m_selections)
         return;
     m_selections = selections;
+    revealSelections();
     viewport()->update();
     emit selectionChanged();
 }
@@ -116,12 +121,13 @@ void TextView::ensureOffsetVisible(size_t offset)
 {
     const size_t line = m_rope.lineOfOffset(std::min(offset, m_rope.size()));
     QScrollBar *vertical = verticalScrollBar();
-    const size_t first = firstVisibleLine();
+    const size_t first = size_t(vertical->value()); // a row
+    const size_t row = rowOfLine(line);
     const size_t visible = size_t(visibleLineCount());
-    if (line < first)
-        vertical->setValue(int(line));
-    else if (line >= first + visible)
-        vertical->setValue(int(line - visible + 1));
+    if (row < first)
+        vertical->setValue(int(row));
+    else if (row >= first + visible)
+        vertical->setValue(int(row - visible + 1));
 
     size_t column = cell::lineColumns(m_rope.substr(m_rope.lineStart(line), offset - m_rope.lineStart(line)), m_tabWidth);
     if (hasPreedit() && offset == m_preeditOffset) { // keep the end of what is being composed in view
@@ -249,7 +255,12 @@ void TextView::computeLongestLine()
 int TextView::gutterWidth() const
 {
     const int columns = std::max(m_minGutterColumns, digitsIn(m_rope.lineCount()));
-    return 2 * kGutterPadding + qCeil(columns * m_cellWidth);
+    return 2 * kGutterPadding + qCeil(columns * m_cellWidth) + foldColumnWidth();
+}
+
+int TextView::foldColumnWidth() const
+{
+    return m_foldColumn ? m_lineHeight : 0;
 }
 
 size_t TextView::textOriginX() const
@@ -264,12 +275,19 @@ int TextView::visibleLineCount() const
 
 size_t TextView::firstVisibleLine() const
 {
-    return static_cast<size_t>(verticalScrollBar()->value());
+    return lineOfRow(static_cast<size_t>(verticalScrollBar()->value()));
+}
+
+size_t TextView::lastVisibleLine() const
+{
+    const size_t rows = rowCount();
+    const size_t row = std::min(size_t(verticalScrollBar()->value()) + size_t(visibleLineCount()) - 1, rows - 1);
+    return lineOfRow(row);
 }
 
 void TextView::updateScrollBars()
 {
-    const size_t lines = m_rope.lineCount();
+    const size_t lines = rowCount();
     const int visible = visibleLineCount();
     QScrollBar *vertical = verticalScrollBar();
     vertical->setRange(0, static_cast<int>(std::min<size_t>(INT_MAX, lines > size_t(visible) ? lines - visible : 0)));
@@ -297,7 +315,7 @@ bool TextView::viewportEvent(QEvent *event)
 
 void TextView::scrollToLine(size_t line)
 {
-    verticalScrollBar()->setValue(static_cast<int>(std::min<size_t>(line, INT_MAX)));
+    verticalScrollBar()->setValue(static_cast<int>(std::min<size_t>(rowOfLine(line), INT_MAX)));
 }
 
 // Reads at most maxBytes of a line, cut on a character boundary.
@@ -321,16 +339,16 @@ std::string TextView::readLine(size_t line, size_t maxBytes, bool *truncated) co
 QPoint TextView::pointForCell(size_t line, size_t column) const
 {
     const int x = int(textOriginX()) + qRound(column * m_cellWidth) - horizontalScrollBar()->value();
-    const int y = (int(line) - int(firstVisibleLine())) * m_lineHeight;
+    const int y = (int(rowOfLine(line)) - verticalScrollBar()->value()) * m_lineHeight;
     return {x, y};
 }
 
 size_t TextView::offsetAt(const QPoint &point) const
 {
-    const size_t lines = m_rope.lineCount();
+    const size_t rows = rowCount();
     const long long row = std::floor(double(point.y()) / m_lineHeight);
-    const long long wanted = static_cast<long long>(firstVisibleLine()) + row;
-    const size_t line = static_cast<size_t>(std::clamp<long long>(wanted, 0, static_cast<long long>(lines) - 1));
+    const long long wanted = static_cast<long long>(verticalScrollBar()->value()) + row;
+    const size_t line = lineOfRow(static_cast<size_t>(std::clamp<long long>(wanted, 0, static_cast<long long>(rows) - 1)));
     const size_t start = m_rope.lineStart(line);
     const size_t end = m_rope.lineEnd(line);
 
@@ -354,16 +372,20 @@ void TextView::paintEvent(QPaintEvent *event)
     // Hits for the lines drawn now replace the old ones. Lines outside the
     // dirty area keep theirs.
     std::erase_if(m_actionHits, [&](const ActionHit &hit) { return hit.rect.intersects(dirty); });
+    std::erase_if(m_placeholderHits, [&](const PlaceholderHit &hit) { return hit.rect.intersects(dirty); });
 
-    const size_t first = firstVisibleLine();
-    const size_t lines = m_rope.lineCount();
+    const size_t first = size_t(verticalScrollBar()->value());
+    const size_t rows = rowCount();
     const int rowFrom = std::max(0, dirty.top() / m_lineHeight);
     const int rowTo = dirty.bottom() / m_lineHeight;
+    // Walking down from the first row, so a screenful costs one search, not one per line.
+    size_t line = lineOfRow(first + size_t(rowFrom));
     for (int row = rowFrom; row <= rowTo; ++row) {
-        const size_t line = first + size_t(row);
-        if (line >= lines)
+        if (first + size_t(row) >= rows)
             break;
         paintLine(painter, line, row * m_lineHeight, viewport()->width());
+        const FoldRange *fold = m_foldMap.startingAt(line);
+        line = fold ? fold->last + 1 : line + 1;
     }
 }
 
@@ -559,6 +581,26 @@ void TextView::paintLine(QPainter &painter, size_t line, int y, int viewportWidt
     flush();
     applyStyle(RunStyle{lineColor, false, style.bold}); // what the rest of painting expects
 
+    // The label that stands for the lines a fold hides.
+    if (const FoldRange *fold = m_foldMap.startingAt(line); fold && !textCut && column < lastColumn) {
+        QString closer = QString::fromUtf8(readLine(fold->last, 24).c_str()).trimmed();
+        const bool closing = closer.size() <= 3 && !closer.isEmpty() &&
+                             (closer.startsWith(QLatin1Char('}')) || closer.startsWith(QLatin1Char(')')) ||
+                              closer.startsWith(QLatin1Char(']')) || closer == QLatin1String("*/"));
+        const QString label = closing ? QStringLiteral("\u2026") + closer : QStringLiteral("\u2026");
+        const size_t cells = size_t(label.size()) + 2;
+        const QRectF box(originX + double(column + 1) * m_cellWidth, y + 2, double(cells) * m_cellWidth, m_lineHeight - 4);
+        QColor fill = pal.color(QPalette::Text);
+        fill.setAlpha(28);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(fill);
+        painter.drawRoundedRect(box, 3, 3);
+        painter.setPen(pal.color(QPalette::PlaceholderText));
+        painter.setFont(font());
+        painter.drawText(QPointF(box.left() + m_cellWidth, baseline), label);
+        m_placeholderHits.push_back({box.toAlignedRect().intersected(QRect(gutter, y, viewportWidth - gutter, m_lineHeight)), line});
+    }
+
     // Underlines of the composed text, and its own caret.
     if (hasPre) {
         painter.setPen(QPen(pal.color(QPalette::Text), 1));
@@ -612,8 +654,30 @@ void TextView::paintLine(QPainter &painter, size_t line, int y, int viewportWidt
     painter.setFont(font());
     painter.setPen(pal.color(currentLine ? QPalette::Text : QPalette::PlaceholderText));
     const QString number = style.gutter ? *style.gutter : QString::number(line + 1);
-    painter.drawText(QRect(0, y, gutter - kGutterPadding, m_lineHeight),
+    painter.drawText(QRect(0, y, gutter - kGutterPadding - foldColumnWidth(), m_lineHeight),
                      Qt::AlignRight | Qt::AlignVCenter, number);
+
+    if (m_foldColumn) {
+        const bool folded = m_foldMap.startingAt(line) != nullptr;
+        if (folded || foldableAt(line)) {
+            const double size = std::max(4, m_lineHeight / 3);
+            const double cx = gutter - foldColumnWidth() / 2.0;
+            const double cy = y + m_lineHeight / 2.0;
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(pal.color(folded ? QPalette::Text : QPalette::PlaceholderText));
+            painter.setRenderHint(QPainter::Antialiasing, true);
+            if (folded) { // pointing right
+                const QPointF points[3] = {QPointF(cx - size / 2, cy - size), QPointF(cx + size / 2 + 1, cy),
+                                           QPointF(cx - size / 2, cy + size)};
+                painter.drawPolygon(points, 3);
+            } else { // pointing down
+                const QPointF points[3] = {QPointF(cx - size, cy - size / 2), QPointF(cx + size, cy - size / 2),
+                                           QPointF(cx, cy + size / 2 + 1)};
+                painter.drawPolygon(points, 3);
+            }
+            painter.setRenderHint(QPainter::Antialiasing, false);
+        }
+    }
 
     if (m_gutterMarks) {
         const GutterMark mark = m_gutterMarks(line);
@@ -685,6 +749,257 @@ QRect TextView::actionRect(size_t line, int index) const
     return {};
 }
 
+// Folding ------------------------------------------------------------------------
+
+void TextView::setFoldingEnabled(bool on)
+{
+    if (m_foldColumn == on)
+        return;
+    m_foldColumn = on;
+    updateScrollBars();
+    viewport()->update();
+}
+
+const FoldRange *TextView::foldableAt(size_t line) const
+{
+    const auto it = std::lower_bound(m_foldable.begin(), m_foldable.end(), line,
+                                     [](const FoldRange &f, size_t l) { return f.header < l; });
+    return it != m_foldable.end() && it->header == line ? &*it : nullptr;
+}
+
+// Applies m_collapsed: clamps it to the text, and rebuilds the line mapping.
+void TextView::rebuildFolds()
+{
+    const size_t lines = m_rope.lineCount();
+    std::erase_if(m_collapsed, [&](FoldRange &f) {
+        if (f.header >= lines)
+            return true;
+        f.last = std::min(f.last, lines - 1);
+        return f.last <= f.header;
+    });
+    m_foldMap.set(m_collapsed);
+}
+
+// After the folds changed by the user's doing: the scroll range, the screen,
+// and carets that ended up on hidden lines.
+void TextView::foldsWereChanged()
+{
+    rebuildFolds();
+    // Keep the same first line on screen if it is still there.
+    updateScrollBars();
+    pullSelectionsOutOfFolds();
+    viewport()->update();
+    emit foldsChanged();
+}
+
+void TextView::setFoldRanges(std::vector<FoldRange> ranges)
+{
+    std::sort(ranges.begin(), ranges.end(), [](const FoldRange &a, const FoldRange &b) {
+        return a.header != b.header ? a.header < b.header : a.last > b.last;
+    });
+    ranges.erase(std::unique(ranges.begin(), ranges.end(),
+                             [](const FoldRange &a, const FoldRange &b) { return a.header == b.header; }),
+                 ranges.end());
+    m_foldable = std::move(ranges);
+    const std::vector<FoldRange> before = m_collapsed;
+    std::erase_if(m_collapsed, [&](FoldRange &f) {
+        const FoldRange *range = foldableAt(f.header);
+        if (!range)
+            return true;
+        f.last = range->last;
+        return false;
+    });
+    const FoldMap previous = m_foldMap;
+    rebuildFolds();
+    if (m_collapsed != before || previous.folds() != m_foldMap.folds()) {
+        updateScrollBars();
+        pullSelectionsOutOfFolds();
+        emit foldsChanged();
+    }
+    viewport()->update();
+}
+
+bool TextView::foldAt(size_t line)
+{
+    // The innermost range around the line that is not folded yet.
+    auto it = std::upper_bound(m_foldable.begin(), m_foldable.end(), line,
+                               [](size_t l, const FoldRange &f) { return l < f.header; });
+    while (it != m_foldable.begin()) {
+        --it;
+        if (it->last < line || it->last <= it->header)
+            continue;
+        const bool already = std::any_of(m_collapsed.begin(), m_collapsed.end(),
+                                         [&](const FoldRange &c) { return c.header == it->header; });
+        if (already)
+            continue;
+        m_collapsed.push_back(*it);
+        foldsWereChanged();
+        return true;
+    }
+    return false;
+}
+
+bool TextView::unfoldAt(size_t line)
+{
+    // The fold that hides the line, else the one that starts on it.
+    const FoldRange *fold = m_foldMap.hiddenBy(line);
+    if (!fold)
+        fold = m_foldMap.startingAt(line);
+    if (!fold)
+        return false;
+    const size_t header = fold->header;
+    std::erase_if(m_collapsed, [&](const FoldRange &c) { return c.header == header; });
+    foldsWereChanged();
+    return true;
+}
+
+bool TextView::toggleFold(size_t headerLine)
+{
+    if (isFolded(headerLine))
+        return unfoldAt(headerLine);
+    const FoldRange *range = foldableAt(headerLine);
+    if (!range || range->last <= range->header)
+        return false;
+    m_collapsed.push_back(*range);
+    foldsWereChanged();
+    return true;
+}
+
+void TextView::foldAll()
+{
+    m_collapsed.clear();
+    for (const FoldRange &range : m_foldable) {
+        if (range.last > range.header)
+            m_collapsed.push_back(range);
+    }
+    foldsWereChanged();
+}
+
+void TextView::unfoldAll()
+{
+    if (m_collapsed.empty())
+        return;
+    m_collapsed.clear();
+    foldsWereChanged();
+}
+
+// A caret on a hidden line cannot be seen: open the folds around it.
+void TextView::revealSelections()
+{
+    if (m_foldMap.empty())
+        return;
+    bool changed = false;
+    for (const Selection &s : m_selections.items()) {
+        const size_t line = m_rope.lineOfOffset(std::min(s.head, m_rope.size()));
+        while (const FoldRange *fold = m_foldMap.hiddenBy(line)) {
+            const size_t header = fold->header;
+            std::erase_if(m_collapsed, [&](const FoldRange &c) { return c.header == header; });
+            m_foldMap.set(m_collapsed);
+            changed = true;
+        }
+    }
+    if (changed) {
+        rebuildFolds();
+        updateScrollBars();
+        emit foldsChanged();
+    }
+}
+
+// Folding hides what a caret is in: it goes to the end of the header instead.
+void TextView::pullSelectionsOutOfFolds()
+{
+    if (m_foldMap.empty())
+        return;
+    std::vector<Selection> items = m_selections.items();
+    bool changed = false;
+    for (Selection &s : items) {
+        const size_t line = m_rope.lineOfOffset(std::min(s.head, m_rope.size()));
+        if (const FoldRange *fold = m_foldMap.hiddenBy(line)) {
+            s.head = m_rope.lineEnd(fold->header);
+            if (s.anchor != s.head && m_foldMap.isHidden(m_rope.lineOfOffset(std::min(s.anchor, m_rope.size()))))
+                s.anchor = s.head;
+            s.goalColumn = std::nullopt;
+            changed = true;
+        }
+    }
+    if (changed) {
+        m_selections = SelectionSet(std::move(items), m_selections.primaryIndex());
+        emit selectionChanged();
+    }
+}
+
+bool TextView::placeholderAt(const QPoint &point, size_t *line) const
+{
+    for (const PlaceholderHit &hit : m_placeholderHits) {
+        if (hit.rect.contains(point)) {
+            if (line)
+                *line = hit.line;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool TextView::foldArrowAt(const QPoint &point, size_t *line) const
+{
+    if (!m_foldColumn || point.x() >= gutterWidth() || point.x() < gutterWidth() - foldColumnWidth())
+        return false;
+    const long long row = std::floor(double(point.y()) / m_lineHeight);
+    const size_t rowIndex = size_t(verticalScrollBar()->value()) + size_t(std::max(0LL, row));
+    if (point.y() < 0 || rowIndex >= rowCount())
+        return false;
+    const size_t at = lineOfRow(rowIndex);
+    if (!isFolded(at) && !foldableAt(at))
+        return false;
+    if (line)
+        *line = at;
+    return true;
+}
+
+// Moves what folds remember along with an edit that added or removed lines.
+void TextView::adjustFoldsForEdit(size_t line, long delta)
+{
+    if (delta == 0 && m_collapsed.empty())
+        return;
+    // Lines [line + 1, line - delta] are gone when delta < 0.
+    const size_t gone = delta < 0 ? line + size_t(-delta) : line;
+    auto shift = [&](size_t value) { return size_t(long(value) + delta); };
+    bool foldsChangedByEdit = false;
+    std::erase_if(m_collapsed, [&](FoldRange &f) {
+        if (line < f.header) {
+            if (delta < 0 && f.header <= gone)
+                return foldsChangedByEdit = true;
+            f.header = shift(f.header);
+            f.last = shift(f.last);
+            return false;
+        }
+        if (line == f.header && delta == 0)
+            return false;
+        if (line <= f.last) // inside it, or a line break in its header: open it
+            return foldsChangedByEdit = true;
+        return false;
+    });
+    std::erase_if(m_foldable, [&](FoldRange &f) {
+        if (line < f.header) {
+            if (delta < 0 && f.header <= gone)
+                return true;
+            f.header = shift(f.header);
+            f.last = shift(f.last);
+            return false;
+        }
+        if (line <= f.last) {
+            if (delta < 0 && f.last <= gone)
+                f.last = f.header; // the end was removed: gone, the next parse brings it back
+            else
+                f.last = shift(f.last);
+            return f.last <= f.header;
+        }
+        return false;
+    });
+    if (foldsChangedByEdit)
+        emit foldsChanged();
+}
+
 // Selection ------------------------------------------------------------------
 
 QString TextView::selectedText() const
@@ -752,7 +1067,9 @@ void TextView::selectLineAt(size_t offset)
     const size_t line = m_rope.lineOfOffset(offset);
     const size_t start = m_rope.lineStart(line);
     // The newline is part of the selection, so copying a line copies its end too.
-    const size_t end = line + 1 < m_rope.lineCount() ? m_rope.lineStart(line + 1) : m_rope.lineEnd(line);
+    const FoldRange *fold = m_foldMap.startingAt(line);
+    const size_t last = fold ? fold->last : line; // a folded block is one line to the eye
+    const size_t end = last + 1 < m_rope.lineCount() ? m_rope.lineStart(last + 1) : m_rope.lineEnd(last);
     setSelection(start, end);
 }
 
@@ -812,6 +1129,17 @@ void TextView::mousePressEvent(QMouseEvent *event)
     int actionIndex = 0;
     if (actionAt(event->pos(), &actionLine, &actionIndex)) {
         emit lineActionTriggered(actionLine, actionIndex);
+        event->accept();
+        return;
+    }
+    size_t foldLine = 0;
+    if (placeholderAt(event->pos(), &foldLine)) {
+        unfoldAt(foldLine);
+        event->accept();
+        return;
+    }
+    if (foldArrowAt(event->pos(), &foldLine)) {
+        toggleFold(foldLine);
         event->accept();
         return;
     }
@@ -876,8 +1204,10 @@ void TextView::extendSelectionTo(const QPoint &point)
 void TextView::mouseMoveEvent(QMouseEvent *event)
 {
     if (!m_dragging || !(event->buttons() & Qt::LeftButton)) {
-        viewport()->setCursor(actionAt(event->pos(), nullptr, nullptr) ? Qt::PointingHandCursor
-                                                                       : Qt::IBeamCursor);
+        viewport()->setCursor(actionAt(event->pos(), nullptr, nullptr) || placeholderAt(event->pos(), nullptr) ||
+                                      foldArrowAt(event->pos(), nullptr)
+                                  ? Qt::PointingHandCursor
+                                  : Qt::IBeamCursor);
         QAbstractScrollArea::mouseMoveEvent(event);
         return;
     }

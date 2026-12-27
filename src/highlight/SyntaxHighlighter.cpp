@@ -3,6 +3,7 @@
 #include <tree_sitter/api.h>
 
 #include <algorithm>
+#include <cstring>
 #include <regex>
 
 namespace highlight {
@@ -280,6 +281,86 @@ std::vector<Span> highlightRange(const Query &query, TSTree *tree, const Rope &r
     return flatten(captures, from, to);
 }
 
+bool foldsNodeType(const char *type)
+{
+    static const char *const kTypes[] = {
+        "compound_statement", "field_declaration_list", "declaration_list", "enumerator_list", "initializer_list",
+        "case_statement", "comment", "preproc_if", "preproc_ifdef", "preproc_def", "preproc_function_def",
+    };
+    for (const char *name : kTypes) {
+        if (std::strcmp(type, name) == 0)
+            return true;
+    }
+    return false;
+}
+
+// Every block that spans lines, as a range to fold. A `{` that is alone on its
+// line belongs to the line before it ("Allman" style). A range whose last line
+// starts another one (`} else {`) leaves that line out.
+std::vector<FoldRange> foldsOf(TSTree *tree, const Rope &rope)
+{
+    std::vector<FoldRange> out;
+    if (!tree)
+        return out;
+    TSTreeCursor cursor = ts_tree_cursor_new(ts_tree_root_node(tree));
+    bool done = false;
+    while (!done) {
+        const TSNode node = ts_tree_cursor_current_node(&cursor);
+        const uint32_t startRow = ts_node_start_point(node).row;
+        const TSPoint end = ts_node_end_point(node);
+        const bool spans = end.row > startRow;
+        if (spans) {
+            const char *type = ts_node_type(node);
+            if (foldsNodeType(type)) {
+                size_t header = startRow;
+                size_t last = end.column == 0 ? end.row - 1 : end.row;
+                const bool block = std::strcmp(type, "compound_statement") == 0 ||
+                                   std::strcmp(type, "field_declaration_list") == 0 ||
+                                   std::strcmp(type, "declaration_list") == 0 ||
+                                   std::strcmp(type, "enumerator_list") == 0 || std::strcmp(type, "initializer_list") == 0;
+                bool usable = true;
+                if (block && startRow > 0) {
+                    const size_t lineStart = rope.lineStart(startRow);
+                    const std::string before = rope.substr(lineStart, ts_node_start_byte(node) - lineStart);
+                    if (before.find_first_not_of(" \t") == std::string::npos) {
+                        header = startRow - 1; // the brace is alone on its line
+                        const size_t prevStart = rope.lineStart(header);
+                        const std::string prev = rope.substr(prevStart, rope.lineEnd(header) - prevStart);
+                        usable = prev.find_first_not_of(" \t\r") != std::string::npos;
+                    }
+                }
+                if (usable && last > header)
+                    out.push_back({header, last});
+            }
+        }
+        // A node on one line has nothing to fold inside it.
+        if (spans && ts_tree_cursor_goto_first_child(&cursor))
+            continue;
+        while (!ts_tree_cursor_goto_next_sibling(&cursor)) {
+            if (!ts_tree_cursor_goto_parent(&cursor)) {
+                done = true;
+                break;
+            }
+        }
+    }
+    ts_tree_cursor_delete(&cursor);
+
+    std::sort(out.begin(), out.end(), [](const FoldRange &a, const FoldRange &b) {
+        return a.header != b.header ? a.header < b.header : a.last > b.last;
+    });
+    out.erase(std::unique(out.begin(), out.end(), [](const FoldRange &a, const FoldRange &b) { return a.header == b.header; }),
+              out.end());
+    std::vector<size_t> headers;
+    headers.reserve(out.size());
+    for (const FoldRange &r : out)
+        headers.push_back(r.header);
+    for (FoldRange &r : out) {
+        if (r.last > r.header + 1 && std::binary_search(headers.begin(), headers.end(), r.last))
+            --r.last;
+    }
+    return out;
+}
+
 void pointOf(const Rope &rope, size_t offset, uint32_t &row, uint32_t &column)
 {
     const size_t line = rope.lineOfOffset(offset);
@@ -394,11 +475,25 @@ bool SyntaxHighlighter::poll(HighlightMap &map)
     }
     if (result.generation != m_generation)
         return false; // for a document that is gone
+    if (result.hasFolds) {
+        m_folds = std::move(result.folds);
+        m_foldsRevision = result.revision;
+        m_foldsFresh = true;
+    }
     map.set(result.rangeStart, result.rangeEnd, std::move(result.spans));
     while (!m_log.empty() && m_log.front().revision <= result.revision)
         m_log.pop_front();
     for (const Logged &logged : m_log)
         map.applyChange(logged.change.offset, logged.change.oldLength, logged.change.newLength);
+    return true;
+}
+
+bool SyntaxHighlighter::takeFolds(std::vector<FoldRange> &out)
+{
+    if (!m_foldsFresh || m_foldsRevision != m_revision)
+        return false;
+    m_foldsFresh = false;
+    out = m_folds;
     return true;
 }
 
@@ -472,6 +567,10 @@ void SyntaxHighlighter::run()
         result.rangeStart = rangeStart;
         result.rangeEnd = rangeEnd;
         result.spans = highlightRange(query, tree, rope, rangeStart, rangeEnd);
+        if (needParse) {
+            result.hasFolds = true;
+            result.folds = foldsOf(tree, rope);
+        }
         {
             std::lock_guard<std::mutex> lock(m_mutex);
             m_result = std::move(result);
