@@ -88,7 +88,7 @@ Optional track, not decided yet. Does not block Stages 2 to 6. Weigh it against:
 - [x] Several push addresses per remote: list, add, change, remove; the push result says how each address went
 
 ## Later
-- [ ] Commit graph (lazy-loaded pages, custom-painted lanes; consider libgit2 or `git cat-file --batch`)
+- [x] Commit graph: History dock (View menu), lane graph painted on the CPU, pages of 400 loaded while scrolling, message pane, read-only commit diff tab (double click or Enter), branch/tag here. Reads only while the dock is shown. Paging uses `--skip`, which slows down in very large repositories; `git cat-file --batch` or libgit2 could replace it
 - [ ] Rebase
 - [ ] Conflict resolution
 - [ ] Native Wayland (`qt6-wayland`)

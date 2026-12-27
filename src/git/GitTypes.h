@@ -129,6 +129,29 @@ struct GitBranch {
     bool operator==(const GitBranch &) const = default;
 };
 
+// A name that points at a commit.
+struct GitRef {
+    enum class Kind { Branch, Remote, Tag, Head }; // Head: HEAD itself, when detached
+    QString name; // "main", "origin/main", "v1.0", "HEAD"
+    Kind kind = Kind::Branch;
+    bool current = false; // HEAD is on this branch (or, for Kind::Head, detached here)
+
+    bool operator==(const GitRef &) const = default;
+};
+
+// One commit as the history list shows it.
+struct GitCommit {
+    QString hash; // full, 40 (or 64) hex digits
+    QStringList parents;
+    QString authorName;
+    QString authorEmail;
+    qint64 time = 0; // author time, seconds since 1970
+    QString subject;
+    QList<GitRef> refs;
+
+    bool operator==(const GitCommit &) const = default;
+};
+
 struct GitTag {
     QString name;
     bool annotated = false; // has its own message and tagger, not just a name
@@ -168,13 +191,17 @@ enum class GitDiffSide {
     Unstaged,  // working tree against the index
     Staged,    // index against HEAD
     Untracked, // a file git does not know yet, shown as all added
+    Commit,    // what a commit changed, against its first parent (read only)
 };
 
-// What a diff view shows: one file on one side. A rename has both paths.
+// What a diff view shows: one file on one side. A rename has both paths. For
+// the Commit side `revision` names the commit, and an empty `path` means every
+// file of it.
 struct GitDiffTarget {
     QString path;
     QString origPath; // set for renames and copies
     GitDiffSide side = GitDiffSide::Unstaged;
+    QString revision; // Commit only
 
     bool operator==(const GitDiffTarget &) const = default;
 };

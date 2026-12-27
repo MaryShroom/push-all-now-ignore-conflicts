@@ -1,4 +1,5 @@
 #include "GitCli.h"
+#include "GitLogParser.h"
 #include "PushSummary.h"
 
 #include "BranchName.h"
@@ -1276,6 +1277,98 @@ QString tagNameProblem(const QString &name)
     return gitBranchNameProblem(name);
 }
 } // namespace
+
+namespace {
+
+// A commit id as git prints it. Anything else (a branch name, "-p", "HEAD~3")
+// is not accepted where a commit is wanted, so no option sneaks in.
+bool isCommitId(const QString &text)
+{
+    if (text.size() < 7 || text.size() > 64)
+        return false;
+    for (const QChar c : text) {
+        const ushort u = c.unicode();
+        if (!((u >= '0' && u <= '9') || (u >= 'a' && u <= 'f') || (u >= 'A' && u <= 'F')))
+            return false;
+    }
+    return true;
+}
+
+GitError notACommit(const QString &text)
+{
+    return makeError(GitErrorKind::CommandFailed, QStringLiteral("Not a commit id: %1").arg(text.left(80)));
+}
+
+} // namespace
+
+GitResult<QList<GitCommit>> GitCli::log(size_t skip, size_t count, std::stop_token stop)
+{
+    const auto arguments = [&](bool withHead) {
+        QStringList args = {QStringLiteral("log"), QStringLiteral("-z"), QStringLiteral("--topo-order"),
+                            QStringLiteral("--decorate=full"),
+                            QStringLiteral("--format=%1").arg(QString::fromLatin1(kGitLogFormat)),
+                            QStringLiteral("--skip=%1").arg(skip), QStringLiteral("--max-count=%1").arg(count),
+                            QStringLiteral("--branches"), QStringLiteral("--remotes"), QStringLiteral("--tags")};
+        if (withHead)
+            args << QStringLiteral("HEAD"); // a detached HEAD may be on no branch
+        return args;
+    };
+    if (count == 0)
+        return QList<GitCommit>{};
+
+    GitResult<Raw> result = exec(arguments(true), true, nullptr, stop);
+    if (!result) {
+        // A repository with no commits has no HEAD to name. Without it git says there is nothing.
+        const GitError &error = result.error();
+        if (error.kind == GitErrorKind::Cancelled)
+            return error;
+        if (error.stderrText.contains(QLatin1String("ambiguous argument 'HEAD'"))
+            || error.stderrText.contains(QLatin1String("bad revision 'HEAD'"))
+            || error.stderrText.contains(QLatin1String("unknown revision")))
+            result = exec(arguments(false), true, nullptr, stop);
+        if (!result)
+            return result.error();
+    }
+    return parseLog(result.value().out);
+}
+
+GitResult<QString> GitCli::commitMessage(const QString &revision, std::stop_token stop)
+{
+    if (!isCommitId(revision))
+        return notACommit(revision);
+    GitResult<Raw> result = exec({QStringLiteral("show"), QStringLiteral("-s"), QStringLiteral("--format=%B"),
+                                  revision},
+                                 true, nullptr, stop);
+    if (!result)
+        return result.error();
+    QString text = QString::fromUtf8(result.value().out);
+    while (text.endsWith(QLatin1Char('\n')) || text.endsWith(QLatin1Char('\r')))
+        text.chop(1);
+    return text;
+}
+
+GitResult<QByteArray> GitCli::commitDiff(const QString &revision, const QStringList &paths, std::stop_token stop)
+{
+    if (!isCommitId(revision))
+        return notACommit(revision);
+    // --first-parent makes a merge show against its first parent, one plain
+    // diff, not git's combined format. --format= leaves out the header.
+    QStringList args = {QStringLiteral("show"),
+                        QStringLiteral("--format="),
+                        QStringLiteral("--no-color"),
+                        QStringLiteral("--no-ext-diff"),
+                        QStringLiteral("--first-parent"),
+                        QStringLiteral("--src-prefix=a/"),
+                        QStringLiteral("--dst-prefix=b/"),
+                        QStringLiteral("-M"),
+                        revision};
+    if (!paths.isEmpty())
+        args = withPaths(args, paths);
+    GitResult<Raw> result = exec(args, true, nullptr, stop);
+    if (!result)
+        return result.error();
+    return result.value().out;
+}
 
 GitResult<QList<GitTag>> GitCli::tags(std::stop_token stop)
 {

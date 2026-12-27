@@ -164,6 +164,23 @@ public:
     virtual GitResult<GitOutput> removePushUrl(const QString &remote, const QString &url,
                                                std::stop_token stop = {}) = 0;
 
+    // ---- history ----
+
+    // `count` commits of the history from the newest, after skipping `skip`: all
+    // local and remote branches, all tags and HEAD, newest first but never a
+    // parent before its children (topological order, which a graph needs). Empty
+    // when there are no commits. Pages are only consistent while the history does
+    // not change between calls.
+    virtual GitResult<QList<GitCommit>> log(size_t skip, size_t count, std::stop_token stop = {}) = 0;
+
+    // The whole message of a commit. `revision` is a commit id.
+    virtual GitResult<QString> commitMessage(const QString &revision, std::stop_token stop = {}) = 0;
+
+    // Raw unified diff of what a commit changed against its first parent (against
+    // nothing for a first commit). No paths means every file. Like diff().
+    virtual GitResult<QByteArray> commitDiff(const QString &revision, const QStringList &paths,
+                                             std::stop_token stop = {}) = 0;
+
     // ---- tags ----
 
     virtual GitResult<QList<GitTag>> tags(std::stop_token stop = {}) = 0;

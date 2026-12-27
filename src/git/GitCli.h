@@ -74,6 +74,10 @@ public:
     GitResult<GitOutput> removePushUrl(const QString &remote, const QString &url, std::stop_token stop = {}) override;
     GitResult<GitOutput> setRemoteUrl(const QString &name, const QString &url,
                                       std::stop_token stop = {}) override;
+    GitResult<QList<GitCommit>> log(size_t skip, size_t count, std::stop_token stop = {}) override;
+    GitResult<QString> commitMessage(const QString &revision, std::stop_token stop = {}) override;
+    GitResult<QByteArray> commitDiff(const QString &revision, const QStringList &paths,
+                                     std::stop_token stop = {}) override;
     GitResult<QList<GitTag>> tags(std::stop_token stop = {}) override;
     GitResult<GitOutput> createTag(const QString &name, const QString &message, const QString &atRevision,
                                    std::stop_token stop = {}) override;

@@ -54,6 +54,7 @@ QString sideName(GitDiffSide side)
     switch (side) {
     case GitDiffSide::Staged: return QStringLiteral("Staged");
     case GitDiffSide::Untracked: return QStringLiteral("Untracked");
+    case GitDiffSide::Commit: return QStringLiteral("Commit");
     default: return QStringLiteral("Changes");
     }
 }
@@ -132,6 +133,10 @@ void DiffView::updateTitle()
     QString name = m_target.origPath.isEmpty()
         ? m_target.path
         : QStringLiteral("%1 \u2192 %2").arg(m_target.origPath, m_target.path);
+    if (m_target.side == GitDiffSide::Commit) {
+        const QString commit = m_target.revision.left(10);
+        name = m_target.path.isEmpty() ? commit : QStringLiteral("%1 %2").arg(commit, name);
+    }
     QString text = QStringLiteral("%1  \u00B7  %2").arg(name, sideName(m_target.side));
     if (m_doc && m_shownTarget == m_target) {
         bool binary = false;
@@ -175,15 +180,19 @@ void DiffView::request()
     if (!m_runner)
         return;
 
-    QStringList paths = {m_target.path};
+    QStringList paths;
+    if (!m_target.path.isEmpty())
+        paths = {m_target.path};
     if (!m_target.origPath.isEmpty())
         paths.prepend(m_target.origPath);
     const GitDiffSide side = m_target.side;
+    const QString revision = m_target.revision;
     using Doc = std::shared_ptr<const DiffDocument>;
 
     m_job = m_runner->submit(
-        [paths, side](GitBackend &git, std::stop_token stop) -> GitResult<Doc> {
-            GitResult<QByteArray> raw = git.diff(paths, side, stop);
+        [paths, side, revision](GitBackend &git, std::stop_token stop) -> GitResult<Doc> {
+            GitResult<QByteArray> raw = side == GitDiffSide::Commit ? git.commitDiff(revision, paths, stop)
+                                                                    : git.diff(paths, side, stop);
             if (!raw)
                 return raw.error();
             return Doc(DiffDocument::build(std::move(raw.value())));
@@ -207,7 +216,8 @@ void DiffView::apply(GitResult<std::shared_ptr<const DiffDocument>> result)
 
     std::shared_ptr<const DiffDocument> doc = std::move(result.value());
     if (doc->raw.isEmpty()) {
-        showMessage(QStringLiteral("No changes"));
+        showMessage(m_target.side == GitDiffSide::Commit ? QStringLiteral("This commit changes no files")
+                                                         : QStringLiteral("No changes"));
         updateTitle();
         return;
     }
@@ -245,7 +255,8 @@ const DiffView::HunkRef *DiffView::hunkAtLine(size_t line) const
 // their hunks cannot be applied one by one.
 QStringList DiffView::actionsForHunks() const
 {
-    if (!m_doc || m_doc->truncated || m_shownTarget.side == GitDiffSide::Untracked)
+    if (!m_doc || m_doc->truncated || m_shownTarget.side == GitDiffSide::Untracked
+        || m_shownTarget.side == GitDiffSide::Commit)
         return {};
     if (m_shownTarget.side == GitDiffSide::Staged)
         return {QStringLiteral("Unstage hunk")};
@@ -322,6 +333,8 @@ void DiffView::updateLineButtons()
 
 void DiffView::triggerLineAction(PatchAction action)
 {
+    if (actionsForHunks().isEmpty())
+        return; // a commit, an untracked file or a cut diff cannot be applied
     const std::vector<size_t> lines = selectedChangedLines();
     if (lines.empty() || !m_doc)
         return;

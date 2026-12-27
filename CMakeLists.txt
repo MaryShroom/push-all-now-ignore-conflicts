@@ -84,8 +84,12 @@ add_library(panic_git STATIC
     src/git/GitCli.cpp
     src/git/GitCli.h
     src/git/GitJobRunner.cpp
+    src/git/GitLogParser.cpp
+    src/git/GitLogParser.h
     src/git/GitJobRunner.h
     src/git/GitStatusParser.cpp
+    src/git/GraphLayout.cpp
+    src/git/GraphLayout.h
     src/git/GitStatusParser.h
     src/git/GitTypes.h
     src/git/RepoSession.cpp
@@ -136,6 +140,10 @@ add_library(panic_gitui STATIC
     src/DiffView.h
     src/GitPanel.cpp
     src/GitPanel.h
+    src/GraphView.cpp
+    src/GraphView.h
+    src/HistoryPanel.cpp
+    src/HistoryPanel.h
     src/RemoteDialogs.cpp
     src/RemoteDialogs.h
 )

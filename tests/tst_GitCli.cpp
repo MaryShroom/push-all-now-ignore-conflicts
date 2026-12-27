@@ -1472,6 +1472,146 @@ private slots:
         QVERIFY(git.remotes().value().isEmpty());
     }
 
+    void logListsTheHistoryWithBranchesTagsAndPages()
+    {
+        TestRepo repo;
+        GitCli git(repo.path());
+        QVERIFY(git.log(0, 10)); // no commits yet
+        QVERIFY(git.log(0, 10).value().isEmpty());
+
+        repo.write("a.txt", "1\n");
+        repo.commitAll("first");
+        repo.git({"tag", "v1"});
+        repo.git({"checkout", "-q", "-b", "feature"});
+        repo.write("b.txt", "2\n");
+        repo.commitAll("on feature");
+        repo.git({"checkout", "-q", "main"});
+        repo.write("c.txt", "3\n");
+        repo.commitAll("on main");
+        repo.git({"merge", "-q", "--no-ff", "-m", "merge feature", "feature"});
+
+        const auto all = git.log(0, 50);
+        QVERIFY(all);
+        const QList<GitCommit> commits = all.value();
+        QCOMPARE(commits.size(), 4);
+        QCOMPARE(commits[0].subject, QString("merge feature"));
+        QCOMPARE(commits[0].parents.size(), 2);
+        QCOMPARE(commits[0].authorName, QString("Test"));
+        QCOMPARE(commits[0].authorEmail, QString("test@example.com"));
+        QVERIFY(commits[0].time > 1600000000);
+        QCOMPARE(commits[0].hash.size(), 40);
+        // main is checked out, feature is another branch, v1 is a tag on the first commit.
+        auto has = [](const GitCommit &c, const QString &name, GitRef::Kind kind) {
+            for (const GitRef &r : c.refs)
+                if (r.name == name && r.kind == kind)
+                    return true;
+            return false;
+        };
+        QVERIFY(has(commits[0], "main", GitRef::Kind::Branch));
+        QVERIFY(commits[0].refs.first().current);
+        QVERIFY(has(commits[0], "main", GitRef::Kind::Branch));
+        QCOMPARE(commits.last().subject, QString("first"));
+        QVERIFY(has(commits.last(), "v1", GitRef::Kind::Tag));
+        // A parent never comes before its child.
+        QHash<QString, int> position;
+        for (int i = 0; i < commits.size(); ++i)
+            position[commits[i].hash] = i;
+        for (int i = 0; i < commits.size(); ++i)
+            for (const QString &parent : commits[i].parents)
+                QVERIFY(position.value(parent, 1000) > i);
+
+        // Pages put together are the whole history.
+        QList<GitCommit> pages;
+        for (size_t skip = 0; skip < 4; skip += 3)
+            pages += git.log(skip, 3).value();
+        QCOMPARE(pages, commits);
+        QVERIFY(git.log(4, 3).value().isEmpty());
+        QVERIFY(git.log(0, 0).value().isEmpty());
+    }
+
+    void logShowsADetachedHeadAndRemoteBranches()
+    {
+        TestRepo repo;
+        repo.write("a.txt", "1\n");
+        repo.commitAll("first");
+        repo.write("a.txt", "2\n");
+        repo.commitAll("second");
+        repo.git({"update-ref", "refs/remotes/origin/main", "HEAD"});
+        repo.git({"checkout", "-q", "--detach", "HEAD~1"});
+        repo.git({"branch", "-q", "-D", "main"});
+        GitCli git(repo.path());
+        const auto commits = git.log(0, 10);
+        QVERIFY(commits);
+        QCOMPARE(commits.value().size(), 2);
+        // The detached HEAD is on "first"; the remote branch on "second".
+        const GitCommit &second = commits.value()[0];
+        QCOMPARE(second.subject, QString("second"));
+        QCOMPARE(second.refs.size(), 1);
+        QCOMPARE(second.refs[0].kind, GitRef::Kind::Remote);
+        QCOMPARE(second.refs[0].name, QString("origin/main"));
+        const GitCommit &first = commits.value()[1];
+        QCOMPARE(first.refs.size(), 1);
+        QCOMPARE(first.refs[0].kind, GitRef::Kind::Head);
+    }
+
+    void commitMessageAndDiff()
+    {
+        TestRepo repo;
+        GitCli git(repo.path());
+        repo.write("a.txt", "one\n");
+        repo.commitAll("first\n\nwith a body");
+        repo.write("a.txt", "one\ntwo\n");
+        repo.write("b.txt", "new\n");
+        repo.commitAll("second");
+        const auto commits = git.log(0, 10).value();
+        const QString second = commits[0].hash;
+        const QString first = commits[1].hash;
+
+        const auto message = git.commitMessage(first);
+        QVERIFY(message);
+        QCOMPARE(message.value(), QString("first\n\nwith a body"));
+
+        const auto diff = git.commitDiff(second, {});
+        QVERIFY(diff);
+        QVERIFY(diff.value().contains("diff --git a/a.txt b/a.txt"));
+        QVERIFY(diff.value().contains("+two"));
+        QVERIFY(diff.value().contains("diff --git a/b.txt b/b.txt"));
+        QVERIFY(!diff.value().contains("commit "));
+        const auto one = git.commitDiff(second, {"b.txt"});
+        QVERIFY(one);
+        QVERIFY(!one.value().contains("a.txt"));
+        QVERIFY(one.value().contains("b.txt"));
+        // The first commit shows everything as added.
+        const auto root = git.commitDiff(first, {});
+        QVERIFY(root);
+        QVERIFY(root.value().contains("new file mode"));
+        // Only commit ids are taken, so nothing is read as an option.
+        QVERIFY(!git.commitDiff("--output=/tmp/x", {}));
+        QVERIFY(!git.commitMessage("HEAD"));
+        QVERIFY(!git.commitMessage("-p"));
+    }
+
+    void aMergeCommitIsShownAgainstItsFirstParent()
+    {
+        TestRepo repo;
+        GitCli git(repo.path());
+        repo.write("a.txt", "1\n");
+        repo.commitAll("base");
+        repo.git({"checkout", "-q", "-b", "f"});
+        repo.write("f.txt", "f\n");
+        repo.commitAll("f");
+        repo.git({"checkout", "-q", "main"});
+        repo.write("m.txt", "m\n");
+        repo.commitAll("m");
+        repo.git({"merge", "-q", "--no-ff", "-m", "merge", "f"});
+        const QString merge = git.log(0, 1).value()[0].hash;
+        const auto diff = git.commitDiff(merge, {});
+        QVERIFY(diff);
+        QVERIFY(diff.value().contains("diff --git a/f.txt b/f.txt")); // what the merge brought in
+        QVERIFY(!diff.value().contains("m.txt"));
+        QVERIFY(!diff.value().contains("diff --cc"));
+    }
+
     void tagsCanBeMadeListedAndDeleted()
     {
         TestRepo repo;

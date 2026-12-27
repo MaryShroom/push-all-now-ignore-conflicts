@@ -56,7 +56,7 @@ private slots:
 
         DiffView view;
         view.resize(600, 300);
-        view.load(&runner, {"a.txt", {}, GitDiffSide::Unstaged});
+        view.load(&runner, {"a.txt", {}, GitDiffSide::Unstaged, {}});
         QTRY_VERIFY(view.showsDiff());
 
         QVERIFY(view.titleText().contains("a.txt"));
@@ -100,12 +100,12 @@ private slots:
         GitJobRunner runner(cli(repo.path()));
 
         DiffView view;
-        view.load(&runner, {"a.txt", {}, GitDiffSide::Staged});
+        view.load(&runner, {"a.txt", {}, GitDiffSide::Staged, {}});
         QTRY_VERIFY(view.showsDiff());
         QVERIFY(view.titleText().contains("Staged"));
         QVERIFY(QString::fromStdString(view.textView()->rope().toString()).contains("+two"));
 
-        view.load(&runner, {"u.txt", {}, GitDiffSide::Untracked});
+        view.load(&runner, {"u.txt", {}, GitDiffSide::Untracked, {}});
         QTRY_VERIFY(view.titleText().contains("Untracked"));
         QTRY_VERIFY(QString::fromStdString(view.textView()->rope().toString()).contains("+fresh"));
         QVERIFY(view.titleText().contains("+2"));
@@ -120,7 +120,7 @@ private slots:
         GitJobRunner runner(cli(repo.path()));
 
         DiffView view;
-        view.load(&runner, {"new.txt", "old.txt", GitDiffSide::Staged});
+        view.load(&runner, {"new.txt", "old.txt", GitDiffSide::Staged, {}});
         QTRY_VERIFY(view.showsDiff());
         QVERIFY(view.titleText().contains("old.txt \u2192 new.txt"));
         QVERIFY(QString::fromStdString(view.textView()->rope().toString()).contains("rename from old.txt"));
@@ -134,7 +134,7 @@ private slots:
         repo.write("b.bin", QByteArray("\0\1\2\0", 4));
         GitJobRunner runner(cli(repo.path()));
         DiffView view;
-        view.load(&runner, {"b.bin", {}, GitDiffSide::Untracked});
+        view.load(&runner, {"b.bin", {}, GitDiffSide::Untracked, {}});
         QTRY_VERIFY(view.showsDiff());
         QVERIFY(view.titleText().contains("binary"));
     }
@@ -146,7 +146,7 @@ private slots:
         repo.commitAll("c");
         GitJobRunner runner(cli(repo.path()));
         DiffView view;
-        view.load(&runner, {"a.txt", {}, GitDiffSide::Unstaged});
+        view.load(&runner, {"a.txt", {}, GitDiffSide::Unstaged, {}});
         QTRY_COMPARE(view.messageText(), QString("No changes"));
         QVERIFY(!view.showsDiff());
     }
@@ -159,7 +159,7 @@ private slots:
         repo.write("a.txt", "two\n");
         GitJobRunner runner(cli(repo.path()));
         DiffView view;
-        view.load(&runner, {"a.txt", {}, GitDiffSide::Unstaged});
+        view.load(&runner, {"a.txt", {}, GitDiffSide::Unstaged, {}});
         QTRY_VERIFY(view.showsDiff());
 
         repo.write("a.txt", "three\n");
@@ -188,7 +188,7 @@ private slots:
         DiffView view;
         view.resize(500, 200);
         view.show();
-        view.load(&runner, {"a.txt", {}, GitDiffSide::Unstaged});
+        view.load(&runner, {"a.txt", {}, GitDiffSide::Unstaged, {}});
         QTRY_VERIFY(view.showsDiff());
         view.textView()->selectAll();
         view.textView()->scrollToLine(5);
@@ -214,7 +214,7 @@ private slots:
         DiffView view;
         view.resize(700, 400);
         view.show();
-        view.load(&runner, {"a.txt", {}, GitDiffSide::Unstaged});
+        view.load(&runner, {"a.txt", {}, GitDiffSide::Unstaged, {}});
         QTRY_VERIFY(view.showsDiff());
 
         const QList<size_t> hunks = hunkLines(view);
@@ -254,7 +254,7 @@ private slots:
         DiffView view;
         view.resize(700, 400);
         view.show();
-        view.load(&runner, {"a.txt", {}, GitDiffSide::Staged});
+        view.load(&runner, {"a.txt", {}, GitDiffSide::Staged, {}});
         QTRY_VERIFY(view.showsDiff());
         const QList<size_t> hunks = hunkLines(view);
         QCOMPARE(view.styleForLine(hunks[0]).actions, QStringList({"Unstage hunk"}));
@@ -302,7 +302,7 @@ private slots:
         DiffView view;
         view.resize(700, 400);
         view.show();
-        view.load(&runner, {"a.txt", {}, GitDiffSide::Unstaged});
+        view.load(&runner, {"a.txt", {}, GitDiffSide::Unstaged, {}});
         QTRY_VERIFY(view.showsDiff());
 
         QPushButton *stage = buttonWith(view, "Stage");
@@ -347,7 +347,7 @@ private slots:
         DiffView view;
         view.resize(700, 400);
         view.show();
-        view.load(&runner, {"a.txt", {}, GitDiffSide::Unstaged});
+        view.load(&runner, {"a.txt", {}, GitDiffSide::Unstaged, {}});
         QTRY_VERIFY(view.showsDiff());
 
         QSignalSpy spy(&view, &DiffView::patchRequested);
@@ -393,7 +393,7 @@ private slots:
         DiffView view;
         view.resize(700, 400);
         view.show();
-        view.load(&runner, {"a.txt", {}, GitDiffSide::Staged});
+        view.load(&runner, {"a.txt", {}, GitDiffSide::Staged, {}});
         QTRY_VERIFY(view.showsDiff());
         QVERIFY(buttonWith(view, "Unstage"));
         QVERIFY(!buttonWith(view, "Discard")); // the working tree is not involved
@@ -420,7 +420,7 @@ private slots:
         DiffView view;
         view.resize(700, 300);
         view.show();
-        view.load(&runner, {"u.txt", {}, GitDiffSide::Untracked});
+        view.load(&runner, {"u.txt", {}, GitDiffSide::Untracked, {}});
         QTRY_VERIFY(view.showsDiff());
         QVERIFY(!buttonWith(view, "Stage"));
         QVERIFY(!buttonWith(view, "Discard"));
@@ -437,7 +437,7 @@ private slots:
         DiffView view;
         view.resize(700, 300);
         view.show();
-        view.load(&runner, {"n.txt", {}, GitDiffSide::Staged});
+        view.load(&runner, {"n.txt", {}, GitDiffSide::Staged, {}});
         QTRY_VERIFY(view.showsDiff());
         QSignalSpy spy(&view, &DiffView::patchRequested);
         const size_t one = lineWith(view, "+2");
@@ -459,7 +459,7 @@ private slots:
         DiffView view;
         view.resize(700, 300);
         view.show();
-        view.load(&runner, {"u.txt", {}, GitDiffSide::Untracked});
+        view.load(&runner, {"u.txt", {}, GitDiffSide::Untracked, {}});
         QTRY_VERIFY(view.showsDiff());
         for (size_t hunk : hunkLines(view))
             QVERIFY(view.styleForLine(hunk).actions.isEmpty());
@@ -483,12 +483,12 @@ private slots:
         DiffView view;
         view.resize(500, 200);
         view.show();
-        view.load(&runner, {"a.txt", {}, GitDiffSide::Unstaged});
+        view.load(&runner, {"a.txt", {}, GitDiffSide::Unstaged, {}});
         QTRY_VERIFY(view.showsDiff());
         view.textView()->scrollToLine(50);
         QCOMPARE(view.textView()->firstVisibleLine(), size_t(50));
 
-        view.load(&runner, {"b.txt", {}, GitDiffSide::Unstaged});
+        view.load(&runner, {"b.txt", {}, GitDiffSide::Unstaged, {}});
         QTRY_VERIFY(view.titleText().contains("+300"));
         QTRY_COMPARE(view.textView()->firstVisibleLine(), size_t(0));
     }
@@ -504,8 +504,8 @@ private slots:
         GitJobRunner runner(cli(repo.path()));
 
         DiffView view;
-        view.load(&runner, {"a.txt", {}, GitDiffSide::Unstaged});
-        view.load(&runner, {"b.txt", {}, GitDiffSide::Unstaged});
+        view.load(&runner, {"a.txt", {}, GitDiffSide::Unstaged, {}});
+        view.load(&runner, {"b.txt", {}, GitDiffSide::Unstaged, {}});
         QTRY_VERIFY(view.showsDiff());
         QTest::qWait(200);
         const QString text = QString::fromStdString(view.textView()->rope().toString());
@@ -521,7 +521,7 @@ private slots:
         repo.commitAll("c");
         GitJobRunner runner(cli(repo.path()));
         DiffView view;
-        view.load(&runner, {"dir/", {}, GitDiffSide::Untracked});
+        view.load(&runner, {"dir/", {}, GitDiffSide::Untracked, {}});
         QVERIFY(view.messageText().contains("folder"));
         QVERIFY(!view.showsDiff());
     }
@@ -531,7 +531,7 @@ private slots:
         TestRepo plain(false);
         GitJobRunner runner(cli(plain.path()));
         DiffView view;
-        view.load(&runner, {"a.txt", {}, GitDiffSide::Unstaged});
+        view.load(&runner, {"a.txt", {}, GitDiffSide::Unstaged, {}});
         QTRY_VERIFY(view.messageText().startsWith("Could not read the diff"));
     }
 
@@ -563,6 +563,87 @@ private slots:
         QCOMPARE(doc->removed(), 1);
     }
 
+    void showsACommitReadOnly()
+    {
+        TestRepo repo;
+        repo.write("a.txt", "one\ntwo\n");
+        repo.write("b.txt", "bee\n");
+        repo.commitAll("first");
+        repo.write("a.txt", "one\nTWO\n");
+        repo.write("b.txt", "bee\nbuzz\n");
+        repo.commitAll("second");
+        const QString head = QString::fromUtf8(repo.git({"rev-parse", "HEAD"}).trimmed());
+        GitJobRunner runner(cli(repo.path()));
+
+        DiffView view;
+        view.resize(600, 300);
+        view.load(&runner, {QString(), {}, GitDiffSide::Commit, head});
+        QTRY_VERIFY(view.showsDiff());
+
+        // An empty path means every file of the commit.
+        const QString text = QString::fromStdString(view.textView()->rope().toString());
+        QVERIFY(text.contains("+TWO"));
+        QVERIFY(text.contains("+buzz"));
+        QVERIFY(view.titleText().contains("Commit"));
+        QVERIFY(view.titleText().contains(head.left(10)));
+
+        // Read only: no stage or revert buttons, and no line actions.
+        QVERIFY(hunkLines(view).size() == 2);
+        QSignalSpy spy(&view, &DiffView::patchRequested);
+        view.textView()->selectAll();
+        QTest::keyClick(view.textView(), Qt::Key_Return);
+        QCOMPARE(spy.count(), 0);
+        for (QPushButton *button : view.findChildren<QPushButton *>())
+            QVERIFY2(!button->isVisible(), qPrintable(button->text()));
+    }
+
+    void aCommitCanBeLimitedToOneFile()
+    {
+        TestRepo repo;
+        repo.write("a.txt", "one\n");
+        repo.write("b.txt", "bee\n");
+        repo.commitAll("first");
+        repo.write("a.txt", "two\n");
+        repo.write("b.txt", "buzz\n");
+        repo.commitAll("second");
+        const QString head = QString::fromUtf8(repo.git({"rev-parse", "HEAD"}).trimmed());
+        GitJobRunner runner(cli(repo.path()));
+
+        DiffView view;
+        view.load(&runner, {"b.txt", {}, GitDiffSide::Commit, head});
+        QTRY_VERIFY(view.showsDiff());
+        const QString text = QString::fromStdString(view.textView()->rope().toString());
+        QVERIFY(text.contains("+buzz"));
+        QVERIFY(!text.contains("+two"));
+    }
+
+    void anEmptyCommitSaysSo()
+    {
+        TestRepo repo;
+        repo.write("a.txt", "one\n");
+        repo.commitAll("first");
+        repo.git({"commit", "-q", "--allow-empty", "-m", "nothing"});
+        const QString head = QString::fromUtf8(repo.git({"rev-parse", "HEAD"}).trimmed());
+        GitJobRunner runner(cli(repo.path()));
+
+        DiffView view;
+        view.load(&runner, {QString(), {}, GitDiffSide::Commit, head});
+        QTRY_VERIFY(view.messageText().contains("changes no files"));
+    }
+
+    void aBadRevisionIsAnErrorNotAnOption()
+    {
+        TestRepo repo;
+        repo.write("a.txt", "one\n");
+        repo.commitAll("first");
+        GitJobRunner runner(cli(repo.path()));
+
+        DiffView view;
+        view.load(&runner, {QString(), {}, GitDiffSide::Commit, "--output=/tmp/should-not-exist-panic"});
+        QTRY_VERIFY(!view.messageText().isEmpty());
+        QVERIFY(!QFileInfo::exists("/tmp/should-not-exist-panic"));
+    }
+
     void destroyingTheViewWhileGitRunsIsSafe()
     {
         TestRepo repo;
@@ -572,7 +653,7 @@ private slots:
         GitJobRunner runner(cli(repo.path()));
         {
             DiffView view;
-            view.load(&runner, {"a.txt", {}, GitDiffSide::Unstaged});
+            view.load(&runner, {"a.txt", {}, GitDiffSide::Unstaged, {}});
         } // gone before the answer arrives
         QTest::qWait(300); // the callback must not touch the dead view
     }

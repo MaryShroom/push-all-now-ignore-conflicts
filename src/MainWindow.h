@@ -17,6 +17,7 @@ class DiffView;
 class GitBackend;
 class Editor;
 class GitPanel;
+class HistoryPanel;
 class QCloseEvent;
 class QDockWidget;
 class QFileSystemModel;
@@ -42,6 +43,9 @@ private:
     void createEditorTabs();
     void createFileTree();
     void createGitPanel();
+    void createHistoryDock();
+    // Reads the history again now if it is on screen, otherwise when it is shown.
+    void historyChanged();
     void startRepoSession();
     void showDiff(const GitDiffTarget &target);
     void closeDiffTab();
@@ -123,6 +127,9 @@ private:
     QDockWidget *m_filesDock = nullptr;
     QDockWidget *m_gitDock = nullptr;
     GitPanel *m_gitPanel = nullptr;
+    QDockWidget *m_historyDock = nullptr;
+    HistoryPanel *m_history = nullptr;
+    bool m_historyStale = false;
     CommitPanel *m_commitPanel = nullptr;
     DiffView *m_diffView = nullptr; // one tab, reused for whichever file is picked
     RepoSession *m_session = nullptr;

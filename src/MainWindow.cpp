@@ -6,6 +6,7 @@
 #include "CommitPanel.h"
 #include "DiffView.h"
 #include "GitPanel.h"
+#include "HistoryPanel.h"
 #include "RemoteDialogs.h"
 #include "git/PushToRemotes.h"
 #include "git/GitCli.h"
@@ -109,6 +110,7 @@ MainWindow::MainWindow(QWidget *parent)
     createEditorTabs();
     createFileTree();
     createGitPanel();
+    createHistoryDock();
     createTabActions();
 
     resizeDocks({m_filesDock, m_gitDock}, {240, 300}, Qt::Horizontal);
@@ -145,6 +147,8 @@ void MainWindow::openFolder(const QString &path)
 void MainWindow::startRepoSession()
 {
     closeDiffTab(); // it reads through the old session's runner
+    if (m_history)
+        m_history->setRunner(nullptr); // likewise
     // Dropping the old session cancels its running git command and stops watching.
     delete m_session;
     m_baseOid.reset();
@@ -156,6 +160,8 @@ void MainWindow::startRepoSession()
             cli->setAskpass(helper, m_askpass->socketPath());
     }
     m_session = new RepoSession(std::move(cli), this);
+    m_history->setRunner(m_session->runner());
+    m_historyStale = true; // the first status load reads it
 
     connect(m_session, &RepoSession::notARepository, this, [this] {
         m_gitPanel->showMessage("Not a git repository");
@@ -166,6 +172,7 @@ void MainWindow::startRepoSession()
         if (!m_baseOid || *m_baseOid != status.branch.oid) {
             m_baseOid = status.branch.oid; // a commit, checkout or pull: HEAD moved
             refreshChangeBases();
+            historyChanged();
         }
         m_gitPanel->showStatus(status);
         updateCommitPanel(status);
@@ -526,10 +533,15 @@ void MainWindow::showDiff(const GitDiffTarget &target)
     if (!m_diffView->hasTarget() || !(m_diffView->target() == target))
         m_diffView->load(m_session->runner(), target);
 
-    const QString name = QFileInfo(target.path).fileName();
-    const bool staged = target.side == GitDiffSide::Staged;
-    m_tabs->setTabText(index, QStringLiteral("Diff: %1%2").arg(name, staged ? " (staged)" : ""));
-    m_tabs->setTabToolTip(index, target.path);
+    if (target.side == GitDiffSide::Commit) {
+        m_tabs->setTabText(index, QStringLiteral("Commit %1").arg(target.revision.left(7)));
+        m_tabs->setTabToolTip(index, target.revision);
+    } else {
+        const QString name = QFileInfo(target.path).fileName();
+        const bool staged = target.side == GitDiffSide::Staged;
+        m_tabs->setTabText(index, QStringLiteral("Diff: %1%2").arg(name, staged ? " (staged)" : ""));
+        m_tabs->setTabToolTip(index, target.path);
+    }
     m_tabs->setCurrentIndex(index);
 }
 
@@ -664,6 +676,8 @@ GitJob MainWindow::runBranchCommand(const QString &heading,
         }
         if (after)
             after(result);
+        if (result.ok())
+            historyChanged(); // branches, tags and fetched commits show in the graph
         if (m_session)
             m_session->refresh();
     });
@@ -1343,6 +1357,68 @@ void MainWindow::createFileTree()
     addDockWidget(Qt::LeftDockWidgetArea, m_filesDock);
 
     m_viewMenu->addAction(m_filesDock->toggleViewAction());
+}
+
+void MainWindow::createHistoryDock()
+{
+    m_history = new HistoryPanel(this);
+    m_historyDock = new QDockWidget("History", this);
+    m_historyDock->setObjectName("historyDock");
+    m_historyDock->setWidget(m_history);
+    addDockWidget(Qt::BottomDockWidgetArea, m_historyDock);
+    m_historyDock->hide(); // nothing is read until it is shown
+    m_viewMenu->addAction(m_historyDock->toggleViewAction());
+
+    connect(m_historyDock, &QDockWidget::visibilityChanged, this, [this](bool visible) {
+        if (visible && m_historyStale) {
+            m_historyStale = false;
+            m_history->reload();
+        }
+    });
+    connect(m_history, &HistoryPanel::commitOpened, this, [this](const QString &hash) {
+        GitDiffTarget target;
+        target.side = GitDiffSide::Commit;
+        target.revision = hash;
+        showDiff(target);
+    });
+    connect(m_history, &HistoryPanel::createBranchRequested, this, [this](const QString &hash) {
+        bool ok = false;
+        const QString name = QInputDialog::getText(this, QStringLiteral("Create Branch"),
+                                                   QStringLiteral("New branch at %1:").arg(hash.left(7)),
+                                                   QLineEdit::Normal, QString(), &ok)
+                                 .trimmed();
+        if (!ok || name.isEmpty())
+            return;
+        runBranchCommand(QStringLiteral("Created branch %1").arg(name),
+                         [name, hash](GitBackend &git, std::stop_token stop) {
+                             return git.createBranch(name, hash, false, stop);
+                         });
+    });
+    connect(m_history, &HistoryPanel::createTagRequested, this, [this](const QString &hash) {
+        bool ok = false;
+        const QString name = QInputDialog::getText(this, QStringLiteral("Create Tag"),
+                                                   QStringLiteral("New tag at %1:").arg(hash.left(7)),
+                                                   QLineEdit::Normal, QString(), &ok)
+                                 .trimmed();
+        if (!ok || name.isEmpty())
+            return;
+        runBranchCommand(QStringLiteral("Created tag %1").arg(name),
+                         [name, hash](GitBackend &git, std::stop_token stop) {
+                             return git.createTag(name, QString(), hash, stop);
+                         });
+    });
+}
+
+void MainWindow::historyChanged()
+{
+    if (!m_history || !m_historyDock)
+        return;
+    if (m_historyDock->isVisible()) {
+        m_historyStale = false;
+        m_history->reload();
+    } else {
+        m_historyStale = true;
+    }
 }
 
 void MainWindow::createGitPanel()
