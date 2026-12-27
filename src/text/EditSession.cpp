@@ -125,12 +125,25 @@ size_t EditSession::columnAt(size_t offset) const
     return cell::columnOfByte(m_buffer.lineText(line), offset - rope.lineStart(line), m_tabWidth);
 }
 
-size_t EditSession::rowFrom(size_t line, bool up, size_t steps) const
+EditSession::Row EditSession::findRow(size_t offset, long rows, bool *moved) const
 {
-    if (m_rowMover)
-        return m_rowMover(line, up, steps);
-    const size_t last = m_buffer.rope().lineCount() - 1;
-    return up ? (line > steps ? line - steps : 0) : std::min(line + steps, last);
+    if (m_rowFinder)
+        return m_rowFinder(offset, rows, moved);
+    const Rope &rope = m_buffer.rope();
+    const size_t line = rope.lineOfOffset(offset);
+    const long last = long(rope.lineCount()) - 1;
+    const size_t target = size_t(std::clamp(long(line) + rows, 0L, last));
+    if (moved)
+        *moved = target != line;
+    return {rope.lineStart(target), rope.lineEnd(target), 0};
+}
+
+// The offset at `column` cells into the row, kept inside it.
+size_t EditSession::offsetInRow(const Row &row, size_t column) const
+{
+    const size_t line = m_buffer.rope().lineOfOffset(row.start);
+    const size_t at = offsetAtColumn(line, row.startColumn + column);
+    return std::clamp(at, row.start, std::max(row.start, row.end));
 }
 
 size_t EditSession::offsetAtColumn(size_t line, size_t column) const
@@ -188,12 +201,14 @@ size_t EditSession::headForMove(const Selection &s, Move how, size_t lines, std:
     case Move::PageDown: {
         const bool up = how == Move::Up || how == Move::PageUp;
         const size_t step = how == Move::Up || how == Move::Down ? 1 : std::max<size_t>(1, lines);
-        const size_t column = s.goalColumn ? *s.goalColumn : columnAt(head);
+        const Row current = findRow(head, 0, nullptr);
+        const size_t column = s.goalColumn ? *s.goalColumn : columnAt(head) - std::min(columnAt(head), current.startColumn);
         *goal = column;
-        const size_t target = rowFrom(line, up, step);
-        if (target == line) // the first or the last row
-            return up ? rope.lineStart(line) : rope.lineEnd(line);
-        return offsetAtColumn(target, column);
+        bool moved = false;
+        const Row target = findRow(head, up ? -long(step) : long(step), &moved);
+        if (!moved) // the first or the last row
+            return up ? current.start : current.end;
+        return offsetInRow(target, column);
     }
     case Move::WordLeft:
         return wordBoundary(head, false);
@@ -252,14 +267,15 @@ void EditSession::selectAll()
 
 bool EditSession::addCaret(int lineDelta)
 {
-    const Rope &rope = m_buffer.rope();
     const Selection &from = lineDelta < 0 ? m_selections.items().front() : m_selections.items().back();
-    const size_t line = rope.lineOfOffset(from.head);
-    const size_t target = rowFrom(line, lineDelta < 0, 1);
-    if (target == line)
+    bool moved = false;
+    const Row target = findRow(from.head, lineDelta < 0 ? -1 : 1, &moved);
+    if (!moved)
         return false;
-    const size_t column = from.goalColumn ? *from.goalColumn : columnAt(from.head);
-    const size_t at = offsetAtColumn(target, column);
+    const Row current = findRow(from.head, 0, nullptr);
+    const size_t headColumn = columnAt(from.head);
+    const size_t column = from.goalColumn ? *from.goalColumn : headColumn - std::min(headColumn, current.startColumn);
+    const size_t at = offsetInRow(target, column);
     SelectionSet next = m_selections;
     next.add({at, at, column}, true);
     m_buffer.breakUndoCoalescing();

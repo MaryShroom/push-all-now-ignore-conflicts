@@ -12,6 +12,7 @@
 #include "git/RepoSession.h"
 
 #include <QAction>
+#include <QSettings>
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QCoreApplication>
@@ -273,6 +274,22 @@ void MainWindow::createTabActions()
 
     m_viewMenu->addSeparator();
 
+    QAction *wrapAction = m_viewMenu->addAction("&Word Wrap");
+    wrapAction->setShortcut(QKeySequence(Qt::ALT | Qt::Key_Z));
+    wrapAction->setCheckable(true);
+    m_wordWrap = QSettings(QStringLiteral("PANIC"), QStringLiteral("panic")).value(QStringLiteral("editor/wordWrap"), false).toBool();
+    wrapAction->setChecked(m_wordWrap);
+    connect(wrapAction, &QAction::toggled, this, [this](bool on) {
+        m_wordWrap = on;
+        QSettings(QStringLiteral("PANIC"), QStringLiteral("panic")).setValue(QStringLiteral("editor/wordWrap"), on);
+        for (int i = 0; i < m_tabs->count(); ++i) {
+            Editor *editor = editorAt(i);
+            if (editor && editor->setWordWrap(on) != on && on)
+                statusBar()->showMessage(
+                    QStringLiteral("%1 is too large to wrap").arg(QFileInfo(m_files.value(editor).path).fileName()), 5000);
+        }
+    });
+
     QAction *nextAction = m_viewMenu->addAction("&Next Tab");
     QList<QKeySequence> nextKeys = QKeySequence::keyBindings(QKeySequence::NextChild);
     nextKeys.append(QKeySequence(Qt::CTRL | Qt::Key_PageDown));
@@ -401,6 +418,8 @@ void MainWindow::openFile(const QString &path)
     Editor *editor = createEditor();
     editor->setText(normalized);
     editor->setFileName(info.fileName());
+    if (m_wordWrap)
+        editor->setWordWrap(true);
     m_files.insert(editor, OpenFile{filePath, eol, hasBom, info.lastModified().toMSecsSinceEpoch()});
 
     // If the editor can't hand the text back unchanged, saving would corrupt

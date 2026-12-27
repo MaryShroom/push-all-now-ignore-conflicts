@@ -53,8 +53,9 @@ EditView::EditView(QWidget *parent) : TextView(parent)
     connect(verticalScrollBar(), &QScrollBar::valueChanged, this, [this] { wantHighlights(); });
     setGutterMarkProvider([this](size_t line) { return gutterMarkFor(line); });
     setFoldingEnabled(true);
-    m_session.setRowMover([this](size_t line, bool up, size_t steps) {
-        return foldMap().moveRows(line, up, steps, m_session.rope().lineCount());
+    m_session.setRowFinder([this](size_t offset, long rows, bool *moved) {
+        const RowSpan span = rowAround(offset, rows, moved);
+        return EditSession::Row{span.start, span.end, span.startColumn};
     });
     submitIndentFolds();
 }
@@ -347,6 +348,7 @@ void EditView::noteChange(const TextChange &change)
         m_marksLineCount = lines;
         const size_t line = rope.lineOfOffset(std::min(change.offset, rope.size()));
         adjustFoldsForEdit(line, delta);
+        wrapForEdit(rope, change.offset, change.newLength, delta);
         if (m_hasBase)
             shiftMarks(line, delta);
     }

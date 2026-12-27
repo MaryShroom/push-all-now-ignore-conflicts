@@ -26,7 +26,8 @@ Optional track, not decided yet. Does not block Stages 2 to 6. Weigh it against:
 - [x] Incremental highlighting (tree-sitter), parsed off the UI thread (C and C++; more languages are a grammar and a query file each, see `cmake/TreeSitter.cmake` and `src/highlight/`)
 - [x] Git change marks in the gutter (added, modified, removed lines against HEAD; computed off the UI thread)
 - [x] Folding: arrows in the gutter, "…" label, C/C++ by syntax, other text by indentation (Ctrl+Shift+[ and ])
-- [ ] Soft wrap, huge files, very long lines
+- [x] Soft wrap (View > Word Wrap, Alt+Z; remembered; words stay whole; Up/Down and clicks work by row; off above 16 MB)
+- [ ] Huge files, very long lines (wrap past 16 MB, a line of many MB; Home/End by row, wrap indentation)
 - [x] Swap `CodeEditor` for the custom widget (`ViewEditor`; `PANIC_EDITOR=plain` brings the old one back until it is deleted)
 
 ## Stage 2: Repo status

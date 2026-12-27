@@ -44,12 +44,22 @@ public:
     void setIndentUnit(std::string unit) { m_indentUnit = unit.empty() ? std::string("    ") : std::move(unit); }
     const std::string &indentUnit() const { return m_indentUnit; }
 
-    // Up, Down, PageUp, PageDown and addCaret move by lines on screen. With
-    // folding some lines are hidden, so the view can say where `steps` rows
-    // up or down from a line is. It returns `line` if there is nowhere to go.
+    // Up, Down, PageUp, PageDown and addCaret move by rows on screen. A row is
+    // not always a line: folding hides lines, and soft wrap cuts a line into
+    // several rows. The view says where the rows are: `start` and `end` are the
+    // offsets of the first and last place a caret can be on it, and
+    // `startColumn` is the column of `start` in its line (0 unless the row is
+    // a continuation of a wrapped line). findRow(offset, rows, moved) is the row
+    // `rows` below (above, when negative) the row that has `offset`; 0 is that
+    // row itself. It stops at the first and last row and then `*moved` is false.
     // Without one, every line is a row.
-    using RowMover = std::function<size_t(size_t line, bool up, size_t steps)>;
-    void setRowMover(RowMover mover) { m_rowMover = std::move(mover); }
+    struct Row {
+        size_t start = 0;
+        size_t end = 0;
+        size_t startColumn = 0;
+    };
+    using RowFinder = std::function<Row(size_t offset, long rows, bool *moved)>;
+    void setRowFinder(RowFinder finder) { m_rowFinder = std::move(finder); }
 
     // ---- moving ----
     enum class Move {
@@ -120,14 +130,15 @@ private:
     void restore(SelectionSet selections);
     size_t wordBoundary(size_t offset, bool forward) const;
     size_t headForMove(const Selection &s, Move how, size_t lines, std::optional<size_t> *goal) const;
-    size_t rowFrom(size_t line, bool up, size_t steps) const;
+    Row findRow(size_t offset, long rows, bool *moved) const;
+    size_t offsetInRow(const Row &row, size_t column) const;
     size_t columnAt(size_t offset) const;
     size_t offsetAtColumn(size_t line, size_t column) const;
     void finishMove(std::vector<Selection> items);
 
     TextBuffer m_buffer;
     SelectionSet m_selections;
-    RowMover m_rowMover;
+    RowFinder m_rowFinder;
     int m_tabWidth = 4;
     std::string m_indentUnit = "    ";
     std::unordered_map<uint64_t, StepSelections> m_history;

@@ -90,9 +90,9 @@ char32_t displayCharacter(char32_t codePoint)
     return codePoint;
 }
 
-size_t lineColumns(std::string_view line, int tabWidth)
+size_t lineColumns(std::string_view line, int tabWidth, size_t startColumn)
 {
-    size_t column = 0;
+    size_t column = startColumn;
     for (size_t i = 0; i < line.size();) {
         const Decoded d = decode(line, i);
         column += advance(d.codePoint, column, tabWidth);
@@ -101,9 +101,9 @@ size_t lineColumns(std::string_view line, int tabWidth)
     return column;
 }
 
-size_t columnOfByte(std::string_view line, size_t byteIndex, int tabWidth)
+size_t columnOfByte(std::string_view line, size_t byteIndex, int tabWidth, size_t startColumn)
 {
-    size_t column = 0;
+    size_t column = startColumn;
     for (size_t i = 0; i < line.size() && i < byteIndex;) {
         const Decoded d = decode(line, i);
         column += advance(d.codePoint, column, tabWidth);
@@ -112,9 +112,9 @@ size_t columnOfByte(std::string_view line, size_t byteIndex, int tabWidth)
     return column;
 }
 
-size_t byteOfColumn(std::string_view line, size_t column, int tabWidth)
+size_t byteOfColumn(std::string_view line, size_t column, int tabWidth, size_t startColumn)
 {
-    size_t position = 0;
+    size_t position = startColumn;
     for (size_t i = 0; i < line.size();) {
         const Decoded d = decode(line, i);
         const size_t cells = advance(d.codePoint, position, tabWidth);

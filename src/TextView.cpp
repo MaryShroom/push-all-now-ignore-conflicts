@@ -82,6 +82,10 @@ void TextView::setRope(const Rope &rope)
     m_collapsed.clear();
     m_foldable.clear();
     m_foldMap.set({});
+    ++m_wrapGeneration;
+    m_wrapStale = true;
+    if (m_wrap && m_rope.size() > wrapLimitBytes())
+        setWordWrap(false);
     m_selections = SelectionSet();
     m_additive = false;
     m_preedit.clear();
@@ -96,6 +100,9 @@ void TextView::setRopeAfterEdit(const Rope &rope, size_t longestLine)
 {
     m_rope = rope;
     m_longestLine = std::max(m_longestLine, longestLine);
+    ++m_wrapGeneration;
+    if (m_wrap && m_rope.size() > wrapLimitBytes())
+        setWordWrap(false);
     rebuildFolds();
     updateScrollBars();
     viewport()->update();
@@ -122,14 +129,16 @@ void TextView::ensureOffsetVisible(size_t offset)
     const size_t line = m_rope.lineOfOffset(std::min(offset, m_rope.size()));
     QScrollBar *vertical = verticalScrollBar();
     const size_t first = size_t(vertical->value()); // a row
-    const size_t row = rowOfLine(line);
+    size_t column = cell::lineColumns(m_rope.substr(m_rope.lineStart(line), offset - m_rope.lineStart(line)), m_tabWidth);
+    const size_t row = rowOfLine(line) + (m_wrap ? subRowOfColumn(line, column) : 0);
     const size_t visible = size_t(visibleLineCount());
     if (row < first)
         vertical->setValue(int(row));
     else if (row >= first + visible)
         vertical->setValue(int(row - visible + 1));
 
-    size_t column = cell::lineColumns(m_rope.substr(m_rope.lineStart(line), offset - m_rope.lineStart(line)), m_tabWidth);
+    if (m_wrap)
+        return; // no horizontal scrolling
     if (hasPreedit() && offset == m_preeditOffset) { // keep the end of what is being composed in view
         const QByteArray utf8 = m_preedit.toUtf8();
         column += cell::lineColumns(std::string_view(utf8.constData(), size_t(utf8.size())), m_tabWidth);
@@ -222,6 +231,8 @@ void TextView::setMinimumGutterColumns(int columns)
 void TextView::setTabWidth(int tabWidth)
 {
     m_tabWidth = std::max(1, tabWidth);
+    ++m_wrapGeneration;
+    m_wrapStale = true;
     computeLongestLine();
     updateScrollBars();
     viewport()->update();
@@ -287,6 +298,7 @@ size_t TextView::lastVisibleLine() const
 
 void TextView::updateScrollBars()
 {
+    const std::optional<size_t> anchor = syncWrap();
     const size_t lines = rowCount();
     const int visible = visibleLineCount();
     QScrollBar *vertical = verticalScrollBar();
@@ -294,10 +306,13 @@ void TextView::updateScrollBars()
     vertical->setPageStep(visible);
     vertical->setSingleStep(1);
 
+    if (anchor)
+        vertical->setValue(int(std::min<size_t>(*anchor, INT_MAX)));
+
     const int textWidth = std::max(0, viewport()->width() - int(textOriginX()));
     const qreal contentWidth = (m_longestLine + 1) * m_cellWidth;
     QScrollBar *horizontal = horizontalScrollBar();
-    horizontal->setRange(0, std::max(0, qCeil(contentWidth) - textWidth));
+    horizontal->setRange(0, m_wrap ? 0 : std::max(0, qCeil(contentWidth) - textWidth));
     horizontal->setPageStep(textWidth);
     horizontal->setSingleStep(std::max(1, qRound(m_cellWidth)));
 }
@@ -338,8 +353,14 @@ std::string TextView::readLine(size_t line, size_t maxBytes, bool *truncated) co
 
 QPoint TextView::pointForCell(size_t line, size_t column) const
 {
-    const int x = int(textOriginX()) + qRound(column * m_cellWidth) - horizontalScrollBar()->value();
-    const int y = (int(rowOfLine(line)) - verticalScrollBar()->value()) * m_lineHeight;
+    size_t sub = 0;
+    qreal startColumn = 0;
+    if (m_wrap) {
+        sub = subRowOfColumn(line, column);
+        startColumn = sub == 0 ? 0 : double(breaksFor(line)[sub - 1].column);
+    }
+    const int x = int(textOriginX()) + qRound((double(column) - startColumn) * m_cellWidth) - horizontalScrollBar()->value();
+    const int y = (int(rowOfLine(line) + sub) - verticalScrollBar()->value()) * m_lineHeight;
     return {x, y};
 }
 
@@ -348,11 +369,26 @@ size_t TextView::offsetAt(const QPoint &point) const
     const size_t rows = rowCount();
     const long long row = std::floor(double(point.y()) / m_lineHeight);
     const long long wanted = static_cast<long long>(verticalScrollBar()->value()) + row;
-    const size_t line = lineOfRow(static_cast<size_t>(std::clamp<long long>(wanted, 0, static_cast<long long>(rows) - 1)));
+    size_t sub = 0;
+    const size_t line = lineOfRow(static_cast<size_t>(std::clamp<long long>(wanted, 0, static_cast<long long>(rows) - 1)), &sub);
     const size_t start = m_rope.lineStart(line);
     const size_t end = m_rope.lineEnd(line);
 
     const double x = point.x() - double(textOriginX()) + horizontalScrollBar()->value();
+    if (m_wrap) {
+        const RowSeg seg = segmentOf(line, sub);
+        const size_t segStart = start + seg.byteStart;
+        const size_t segEnd = start + seg.byteEnd;
+        if (x <= 0)
+            return segStart;
+        const size_t column = seg.colStart + static_cast<size_t>(std::floor(x / m_cellWidth + 0.5));
+        const std::string text = m_rope.substr(segStart, segEnd - segStart);
+        size_t at = segStart + cell::byteOfColumn(text, column, m_tabWidth, seg.colStart);
+        // The end of a row that goes on is the start of the next one; stay on this row.
+        if (!seg.last && at >= segEnd && segEnd > segStart)
+            at = m_rope.prevCharBoundary(segEnd);
+        return at;
+    }
     if (x <= 0)
         return start;
     // The nearest cell boundary, so a click on the right half of a character lands after it.
@@ -379,24 +415,31 @@ void TextView::paintEvent(QPaintEvent *event)
     const int rowFrom = std::max(0, dirty.top() / m_lineHeight);
     const int rowTo = dirty.bottom() / m_lineHeight;
     // Walking down from the first row, so a screenful costs one search, not one per line.
-    size_t line = lineOfRow(first + size_t(rowFrom));
+    size_t sub = 0;
+    size_t line = lineOfRow(first + size_t(rowFrom), &sub);
     for (int row = rowFrom; row <= rowTo; ++row) {
-        if (first + size_t(row) >= rows)
+        if (first + size_t(row) >= rows || line >= m_rope.lineCount())
             break;
-        paintLine(painter, line, row * m_lineHeight, viewport()->width());
-        const FoldRange *fold = m_foldMap.startingAt(line);
-        line = fold ? fold->last + 1 : line + 1;
+        paintLine(painter, line, segmentOf(line, sub), row * m_lineHeight, viewport()->width());
+        if (sub + 1 < rowsOfLine(line)) {
+            ++sub;
+        } else {
+            sub = 0;
+            const FoldRange *fold = m_foldMap.startingAt(line);
+            line = fold ? fold->last + 1 : line + 1;
+        }
     }
 }
 
-void TextView::paintLine(QPainter &painter, size_t line, int y, int viewportWidth) const
+void TextView::paintLine(QPainter &painter, size_t line, const RowSeg &seg, int y, int viewportWidth) const
 {
     const QPalette &pal = palette();
     const LineStyle style = m_styler ? m_styler(line) : LineStyle();
     const int gutter = gutterWidth();
     const int scrollX = horizontalScrollBar()->value();
-    const qreal originX = double(textOriginX()) - scrollX;
-    const size_t firstColumn = static_cast<size_t>(std::max(0.0, std::floor(scrollX / m_cellWidth)));
+    // With wrap a row starts at `seg.colStart`, drawn at the left edge of the text.
+    const qreal originX = double(textOriginX()) - scrollX - double(seg.colStart) * m_cellWidth;
+    const size_t firstColumn = m_wrap ? seg.colStart : static_cast<size_t>(std::max(0.0, std::floor(scrollX / m_cellWidth)));
     const size_t lastColumn = firstColumn + static_cast<size_t>((viewportWidth) / m_cellWidth) + 3;
 
     // Everything in the text area is clipped to it, so scrolled text never covers the gutter.
@@ -412,19 +455,27 @@ void TextView::paintLine(QPainter &painter, size_t line, int y, int viewportWidt
         painter.fillRect(QRect(gutter, y, viewportWidth - gutter, m_lineHeight), tint);
     }
 
-    const size_t lineStart = m_rope.lineStart(line);
-    const size_t lineEnd = m_rope.lineEnd(line);
+    // From here on "line" start and end are those of this row.
+    const size_t lineStart = m_rope.lineStart(line) + seg.byteStart;
+    const size_t lineEnd = m_rope.lineStart(line) + seg.byteEnd;
     // Enough bytes to cover every visible cell: a cell is at least one byte.
-    std::string text = readLine(line, (lastColumn + 4) * 4);
+    // (A wrapped row is short, and is read whole.)
+    std::string text;
+    if (m_wrap) {
+        text = m_rope.substr(lineStart, lineEnd - lineStart);
+    } else {
+        text = readLine(line, (lastColumn + 4) * 4);
+    }
     const size_t readSize = text.size();
     const bool textCut = readSize < lineEnd - lineStart;
+    // A place between two rows belongs to the second.
+    auto ownsOffset = [&](size_t p) { return p >= lineStart && (p < lineEnd || (seg.last && p == lineEnd)); };
 
     // Text being composed is put into the line for drawing only.
     const size_t preBytes = m_preeditUtf8.size();
     size_t prePos = 0;
     bool hasPre = false;
-    if (!m_preedit.isEmpty() && m_preeditOffset >= lineStart && m_preeditOffset <= lineEnd &&
-        m_preeditOffset - lineStart <= readSize) {
+    if (!m_preedit.isEmpty() && ownsOffset(m_preeditOffset) && m_preeditOffset - lineStart <= readSize) {
         prePos = m_preeditOffset - lineStart;
         text.insert(prePos, m_preeditUtf8);
         hasPre = true;
@@ -437,7 +488,7 @@ void TextView::paintLine(QPainter &painter, size_t line, int y, int viewportWidt
             return SIZE_MAX / 2; // beyond what we read, so beyond the screen
         if (hasPre && inLine > prePos)
             inLine += preBytes;
-        return cell::columnOfByte(text, inLine, m_tabWidth);
+        return cell::columnOfByte(text, inLine, m_tabWidth, seg.colStart);
     };
     const size_t firstSelection = m_selections.firstEndingAtOrAfter(lineStart);
 
@@ -448,12 +499,14 @@ void TextView::paintLine(QPainter &painter, size_t line, int y, int viewportWidt
             break;
         if (sel.empty() || sel.end() <= lineStart)
             continue;
-        const size_t startColumn = sel.start() <= lineStart ? 0 : columnOf(sel.start());
+        const size_t startColumn = sel.start() <= lineStart ? seg.colStart : columnOf(sel.start());
         // A selection that runs past the end of the line includes its newline,
         // drawn as one extra cell.
         size_t endColumn;
-        if (sel.end() > lineEnd)
-            endColumn = (textCut ? SIZE_MAX / 2 : cell::lineColumns(text, m_tabWidth)) + 1;
+        if (sel.end() > lineEnd && seg.last)
+            endColumn = (textCut ? SIZE_MAX / 2 : cell::lineColumns(text, m_tabWidth, seg.colStart)) + 1;
+        else if (sel.end() > lineEnd) // the row goes on: the selection to its edge
+            endColumn = columnOf(lineEnd);
         else
             endColumn = columnOf(sel.end());
         if (endColumn > startColumn) {
@@ -469,7 +522,7 @@ void TextView::paintLine(QPainter &painter, size_t line, int y, int viewportWidt
     // Backgrounds of the parts of the composed text that have one.
     auto preeditColumn = [&](int unit) {
         const QByteArray head = m_preedit.left(unit).toUtf8();
-        return cell::columnOfByte(text, prePos + size_t(head.size()), m_tabWidth);
+        return cell::columnOfByte(text, prePos + size_t(head.size()), m_tabWidth, seg.colStart);
     };
     if (hasPre) {
         for (const PreeditFormat &f : m_preeditFormats) {
@@ -538,7 +591,7 @@ void TextView::paintLine(QPainter &painter, size_t line, int y, int viewportWidt
         run.clear();
     };
 
-    size_t column = 0;
+    size_t column = seg.colStart;
     for (size_t i = 0; i < text.size();) {
         const size_t charIndex = i;
         const cell::Decoded d = cell::decode(text, i);
@@ -582,7 +635,7 @@ void TextView::paintLine(QPainter &painter, size_t line, int y, int viewportWidt
     applyStyle(RunStyle{lineColor, false, style.bold}); // what the rest of painting expects
 
     // The label that stands for the lines a fold hides.
-    if (const FoldRange *fold = m_foldMap.startingAt(line); fold && !textCut && column < lastColumn) {
+    if (const FoldRange *fold = m_foldMap.startingAt(line); fold && seg.last && !textCut && column < lastColumn) {
         QString closer = QString::fromUtf8(readLine(fold->last, 24).c_str()).trimmed();
         const bool closing = closer.size() <= 3 && !closer.isEmpty() &&
                              (closer.startsWith(QLatin1Char('}')) || closer.startsWith(QLatin1Char(')')) ||
@@ -630,7 +683,7 @@ void TextView::paintLine(QPainter &painter, size_t line, int y, int viewportWidt
             const Selection &sel = m_selections[index];
             if (sel.start() > lineEnd)
                 break;
-            if (sel.head < lineStart || sel.head > lineEnd)
+            if (!ownsOffset(sel.head))
                 continue;
             if (hasPre && sel.head == m_preeditOffset)
                 continue; // the composed text has the caret
@@ -653,11 +706,13 @@ void TextView::paintLine(QPainter &painter, size_t line, int y, int viewportWidt
     }
     painter.setFont(font());
     painter.setPen(pal.color(currentLine ? QPalette::Text : QPalette::PlaceholderText));
-    const QString number = style.gutter ? *style.gutter : QString::number(line + 1);
-    painter.drawText(QRect(0, y, gutter - kGutterPadding - foldColumnWidth(), m_lineHeight),
-                     Qt::AlignRight | Qt::AlignVCenter, number);
+    if (seg.first) {
+        const QString number = style.gutter ? *style.gutter : QString::number(line + 1);
+        painter.drawText(QRect(0, y, gutter - kGutterPadding - foldColumnWidth(), m_lineHeight),
+                         Qt::AlignRight | Qt::AlignVCenter, number);
+    }
 
-    if (m_foldColumn) {
+    if (m_foldColumn && seg.first) {
         const bool folded = m_foldMap.startingAt(line) != nullptr;
         if (folded || foldableAt(line)) {
             const double size = std::max(4, m_lineHeight / 3);
@@ -683,17 +738,17 @@ void TextView::paintLine(QPainter &painter, size_t line, int y, int viewportWidt
         const GutterMark mark = m_gutterMarks(line);
         if (mark.bar.isValid())
             painter.fillRect(QRect(0, y, kMarkWidth, m_lineHeight), mark.bar);
-        if (mark.deletedAbove || mark.deletedBelow) {
+        if ((mark.deletedAbove && seg.first) || (mark.deletedBelow && seg.last)) {
             const QColor color = mark.deletedColor.isValid() ? mark.deletedColor : QColor(0xe5, 0x39, 0x35);
             const int size = std::clamp(m_lineHeight / 4, 3, 6);
             painter.setPen(Qt::NoPen);
             painter.setBrush(color);
             painter.setRenderHint(QPainter::Antialiasing, false);
-            if (mark.deletedAbove) { // pointing right, at the boundary
+            if (mark.deletedAbove && seg.first) { // pointing right, at the boundary
                 const QPoint points[3] = {{0, y}, {size + 1, y + size / 2}, {0, y + size + 1}};
                 painter.drawPolygon(points, 3);
             }
-            if (mark.deletedBelow) {
+            if (mark.deletedBelow && seg.last) {
                 const int bottom = y + m_lineHeight;
                 const QPoint points[3] = {{0, bottom}, {size + 1, bottom - size / 2 - 1}, {0, bottom - size - 2}};
                 painter.drawPolygon(points, 3);
@@ -702,7 +757,7 @@ void TextView::paintLine(QPainter &painter, size_t line, int y, int viewportWidt
     }
 
     // Action labels, right-aligned, drawn over the text.
-    if (!style.actions.isEmpty()) {
+    if (!style.actions.isEmpty() && seg.first) {
         const QFontMetricsF metrics(font());
         constexpr int kPad = 8;
         constexpr int kGap = 4;
@@ -749,6 +804,208 @@ QRect TextView::actionRect(size_t line, int index) const
     return {};
 }
 
+// Soft wrap ------------------------------------------------------------------------
+
+size_t TextView::rowOfLine(size_t line) const
+{
+    if (!m_wrap)
+        return m_foldMap.displayOfLine(line);
+    if (const FoldRange *fold = m_foldMap.hiddenBy(line))
+        line = fold->header;
+    return m_rows.firstRow(std::min(line, m_rows.lines() ? m_rows.lines() - 1 : 0));
+}
+
+size_t TextView::lineOfRow(size_t row, size_t *sub) const
+{
+    if (!m_wrap) {
+        if (sub)
+            *sub = 0;
+        return m_foldMap.lineOfDisplay(row);
+    }
+    return m_rows.lineOfRow(row, sub);
+}
+
+size_t TextView::rowCount() const
+{
+    return m_wrap ? m_rows.rows() : m_foldMap.displayCount(m_rope.lineCount());
+}
+
+size_t TextView::wrapColumnsNow() const
+{
+    const int textWidth = std::max(0, viewport()->width() - int(textOriginX()));
+    const int cells = int(double(textWidth) / m_cellWidth) - 1; // one cell for a caret at the end
+    return size_t(std::max(8, cells));
+}
+
+// How many rows a line takes in `rope`.
+uint32_t TextView::rowsForLine(const Rope &rope, size_t line) const
+{
+    const size_t start = rope.lineStart(line);
+    const size_t length = rope.lineEnd(line) - start;
+    // A character takes at most max(2, tab width) cells per byte.
+    if (length * size_t(std::max(2, m_tabWidth)) <= m_wrapColumns)
+        return 1;
+    return uint32_t(std::min<size_t>(UINT32_MAX, wrap::rowCount(rope.substr(start, length), m_wrapColumns, m_tabWidth)));
+}
+
+void TextView::recountAll()
+{
+    const size_t lines = m_rope.lineCount();
+    std::vector<uint32_t> counts(lines);
+    for (size_t line = 0; line < lines; ++line)
+        counts[line] = rowsForLine(m_rope, line);
+    m_rows.assign(std::move(counts));
+    m_rows.setHidden(m_foldMap.folds());
+    m_wrapStale = false;
+}
+
+// Brings the rows up to date with the width and the text. When the width changed
+// it returns the row to scroll to, so the same text stays at the top.
+std::optional<size_t> TextView::syncWrap()
+{
+    if (!m_wrap)
+        return std::nullopt;
+    const size_t columns = wrapColumnsNow();
+    const bool widthChanged = columns != m_wrapColumns;
+    if (!widthChanged && !m_wrapStale && m_rows.lines() == m_rope.lineCount())
+        return std::nullopt;
+    std::optional<size_t> anchor;
+    size_t topLine = 0;
+    size_t topSub = 0;
+    const bool keepTop = widthChanged && !m_wrapStale && m_rows.lines() == m_rope.lineCount() && m_rows.lines() > 0;
+    if (keepTop)
+        topLine = m_rows.lineOfRow(size_t(std::max(0, verticalScrollBar()->value())), &topSub);
+    m_wrapColumns = columns;
+    ++m_wrapGeneration;
+    recountAll();
+    if (keepTop)
+        anchor = m_rows.firstRow(topLine) + std::min<size_t>(topSub, m_rows.wrapCount(topLine) - 1);
+    return anchor;
+}
+
+bool TextView::setWordWrap(bool on)
+{
+    if (on == m_wrap)
+        return true;
+    if (on && m_rope.size() > wrapLimitBytes())
+        return false;
+    const bool consistent = !m_wrap || (m_rows.lines() == m_rope.lineCount() && !m_wrapStale);
+    const size_t top = consistent ? firstVisibleLine() : 0;
+    m_wrap = on;
+    m_wrapStale = true;
+    m_wrapColumns = 0;
+    ++m_wrapGeneration;
+    verticalScrollBar()->setValue(0); // the range changes; the top line is put back below
+    horizontalScrollBar()->setValue(0);
+    setVerticalScrollBarPolicy(on ? Qt::ScrollBarAlwaysOn : Qt::ScrollBarAsNeeded);
+    setHorizontalScrollBarPolicy(on ? Qt::ScrollBarAlwaysOff : Qt::ScrollBarAsNeeded);
+    updateScrollBars();
+    scrollToLine(top);
+    viewport()->update();
+    emit wordWrapChanged(on);
+    return true;
+}
+
+const std::vector<wrap::Break> &TextView::breaksFor(size_t line) const
+{
+    for (const CachedBreaks &entry : m_breakCache) {
+        if (entry.valid && entry.generation == m_wrapGeneration && entry.line == line)
+            return entry.breaks;
+    }
+    CachedBreaks &slot = m_breakCache[m_breakCacheNext];
+    m_breakCacheNext = (m_breakCacheNext + 1) % m_breakCache.size();
+    const size_t start = m_rope.lineStart(line);
+    slot.breaks = wrap::breaksOf(m_rope.substr(start, m_rope.lineEnd(line) - start), m_wrapColumns, m_tabWidth);
+    slot.generation = m_wrapGeneration;
+    slot.line = line;
+    slot.valid = true;
+    return slot.breaks;
+}
+
+TextView::RowSeg TextView::segmentOf(size_t line, size_t sub) const
+{
+    RowSeg seg;
+    seg.byteEnd = m_rope.lineEnd(line) - m_rope.lineStart(line);
+    seg.colEnd = SIZE_MAX;
+    if (!m_wrap)
+        return seg;
+    // A line that fits (the common case) needs no breaks.
+    if (line >= m_rows.lines() || m_rows.wrapCount(line) <= 1)
+        return seg;
+    const std::vector<wrap::Break> &breaks = breaksFor(line);
+    sub = std::min(sub, breaks.size());
+    if (sub > 0) {
+        seg.byteStart = breaks[sub - 1].byte;
+        seg.colStart = breaks[sub - 1].column;
+        seg.first = false;
+    }
+    if (sub < breaks.size()) {
+        seg.byteEnd = breaks[sub].byte;
+        seg.colEnd = breaks[sub].column;
+        seg.last = false;
+    }
+    return seg;
+}
+
+size_t TextView::subRowOfColumn(size_t line, size_t column) const
+{
+    if (!m_wrap || line >= m_rows.lines() || m_rows.wrapCount(line) <= 1)
+        return 0;
+    const std::vector<wrap::Break> &breaks = breaksFor(line);
+    size_t sub = 0;
+    while (sub < breaks.size() && breaks[sub].column <= column)
+        ++sub;
+    return sub;
+}
+
+void TextView::wrapForEdit(const Rope &after, size_t offset, size_t newLength, long lineDelta)
+{
+    if (!m_wrap)
+        return;
+    ++m_wrapGeneration;
+    if (m_wrapStale)
+        return;
+    const size_t line = after.lineOfOffset(std::min(offset, after.size()));
+    const size_t lastLine = after.lineOfOffset(std::min(offset + newLength, after.size()));
+    const size_t newSpan = lastLine - line + 1;
+    const long oldSpan = long(newSpan) - lineDelta;
+    if (oldSpan < 1 || line + size_t(oldSpan) > m_rows.lines()) {
+        m_wrapStale = true; // not what we expected: count everything again
+        return;
+    }
+    std::vector<uint32_t> counts;
+    counts.reserve(newSpan);
+    for (size_t l = line; l <= lastLine; ++l)
+        counts.push_back(rowsForLine(after, l));
+    m_rows.replace(line, size_t(oldSpan), counts);
+}
+
+TextView::RowSpan TextView::rowAround(size_t offset, long rows, bool *moved) const
+{
+    offset = std::min(offset, m_rope.size());
+    const size_t line = m_rope.lineOfOffset(offset);
+    const size_t total = rowCount();
+    size_t sub = 0;
+    if (m_wrap) {
+        const size_t start = m_rope.lineStart(line);
+        sub = subRowOfColumn(line, cell::lineColumns(m_rope.substr(start, offset - start), m_tabWidth));
+    }
+    const long current = long(rowOfLine(line) + sub);
+    const long target = std::clamp(current + rows, 0L, long(total) - 1);
+    if (moved)
+        *moved = target != current;
+    size_t targetSub = 0;
+    const size_t targetLine = lineOfRow(size_t(target), &targetSub);
+    const size_t start = m_rope.lineStart(targetLine);
+    const RowSeg seg = segmentOf(targetLine, targetSub);
+    RowSpan span;
+    span.start = start + seg.byteStart;
+    span.startColumn = seg.colStart;
+    span.end = seg.last ? m_rope.lineEnd(targetLine) : m_rope.prevCharBoundary(start + seg.byteEnd);
+    span.end = std::max(span.end, span.start);
+    return span;
+}
+
 // Folding ------------------------------------------------------------------------
 
 void TextView::setFoldingEnabled(bool on)
@@ -778,6 +1035,8 @@ void TextView::rebuildFolds()
         return f.last <= f.header;
     });
     m_foldMap.set(m_collapsed);
+    if (m_wrap && m_rows.lines() == lines)
+        m_rows.setHidden(m_foldMap.folds());
 }
 
 // After the folds changed by the user's doing: the scroll range, the screen,
@@ -948,8 +1207,9 @@ bool TextView::foldArrowAt(const QPoint &point, size_t *line) const
     const size_t rowIndex = size_t(verticalScrollBar()->value()) + size_t(std::max(0LL, row));
     if (point.y() < 0 || rowIndex >= rowCount())
         return false;
-    const size_t at = lineOfRow(rowIndex);
-    if (!isFolded(at) && !foldableAt(at))
+    size_t sub = 0;
+    const size_t at = lineOfRow(rowIndex, &sub);
+    if (sub != 0 || (!isFolded(at) && !foldableAt(at)))
         return false;
     if (line)
         *line = at;

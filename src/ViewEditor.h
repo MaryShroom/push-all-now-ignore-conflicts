@@ -17,6 +17,7 @@ public:
     void setText(const QString &text) override;
     void setFileName(const QString &fileName) override;
     void setChangeBase(const std::optional<QString> &base) override;
+    bool setWordWrap(bool on) override;
     QString text() const override;
     bool isModified() const override;
     void setModified(bool modified) override;

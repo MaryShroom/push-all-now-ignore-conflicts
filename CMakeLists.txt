@@ -25,6 +25,10 @@ add_library(panic_text STATIC
     src/text/LatestWorker.h
     src/text/LineDiff.cpp
     src/text/LineDiff.h
+    src/text/WrapLine.cpp
+    src/text/WrapLine.h
+    src/text/RowIndex.cpp
+    src/text/RowIndex.h
     src/text/Rope.cpp
     src/text/Rope.h
     src/text/SelectionSet.cpp

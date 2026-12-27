@@ -150,6 +150,17 @@ private slots:
             i += d.length;
         }
     }
+
+    void startColumnShiftsTabs()
+    {
+        // A tab at column 2 reaches 4; at column 4 it reaches 8.
+        QCOMPARE(cell::lineColumns("\tx", 4, 2), size_t(5));
+        QCOMPARE(cell::lineColumns("\tx", 4, 4), size_t(9));
+        QCOMPARE(cell::lineColumns("\tx", 4), size_t(5));
+        QCOMPARE(cell::columnOfByte("ab\tc", 3, 4, 3), size_t(8));
+        QCOMPARE(cell::byteOfColumn("ab\tc", 8, 4, 3), size_t(3));
+        QCOMPARE(cell::byteOfColumn("ab", 4, 4, 3), size_t(1));
+    }
 };
 
 QTEST_APPLESS_MAIN(tst_CellLayout)

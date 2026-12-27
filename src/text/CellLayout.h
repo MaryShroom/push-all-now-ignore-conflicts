@@ -38,16 +38,18 @@ inline size_t advance(char32_t codePoint, size_t column, int tabWidth)
 // "control picture" (U+2400 block), everything else is itself.
 char32_t displayCharacter(char32_t codePoint);
 
-// Total cells of a line.
-size_t lineColumns(std::string_view line, int tabWidth);
+// Total cells of a line. For a piece that does not start the line (a row of
+// wrapped text), `startColumn` is the column its first character is at, which
+// matters for tabs; the result is then the column after the last character.
+size_t lineColumns(std::string_view line, int tabWidth, size_t startColumn = 0);
 
 // The column where the character at `byteIndex` starts. A byteIndex at or past
 // the end gives lineColumns().
-size_t columnOfByte(std::string_view line, size_t byteIndex, int tabWidth);
+size_t columnOfByte(std::string_view line, size_t byteIndex, int tabWidth, size_t startColumn = 0);
 
 // The byte index of the character that covers `column`. For a column inside a
 // wide character or a tab that is the character's start. Past the end of the
 // line it is line.size().
-size_t byteOfColumn(std::string_view line, size_t column, int tabWidth);
+size_t byteOfColumn(std::string_view line, size_t column, int tabWidth, size_t startColumn = 0);
 
 } // namespace cell

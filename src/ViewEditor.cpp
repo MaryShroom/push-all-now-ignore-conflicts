@@ -26,6 +26,11 @@ void ViewEditor::setChangeBase(const std::optional<QString> &base)
     m_view->setChangeBase(base);
 }
 
+bool ViewEditor::setWordWrap(bool on)
+{
+    return m_view->setWordWrap(on) && m_view->wordWrap() == on;
+}
+
 void ViewEditor::setFileName(const QString &fileName)
 {
     m_view->setFileName(fileName);

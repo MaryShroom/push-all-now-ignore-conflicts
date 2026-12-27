@@ -2,7 +2,9 @@
 
 #include "FoldMap.h"
 #include "Rope.h"
+#include "RowIndex.h"
 #include "SelectionSet.h"
+#include "WrapLine.h"
 
 #include <QAbstractScrollArea>
 #include <QColor>
@@ -12,6 +14,8 @@
 #include <QStringList>
 #include <QTimer>
 
+#include <array>
+#include <cstdint>
 #include <functional>
 #include <vector>
 #include <optional>
@@ -108,6 +112,35 @@ public:
     // Whole lines to show on `line`'s account: the last line of text that is on screen.
     size_t lastVisibleLine() const;
 
+    // ---- soft wrap ----
+    // With wrap on, a line longer than the view is cut into several rows (see
+    // text/WrapLine.h) and there is no horizontal scroll bar. The line number is
+    // on the first row of a line only. Rows count from the top, so the vertical
+    // scroll position is a row, as it is with folding. Wrapping is off for
+    // documents over wrapLimitBytes(): finding the rows of every line costs a pass
+    // over the text each time the width changes. setWordWrap(true) returns false
+    // and stays off for such a document, and a document set later that is too
+    // large turns it off (wordWrapChanged says so).
+    bool setWordWrap(bool on);
+    bool wordWrap() const { return m_wrap; }
+    static constexpr size_t wrapLimitBytes() { return size_t(16) << 20; }
+    // Cells in a row when wrapping, for tests and for the owner's information.
+    size_t wrapColumns() const { return m_wrapColumns; }
+    // All rows on screen in total.
+    size_t displayRowCount() const { return rowCount(); }
+
+    // The row of text that has `offset`, or the one `rows` below it (above when
+    // negative), as offsets: the first and the last place a caret can be on it,
+    // and the column its first character is at in its line. `*moved` says whether
+    // it is another row than the one with `offset`; it is not at the first and
+    // last row. Folded lines take no row.
+    struct RowSpan {
+        size_t start = 0;
+        size_t end = 0;
+        size_t startColumn = 0;
+    };
+    RowSpan rowAround(size_t offset, long rows, bool *moved = nullptr) const;
+
     explicit TextView(QWidget *parent = nullptr);
 
     void setRope(const Rope &rope);
@@ -187,6 +220,7 @@ public:
     QRect actionRect(size_t line, int index) const;
 
 signals:
+    void wordWrapChanged(bool on);
     void foldsChanged();
     void selectionChanged();
     void lineActionTriggered(size_t line, int index);
@@ -202,6 +236,11 @@ protected:
     // shorter). Keeps folds on their lines; one that the edit reaches into is
     // unfolded. Call it before setRopeAfterEdit.
     void adjustFoldsForEdit(size_t line, long delta);
+    // The same edit for the rows of wrapped lines. `after` is the text after this
+    // one edit (m_rope is only replaced once the whole command is done), `offset`
+    // and `newLength` say where the new text is, `lineDelta` how many lines the
+    // text got longer. A no-op without wrap. Call it where adjustFoldsForEdit is.
+    void wrapForEdit(const Rope &after, size_t offset, size_t newLength, long lineDelta);
 
     void paintEvent(QPaintEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
@@ -217,7 +256,26 @@ private:
     void updateMetrics();
     void updateScrollBars();
     void computeLongestLine();
-    void paintLine(QPainter &painter, size_t line, int y, int viewportWidth) const;
+    // One row of a line: bytes are counted from the start of the line, columns
+    // from its first cell. Without wrap it is the whole line.
+    struct RowSeg {
+        size_t byteStart = 0;
+        size_t byteEnd = 0;
+        size_t colStart = 0;
+        size_t colEnd = 0; // SIZE_MAX on the last row
+        bool first = true;
+        bool last = true;
+    };
+    RowSeg segmentOf(size_t line, size_t sub) const;
+    const std::vector<wrap::Break> &breaksFor(size_t line) const;
+    size_t rowsOfLine(size_t line) const { return m_wrap && line < m_rows.lines() ? m_rows.wrapCount(line) : 1; }
+    // Which row of the line has this column (0 without wrap).
+    size_t subRowOfColumn(size_t line, size_t column) const;
+    size_t wrapColumnsNow() const;
+    std::optional<size_t> syncWrap();
+    void recountAll();
+    uint32_t rowsForLine(const Rope &rope, size_t line) const;
+    void paintLine(QPainter &painter, size_t line, const RowSeg &seg, int y, int viewportWidth) const;
     std::string readLine(size_t line, size_t maxBytes, bool *truncated = nullptr) const;
     size_t textOriginX() const;
     void setSelection(size_t anchor, size_t cursor);
@@ -228,9 +286,10 @@ private:
     void autoScrollTick();
     bool actionAt(const QPoint &point, size_t *line, int *index) const;
 
-    size_t rowOfLine(size_t line) const { return m_foldMap.displayOfLine(line); }
-    size_t lineOfRow(size_t row) const { return m_foldMap.lineOfDisplay(row); }
-    size_t rowCount() const { return m_foldMap.displayCount(m_rope.lineCount()); }
+    // The row of the first row of the line (a hidden line has its fold header's).
+    size_t rowOfLine(size_t line) const;
+    size_t lineOfRow(size_t row, size_t *sub = nullptr) const;
+    size_t rowCount() const;
     int foldColumnWidth() const;
     const FoldRange *foldableAt(size_t line) const; // the range that starts on `line`
     void rebuildFolds();
@@ -278,6 +337,20 @@ private:
         size_t line;
     };
     mutable std::vector<PlaceholderHit> m_placeholderHits; // filled while painting
+
+    bool m_wrap = false;
+    bool m_wrapStale = false;      // the counts need a pass over all lines
+    size_t m_wrapColumns = 0;
+    RowIndex m_rows;               // only kept up to date while wrapping
+    uint64_t m_wrapGeneration = 0; // changes whenever a cached break may be wrong
+    struct CachedBreaks {
+        uint64_t generation = 0;
+        size_t line = 0;
+        bool valid = false;
+        std::vector<wrap::Break> breaks;
+    };
+    mutable std::array<CachedBreaks, 6> m_breakCache;
+    mutable size_t m_breakCacheNext = 0;
 
     SpanProvider m_spanProvider;
     GutterMarkProvider m_gutterMarks;

@@ -48,6 +48,11 @@ public:
     // the gutter. No value: no marks. Does nothing by default.
     virtual void setChangeBase(const std::optional<QString> &base) { Q_UNUSED(base); }
 
+    // Soft wrap: long lines continue on the next row instead of scrolling
+    // sideways. Returns whether the editor wraps now; an editor that cannot (the
+    // default), or a document that is too large to, returns false.
+    virtual bool setWordWrap(bool on) { Q_UNUSED(on); return false; }
+
     // Whether the text differs from what was last marked saved. Editing sets
     // it, setModified(false) is how a save clears it, and undoing back to the
     // saved text clears it too.

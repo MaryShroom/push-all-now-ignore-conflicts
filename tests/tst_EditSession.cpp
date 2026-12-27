@@ -1,5 +1,6 @@
 #include "EditSession.h"
 #include "FoldMap.h"
+#include "WrapLine.h"
 
 #include <QtTest>
 
@@ -58,6 +59,21 @@ std::string show(const EditSession &s)
 
 #define SHOWS(session, expected) QCOMPARE(QString::fromStdString(show(session)), QString(expected))
 
+// Rows of the text in `s` with the lines of `map` hidden.
+void foldRows(EditSession &s, const FoldMap &map)
+{
+    s.setRowFinder([&s, &map](size_t offset, long rows, bool *moved) {
+        const Rope &rope = s.rope();
+        const size_t line = rope.lineOfOffset(offset);
+        const size_t count = map.displayCount(rope.lineCount());
+        const long target = std::clamp(long(map.displayOfLine(line)) + rows, 0L, long(count) - 1);
+        const size_t at = map.lineOfDisplay(size_t(target));
+        if (moved)
+            *moved = at != line;
+        return EditSession::Row{rope.lineStart(at), rope.lineEnd(at), 0};
+    });
+}
+
 } // namespace
 
 class tst_EditSession : public QObject
@@ -71,7 +87,7 @@ private slots:
         load(s, "a\nb|\nc\nd\ne"); // offsets: b ends at 3, the text ends at 9
         FoldMap map;
         map.set({{1, 3}}); // c and d are hidden
-        s.setRowMover([&](size_t line, bool up, size_t steps) { return map.moveRows(line, up, steps, 5); });
+        foldRows(s, map);
         s.move(EditSession::Move::Down, false);
         QCOMPARE(s.selections().primary().head, size_t(9)); // line 4, column 1
         s.move(EditSession::Move::Down, false);
@@ -92,7 +108,7 @@ private slots:
         load(s, "a\nb|\nc\nd\ne");
         FoldMap map;
         map.set({{1, 3}});
-        s.setRowMover([&](size_t line, bool up, size_t steps) { return map.moveRows(line, up, steps, 5); });
+        foldRows(s, map);
         s.move(EditSession::Move::Down, true);
         QCOMPARE(s.selections().primary().start(), size_t(3));
         QCOMPARE(s.selections().primary().end(), size_t(9)); // takes the hidden lines along
@@ -760,6 +776,57 @@ private slots:
             }
             QCOMPARE(QString::fromStdString(s.buffer().text()), QString::fromStdString(texts.back()));
         }
+    }
+
+    void wrappedRowsMoveByRow()
+    {
+        EditSession s;
+        load(s, "abcdefghij\nxy|");
+        // Rows of 4 cells: abcd | efgh | ij | xy
+        s.setRowFinder([&s](size_t offset, long rows, bool *moved) {
+            const Rope &rope = s.rope();
+            struct R { size_t start, end, column; };
+            std::vector<R> all;
+            for (size_t line = 0; line < rope.lineCount(); ++line) {
+                const size_t ls = rope.lineStart(line);
+                const std::string text = rope.substr(ls, rope.lineEnd(line) - ls);
+                const auto breaks = wrap::breaksOf(text, 4, 4);
+                size_t from = 0;
+                size_t col = 0;
+                for (const auto &b : breaks) {
+                    all.push_back({ls + from, ls + b.byte - 1, col});
+                    from = b.byte;
+                    col = b.column;
+                }
+                all.push_back({ls + from, ls + text.size(), col});
+            }
+            size_t current = 0;
+            for (size_t i = 0; i < all.size(); ++i)
+                if (all[i].start <= offset)
+                    current = i;
+            const long target = std::clamp(long(current) + rows, 0L, long(all.size()) - 1);
+            if (moved)
+                *moved = size_t(target) != current;
+            return EditSession::Row{all[size_t(target)].start, all[size_t(target)].end, all[size_t(target)].column};
+        });
+        s.selectAll();
+        s.move(EditSession::Move::DocumentStart, false);
+        s.move(EditSession::Move::Right, false);
+        s.move(EditSession::Move::Right, false); // column 2 of row 0
+        s.move(EditSession::Move::Down, false);
+        QCOMPARE(s.selections().primary().head, size_t(6)); // g
+        s.move(EditSession::Move::Down, false);
+        QCOMPARE(s.selections().primary().head, size_t(10)); // end of "ij": clamped to the row
+        s.move(EditSession::Move::Down, false);
+        QCOMPARE(s.selections().primary().head, size_t(13)); // "xy": column 2 is its end
+        s.move(EditSession::Move::Down, false);              // last row: end of it
+        QCOMPARE(s.selections().primary().head, size_t(13));
+        s.move(EditSession::Move::Up, false);
+        QCOMPARE(s.selections().primary().head, size_t(10));
+        s.move(EditSession::Move::PageUp, false, 10);
+        QCOMPARE(s.selections().primary().head, size_t(2));
+        QVERIFY(s.addCaret(+1));
+        QCOMPARE(s.selections().items().back().head, size_t(6));
     }
 };
 

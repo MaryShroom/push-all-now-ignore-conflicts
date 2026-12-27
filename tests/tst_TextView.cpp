@@ -629,6 +629,186 @@ private slots:
         QVERIFY(!view->hasSelection());
         QVERIFY(spy.count() >= 1);
     }
+
+    // ---- soft wrap ----
+
+    static QString longLine(size_t columns, char c = 'a') { return QString(int(columns), QLatin1Char(c)); }
+
+    void wrapSplitsLongLinesIntoRows()
+    {
+        auto view = make("x");
+        QVERIFY(view->setWordWrap(true));
+        const size_t cols = view->wrapColumns();
+        QVERIFY(cols >= 8);
+        view->setText("x\n" + longLine(cols * 3 + 5) + "\ny");
+        QCOMPARE(view->displayRowCount(), size_t(1 + 4 + 1));
+        QCOMPARE(view->horizontalScrollBar()->maximum(), 0);
+        // The same text with wrap off is three rows and scrolls sideways.
+        QVERIFY(view->setWordWrap(false));
+        QCOMPARE(view->displayRowCount(), size_t(3));
+        QVERIFY(view->horizontalScrollBar()->maximum() > 0);
+    }
+
+    void aLineThatFitsIsOneRow()
+    {
+        auto view = make("short\nlines\nhere");
+        QVERIFY(view->setWordWrap(true));
+        QCOMPARE(view->displayRowCount(), size_t(3));
+    }
+
+    void cellsAndClicksOnContinuationRows()
+    {
+        auto view = make("x");
+        view->setWordWrap(true);
+        const size_t cols = view->wrapColumns();
+        view->setText("x\n" + longLine(cols * 2 + 5));
+        // Column cols + 2 of line 1 is the third cell of the second row of that line, which is row 3.
+        const QPoint p = view->pointForCell(1, cols + 2);
+        QCOMPARE(p.y(), 2 * view->lineHeight());
+        QCOMPARE(p.x(), view->pointForCell(1, 2).x() + 0);
+        const size_t offset = view->offsetAt(p + QPoint(2, view->lineHeight() / 2));
+        QCOMPARE(offset, size_t(2 + cols + 2));
+        // A click far right on the first row of a long line stays on that row.
+        const QPoint right(view->viewport()->width() - 2, view->lineHeight() + 2);
+        const size_t end = view->offsetAt(right);
+        QVERIFY(end < size_t(2 + cols + 1));
+        QVERIFY(end >= size_t(2 + cols - 2));
+    }
+
+    void gutterNumbersAreOnTheFirstRowOnly()
+    {
+        auto view = make("x");
+        view->setWordWrap(true);
+        const size_t cols = view->wrapColumns();
+        view->setText(longLine(cols * 2 + 5));
+        const QImage image = view->viewport()->grab().toImage();
+        const int lh = view->lineHeight();
+        auto ink = [&](int row) {
+            int count = 0;
+            const QColor bg = image.pixelColor(1, row * lh + lh / 2);
+            for (int y = row * lh; y < (row + 1) * lh; ++y)
+                for (int x = 0; x < view->gutterWidth(); ++x)
+                    count += image.pixelColor(x, y) != bg ? 1 : 0;
+            return count;
+        };
+        QVERIFY(ink(0) > 3);
+        QCOMPARE(ink(1), 0);
+        QCOMPARE(ink(2), 0);
+        // And the text of the second row is drawn.
+        int textInk = 0;
+        const QColor base = image.pixelColor(image.width() - 1, lh + lh / 2);
+        for (int x = view->gutterWidth(); x < image.width(); ++x)
+            for (int y = lh; y < 2 * lh; ++y)
+                textInk += image.pixelColor(x, y) != base ? 1 : 0;
+        QVERIFY(textInk > 20);
+    }
+
+    void togglingWrapKeepsTheTopLine()
+    {
+        QString text;
+        for (int i = 0; i < 200; ++i)
+            text += longLine(150, char('a' + i % 26)) + "\n";
+        auto view = make(text, {500, 200});
+        view->scrollToLine(50);
+        QCOMPARE(view->firstVisibleLine(), size_t(50));
+        QVERIFY(view->setWordWrap(true));
+        QCOMPARE(view->firstVisibleLine(), size_t(50));
+        QVERIFY(view->displayRowCount() > 400);
+        QVERIFY(view->setWordWrap(false));
+        QCOMPARE(view->firstVisibleLine(), size_t(50));
+    }
+
+    void resizingKeepsTheTopLine()
+    {
+        QString text;
+        for (int i = 0; i < 100; ++i)
+            text += longLine(100, 'a') + "\n";
+        auto view = make(text, {600, 200});
+        view->setWordWrap(true);
+        view->scrollToLine(40);
+        const size_t before = view->displayRowCount();
+        view->resize(400, 200);
+        QVERIFY(view->displayRowCount() > before);
+        QCOMPARE(view->firstVisibleLine(), size_t(40));
+        view->resize(1200, 200);
+        QVERIFY(view->displayRowCount() < before);
+        QCOMPARE(view->firstVisibleLine(), size_t(40));
+    }
+
+    void wrapIsRefusedForHugeDocuments()
+    {
+        auto view = make("x");
+        QSignalSpy spy(view.get(), &TextView::wordWrapChanged);
+        view->setRope(Rope(std::string(TextView::wrapLimitBytes() + 1, 'a')));
+        QVERIFY(!view->setWordWrap(true));
+        QVERIFY(!view->wordWrap());
+        QCOMPARE(spy.count(), 0);
+        // On already, and a huge document arrives: it is turned off.
+        view->setText("small");
+        QVERIFY(view->setWordWrap(true));
+        view->setRope(Rope(std::string(TextView::wrapLimitBytes() + 1, 'a')));
+        QVERIFY(!view->wordWrap());
+        QCOMPARE(spy.count(), 2);
+        QCOMPARE(view->displayRowCount(), size_t(1));
+    }
+
+    void rowAroundWalksRows()
+    {
+        auto view = make("x");
+        view->setWordWrap(true);
+        const size_t cols = view->wrapColumns();
+        view->setText("ab\n" + longLine(cols + 3) + "\nz"); // rows: ab | a..a | aaa | z
+        bool moved = false;
+        TextView::RowSpan row = view->rowAround(1, 0, &moved);
+        QVERIFY(!moved);
+        QCOMPARE(row.start, size_t(0));
+        QCOMPARE(row.end, size_t(2));
+        row = view->rowAround(1, 1, &moved);
+        QVERIFY(moved);
+        QCOMPARE(row.start, size_t(3));
+        QCOMPARE(row.startColumn, size_t(0));
+        QCOMPARE(row.end, size_t(3 + cols - 1)); // not past the last character: that is the next row
+        row = view->rowAround(3, 1, &moved);
+        QCOMPARE(row.start, size_t(3 + cols));
+        QCOMPARE(row.startColumn, cols);
+        QCOMPARE(row.end, size_t(3 + cols + 3));
+        // The break itself belongs to the second row.
+        QCOMPARE(view->rowAround(3 + cols, 0).start, size_t(3 + cols));
+        row = view->rowAround(3, 100, &moved);
+        QVERIFY(moved);
+        QCOMPARE(row.start, size_t(3 + cols + 4)); // "z"
+        view->rowAround(3 + cols + 4, 1, &moved);
+        QVERIFY(!moved);
+        view->rowAround(0, -1, &moved);
+        QVERIFY(!moved);
+    }
+
+    void foldsAndWrapWorkTogether()
+    {
+        auto view = make("x");
+        view->setFoldingEnabled(true);
+        view->setWordWrap(true);
+        const size_t cols = view->wrapColumns();
+        view->setText("head\n" + longLine(cols * 2) + "\n" + longLine(cols * 2) + "\ntail");
+        QCOMPARE(view->displayRowCount(), size_t(1 + 2 + 2 + 1));
+        view->setFoldRanges({{0, 1}});
+        QVERIFY(view->toggleFold(0));
+        QCOMPARE(view->displayRowCount(), size_t(1 + 2 + 1)); // head, the third line (2 rows), tail
+        QCOMPARE(view->firstVisibleLine(), size_t(0));
+        view->unfoldAll();
+        QCOMPARE(view->displayRowCount(), size_t(1 + 2 + 2 + 1));
+    }
+
+    void tabWidthChangesTheRows()
+    {
+        auto view = make("x");
+        view->setWordWrap(true);
+        const size_t cols = view->wrapColumns();
+        view->setText(QString(int(cols / 2), QLatin1Char('\t')));
+        const size_t narrow = view->displayRowCount();
+        view->setTabWidth(8);
+        QVERIFY(view->displayRowCount() > narrow);
+    }
 };
 
 QTEST_MAIN(tst_TextView)

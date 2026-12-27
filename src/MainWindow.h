@@ -131,4 +131,5 @@ private:
     AskpassServer *m_askpass = nullptr;
     GitJob m_remoteJob;
     bool m_remoteBusy = false;
+    bool m_wordWrap = false;
 };

@@ -1260,6 +1260,99 @@ private slots:
         QCOMPARE(view->toPlainText().count('a'), 301);
         view->grab();
     }
+
+    // ---- soft wrap ----
+
+    void typingKeepsTheRowsRight()
+    {
+        auto view = make("one\ntwo\nthree");
+        view->setWordWrap(true);
+        const size_t cols = view->wrapColumns();
+        QCOMPARE(view->displayRowCount(), size_t(3));
+        QTest::keyClick(view.get(), Qt::Key_End, Qt::ControlModifier); // end of the text
+        for (size_t i = 0; i < cols + 2; ++i)
+            typeText(*view, "x");
+        QCOMPARE(view->displayRowCount(), size_t(4));
+        // A new line in the middle of the long one, then deleting it again.
+        QTest::keyClick(view.get(), Qt::Key_Return);
+        QCOMPARE(view->displayRowCount(), size_t(5));
+        QTest::keyClick(view.get(), Qt::Key_Backspace);
+        QCOMPARE(view->displayRowCount(), size_t(4));
+        for (size_t i = 0; i < 7; ++i) // the line is "three" and cols + 2 x's: down to cols characters
+            QTest::keyClick(view.get(), Qt::Key_Backspace);
+        QCOMPARE(view->displayRowCount(), size_t(3));
+        // Undo brings the rows back, and the counts agree with a fresh count.
+        view->undo();
+        const size_t rows = view->displayRowCount();
+        view->setWordWrap(false);
+        view->setWordWrap(true);
+        QCOMPARE(view->displayRowCount(), rows);
+    }
+
+    void upAndDownMoveByRows()
+    {
+        auto view = make("x");
+        view->setWordWrap(true);
+        const size_t cols = view->wrapColumns();
+        view->setPlainText(QString(int(cols * 2 + 4), QLatin1Char('a')) + "\nend");
+        QTest::keyClick(view.get(), Qt::Key_Home, Qt::ControlModifier);
+        // Move right 3 cells, then down: the same column on the next row.
+        for (int i = 0; i < 3; ++i)
+            QTest::keyClick(view.get(), Qt::Key_Right);
+        QTest::keyClick(view.get(), Qt::Key_Down);
+        QCOMPARE(view->selections().primary().head, size_t(cols + 3));
+        QTest::keyClick(view.get(), Qt::Key_Down);
+        QCOMPARE(view->selections().primary().head, size_t(2 * cols + 3));
+        QTest::keyClick(view.get(), Qt::Key_Down); // "end" is shorter than column 3
+        QCOMPARE(view->selections().primary().head, size_t(2 * cols + 4 + 1 + 3));
+        QTest::keyClick(view.get(), Qt::Key_Up);
+        QCOMPARE(view->selections().primary().head, size_t(2 * cols + 3));
+        QTest::keyClick(view.get(), Qt::Key_Up);
+        QTest::keyClick(view.get(), Qt::Key_Up);
+        QCOMPARE(view->selections().primary().head, size_t(3));
+        // Up on the first row goes to the start, as it does without wrap.
+        QTest::keyClick(view.get(), Qt::Key_Up);
+        QCOMPARE(view->selections().primary().head, size_t(0));
+    }
+
+    void theCaretScrollsIntoViewOnAContinuationRow()
+    {
+        QString text;
+        for (int i = 0; i < 30; ++i)
+            text += "line\n";
+        auto view = make(text + QString(2000, QLatin1Char('b')), {400, 160});
+        view->setWordWrap(true);
+        QTest::keyClick(view.get(), Qt::Key_End, Qt::ControlModifier);
+        const QRect caret = view->caretRect(view->selections().primary().head);
+        QVERIFY(caret.top() >= 0);
+        QVERIFY(caret.bottom() <= view->viewport()->height());
+        QCOMPARE(view->horizontalScrollBar()->value(), 0);
+    }
+
+    void rowsStayRightWithSeveralCaretsAndFolds()
+    {
+        auto view = make("x");
+        view->setWordWrap(true);
+        const size_t cols = view->wrapColumns();
+        QString text;
+        for (int i = 0; i < 4; ++i)
+            text += QString(int(cols + 3), QLatin1Char('a')) + "\n";
+        view->setPlainText(text);
+        QCOMPARE(view->displayRowCount(), size_t(8 + 1));
+        // A caret at the start of every line; typing makes each line cols longer.
+        const size_t length = cols + 4;
+        std::vector<Selection> carets;
+        for (size_t i = 0; i < 4; ++i)
+            carets.push_back(Selection{i * length, i * length, std::nullopt});
+        view->setSelections(SelectionSet(carets, 0));
+        QCOMPARE(view->selections().size(), size_t(4));
+        for (size_t i = 0; i < cols; ++i)
+            typeText(*view, "y");
+        QCOMPARE(view->displayRowCount(), size_t(12 + 1)); // each line is now 3 rows
+        view->setWordWrap(false);
+        view->setWordWrap(true);
+        QCOMPARE(view->displayRowCount(), size_t(12 + 1));
+    }
 };
 
 QTEST_MAIN(tst_EditView)
