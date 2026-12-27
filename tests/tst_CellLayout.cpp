@@ -1,7 +1,9 @@
 #include "CellLayout.h"
+#include "RopeCells.h"
 
 #include <QtTest>
 
+#include <random>
 #include <string>
 
 class tst_CellLayout : public QObject
@@ -160,6 +162,75 @@ private slots:
         QCOMPARE(cell::columnOfByte("ab\tc", 3, 4, 3), size_t(8));
         QCOMPARE(cell::byteOfColumn("ab\tc", 8, 4, 3), size_t(3));
         QCOMPARE(cell::byteOfColumn("ab", 4, 4, 3), size_t(1));
+    }
+
+    // ---- the fast path for runs of plain ASCII ----
+
+    static size_t slowColumns(const std::string &text, int tab, size_t column = 0)
+    {
+        for (size_t i = 0; i < text.size();) {
+            const cell::Decoded d = cell::decode(text, i);
+            column += cell::advance(d.codePoint, column, tab);
+            i += d.length;
+        }
+        return column;
+    }
+
+    static std::string randomText(std::mt19937 &rng, size_t pieces)
+    {
+        static const char *const bits[] = {"abcdefgh", "0123456789012345678", " ", "\t", "\x01", "\x7f", "\xE4\xB8\xAD",
+                                           "e\xCC\x81", "\xF0\x9F\x98\x80", "\xFF", "~~~~~~~~~~~~~~~~~", "\xC3\xA9"};
+        std::string text;
+        for (size_t i = 0; i < pieces; ++i)
+            text += bits[rng() % std::size(bits)];
+        return text;
+    }
+
+    void fastPathAgreesWithTheCharacterLoop()
+    {
+        std::mt19937 rng(99);
+        for (int round = 0; round < 2000; ++round) {
+            const std::string text = randomText(rng, rng() % 40);
+            const int tab = 1 + int(rng() % 8);
+            const size_t start = rng() % 5;
+            QCOMPARE(cell::lineColumns(text, tab, start), slowColumns(text, tab, start));
+            // Columns at every character start, and the way back.
+            size_t column = start;
+            for (size_t i = 0; i < text.size();) {
+                QCOMPARE(cell::columnOfByte(text, i, tab, start), column);
+                const cell::Decoded d = cell::decode(text, i);
+                const size_t cells = cell::advance(d.codePoint, column, tab);
+                if (cells > 0) {
+                    QCOMPARE(cell::byteOfColumn(text, column, tab, start), i);
+                    QCOMPARE(cell::byteOfColumn(text, column + cells - 1, tab, start), i);
+                }
+                column += cells;
+                i += d.length;
+            }
+            QCOMPARE(cell::byteOfColumn(text, column + 3, tab, start), text.size());
+        }
+    }
+
+    void ropeColumnsAgreeAcrossChunks()
+    {
+        Rope::setChunkSizesForTesting(7, 16);
+        std::mt19937 rng(5);
+        for (int round = 0; round < 300; ++round) {
+            const std::string line = randomText(rng, 1 + rng() % 60);
+            const std::string text = "first\n" + line + "\nlast";
+            const Rope rope(text);
+            const int tab = 1 + int(rng() % 6);
+            const size_t start = 6;
+            const size_t end = start + line.size();
+            QCOMPARE(cell::lineColumnsOf(rope, 1, tab), slowColumns(line, tab));
+            for (size_t i = 0; i < line.size();) {
+                QCOMPARE(cell::columnOfOffset(rope, start, start + i, tab), cell::columnOfByte(line, i, tab));
+                i += cell::decode(line, i).length;
+            }
+            for (size_t column = 0; column < slowColumns(line, tab) + 3; ++column)
+                QCOMPARE(cell::offsetOfColumn(rope, start, end, column, tab), start + cell::byteOfColumn(line, column, tab));
+        }
+        Rope::resetChunkSizes();
     }
 };
 

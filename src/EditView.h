@@ -129,6 +129,7 @@ private:
     void commitPreedit();
     void highlightsReady();
     void wantHighlights();
+    bool updateLanguage();
     void buildTheme();
     void submitChanges();
     void changesReady();
@@ -157,6 +158,7 @@ private:
     std::array<TokenStyle, size_t(highlight::Token::Count)> m_theme;
     highlight::HighlightMap m_highlights;
     QString m_languageName;
+    QString m_fileName;
     bool m_resetting = false;
     std::atomic<bool> m_highlightPosted{false};
     std::unique_ptr<highlight::SyntaxHighlighter> m_highlighter; // null without a language

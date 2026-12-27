@@ -117,13 +117,16 @@ public:
     // text/WrapLine.h) and there is no horizontal scroll bar. The line number is
     // on the first row of a line only. Rows count from the top, so the vertical
     // scroll position is a row, as it is with folding. Wrapping is off for
-    // documents over wrapLimitBytes(): finding the rows of every line costs a pass
-    // over the text each time the width changes. setWordWrap(true) returns false
-    // and stays off for such a document, and a document set later that is too
-    // large turns it off (wordWrapChanged says so).
+    // documents over wrapLimitBytes(), and for those with a line of more than
+    // wrapLimitLineColumns() cells: the rows of every line are counted each
+    // time the width changes, and those of a line each time it is edited.
+    // setWordWrap(true) returns false and stays off for such a document, and a
+    // document set later that is too large turns it off (wordWrapChanged says so).
     bool setWordWrap(bool on);
     bool wordWrap() const { return m_wrap; }
-    static constexpr size_t wrapLimitBytes() { return size_t(16) << 20; }
+    static constexpr size_t wrapLimitBytes() { return size_t(256) << 20; }
+    static constexpr size_t wrapLimitLineColumns() { return 2000000; }
+    bool wrapAllowed() const { return m_rope.size() <= wrapLimitBytes() && m_longestLine <= wrapLimitLineColumns(); }
     // Cells in a row when wrapping, for tests and for the owner's information.
     size_t wrapColumns() const { return m_wrapColumns; }
     // All rows on screen in total.

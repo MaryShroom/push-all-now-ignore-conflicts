@@ -1353,6 +1353,22 @@ private slots:
         view->setWordWrap(true);
         QCOMPARE(view->displayRowCount(), size_t(12 + 1));
     }
+
+    void hugeTextGetsNoSyntaxWork()
+    {
+        auto view = make("int x;\n");
+        view->setFileName("main.cpp");
+        QCOMPARE(view->languageName(), QString("cpp"));
+        // Too large to parse: the colors go, and come back with a small text.
+        view->setPlainText(QString(17 * 1024 * 1024, QLatin1Char('a')));
+        QCOMPARE(view->languageName(), QString());
+        view->setPlainText("int y;\n");
+        QCOMPARE(view->languageName(), QString("cpp"));
+        // Set before the file name is known, too.
+        auto other = make(QString(17 * 1024 * 1024, QLatin1Char('a')));
+        other->setFileName("main.cpp");
+        QCOMPARE(other->languageName(), QString());
+    }
 };
 
 QTEST_MAIN(tst_EditView)

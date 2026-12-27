@@ -13,6 +13,12 @@ std::string TextBuffer::lineText(size_t line) const
     return m_rope.substr(start, m_rope.lineEnd(line) - start);
 }
 
+std::string TextBuffer::linePrefix(size_t line, size_t maxBytes) const
+{
+    const size_t start = m_rope.lineStart(line);
+    return m_rope.substr(start, std::min(maxBytes, m_rope.lineEnd(line) - start));
+}
+
 void TextBuffer::checkNotNotifying() const
 {
     if (m_notifying)

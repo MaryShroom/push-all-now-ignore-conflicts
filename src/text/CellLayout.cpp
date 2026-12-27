@@ -1,5 +1,9 @@
 #include "CellLayout.h"
 
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+
 namespace cell {
 
 Decoded decode(std::string_view text, size_t index)
@@ -90,10 +94,32 @@ char32_t displayCharacter(char32_t codePoint)
     return codePoint;
 }
 
+namespace {
+
+// True when the eight bytes at `p` are all printable ASCII (0x20 to 0x7E): each
+// is one cell, whatever the column. Long lines are mostly such text, and
+// skipping it eight bytes at a time is what keeps a line of megabytes cheap.
+inline bool printableAscii8(const char *p)
+{
+    uint64_t x;
+    std::memcpy(&x, p, 8);
+    constexpr uint64_t ones = ~uint64_t(0) / 255;
+    const uint64_t below = (x - ones * 0x20) & ~x & (ones * 128);       // some byte < 0x20
+    const uint64_t above = ((x + ones * (127 - 0x7E)) | x) & (ones * 128); // some byte > 0x7E
+    return (below | above) == 0;
+}
+
+} // namespace
+
 size_t lineColumns(std::string_view line, int tabWidth, size_t startColumn)
 {
     size_t column = startColumn;
     for (size_t i = 0; i < line.size();) {
+        if (i + 8 <= line.size() && printableAscii8(line.data() + i)) {
+            column += 8;
+            i += 8;
+            continue;
+        }
         const Decoded d = decode(line, i);
         column += advance(d.codePoint, column, tabWidth);
         i += d.length;
@@ -104,7 +130,13 @@ size_t lineColumns(std::string_view line, int tabWidth, size_t startColumn)
 size_t columnOfByte(std::string_view line, size_t byteIndex, int tabWidth, size_t startColumn)
 {
     size_t column = startColumn;
-    for (size_t i = 0; i < line.size() && i < byteIndex;) {
+    const size_t end = std::min(line.size(), byteIndex);
+    for (size_t i = 0; i < end;) {
+        if (i + 8 <= end && printableAscii8(line.data() + i)) {
+            column += 8;
+            i += 8;
+            continue;
+        }
         const Decoded d = decode(line, i);
         column += advance(d.codePoint, column, tabWidth);
         i += d.length;
@@ -116,6 +148,12 @@ size_t byteOfColumn(std::string_view line, size_t column, int tabWidth, size_t s
 {
     size_t position = startColumn;
     for (size_t i = 0; i < line.size();) {
+        // Eight one-cell characters that end before the column: skip them.
+        if (i + 8 <= line.size() && column >= position + 8 && printableAscii8(line.data() + i)) {
+            position += 8;
+            i += 8;
+            continue;
+        }
         const Decoded d = decode(line, i);
         const size_t cells = advance(d.codePoint, position, tabWidth);
         if (column < position + cells)

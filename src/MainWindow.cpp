@@ -43,7 +43,7 @@
 #include <QVBoxLayout>
 
 namespace {
-constexpr qint64 kMaxFileBytes = 10 * 1024 * 1024;
+constexpr qint64 kMaxFileBytes = 128 * 1024 * 1024;
 constexpr int kBinarySniffBytes = 8192;
 const QByteArray kUtf8Bom("\xEF\xBB\xBF", 3);
 
@@ -382,7 +382,7 @@ void MainWindow::openFile(const QString &path)
     }
 
     if (info.size() > kMaxFileBytes) {
-        statusBar()->showMessage(QString("File too large (over 10 MB): %1").arg(info.fileName()), 5000);
+        statusBar()->showMessage(QString("File too large (over 128 MB): %1").arg(info.fileName()), 5000);
         return;
     }
 

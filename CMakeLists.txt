@@ -30,6 +30,8 @@ add_library(panic_text STATIC
     src/text/RowIndex.cpp
     src/text/RowIndex.h
     src/text/Rope.cpp
+    src/text/RopeCells.cpp
+    src/text/RopeCells.h
     src/text/Rope.h
     src/text/SelectionSet.cpp
     src/text/SelectionSet.h

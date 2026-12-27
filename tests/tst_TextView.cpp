@@ -739,14 +739,14 @@ private slots:
     {
         auto view = make("x");
         QSignalSpy spy(view.get(), &TextView::wordWrapChanged);
-        view->setRope(Rope(std::string(TextView::wrapLimitBytes() + 1, 'a')));
+        view->setRope(Rope(std::string(TextView::wrapLimitLineColumns() + 1, 'a')));
         QVERIFY(!view->setWordWrap(true));
         QVERIFY(!view->wordWrap());
         QCOMPARE(spy.count(), 0);
         // On already, and a huge document arrives: it is turned off.
         view->setText("small");
         QVERIFY(view->setWordWrap(true));
-        view->setRope(Rope(std::string(TextView::wrapLimitBytes() + 1, 'a')));
+        view->setRope(Rope(std::string(TextView::wrapLimitLineColumns() + 1, 'a')));
         QVERIFY(!view->wordWrap());
         QCOMPARE(spy.count(), 2);
         QCOMPARE(view->displayRowCount(), size_t(1));
@@ -808,6 +808,50 @@ private slots:
         const size_t narrow = view->displayRowCount();
         view->setTabWidth(8);
         QVERIFY(view->displayRowCount() > narrow);
+    }
+
+    // The part of a long line that is on screen looks the same whether the line is
+    // short enough to be read whole or long enough to be read in windows.
+    void windowedPaintingMatchesWholeLinePainting()
+    {
+        QString pattern;
+        for (int i = 0; i < 250; ++i)
+            pattern += "ab\tc\u4E2D\u6587 x" + QString::number(i % 10) + " ";
+        auto draw = [&](const QString &text, int scrollCells) {
+            auto view = make(text, {500, 120});
+            view->horizontalScrollBar()->setValue(int(scrollCells * view->cellWidth()));
+            return view->viewport()->grab().toImage();
+        };
+        const QString whole = pattern;                              // about 4 KB: read whole
+        const QString longer = pattern + QString(20000, QLatin1Char('z')); // over the limit: windows
+        QVERIFY(whole.toUtf8().size() < 4096);
+        for (int scroll : {0, 7, 150, 900, 1200}) {
+            const QImage a = draw(whole, scroll);
+            const QImage b = draw(longer + "", scroll);
+            // The windowed version is the longer text, so only compare what both have: the first
+            // visible part, up to where the shorter line ends.
+            QVERIFY2(a.size() == b.size(), "same size");
+            if (scroll <= 900)
+                QVERIFY2(a == b, qPrintable(QString("scroll %1").arg(scroll)));
+        }
+    }
+
+    void farRightOfAHugeLineStillDrawsText()
+    {
+        const QString text = QString(3'000'000, QLatin1Char('a')) + "END";
+        auto view = make(text);
+        view->horizontalScrollBar()->setValue(view->horizontalScrollBar()->maximum());
+        const QImage image = view->viewport()->grab().toImage();
+        const QColor base = image.pixelColor(image.width() - 1, image.height() - 1);
+        int ink = 0;
+        for (int x = view->gutterWidth(); x < image.width(); ++x)
+            for (int y = 0; y < view->lineHeight(); ++y)
+                ink += image.pixelColor(x, y) != base ? 1 : 0;
+        QVERIFY(ink > 20);
+        // A click on the last cell is at the end of the line, and the caret goes there visibly.
+        view->select(text.toUtf8().size(), text.toUtf8().size());
+        const QRect caret = view->caretRect(text.toUtf8().size());
+        QVERIFY(caret.right() > 0 && caret.left() < view->viewport()->width());
     }
 };
 

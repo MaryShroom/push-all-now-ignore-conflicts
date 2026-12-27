@@ -1,6 +1,7 @@
 #include "EditSession.h"
 
 #include "CellLayout.h"
+#include "RopeCells.h"
 
 #include <algorithm>
 
@@ -122,7 +123,7 @@ size_t EditSession::columnAt(size_t offset) const
 {
     const Rope &rope = m_buffer.rope();
     const size_t line = rope.lineOfOffset(offset);
-    return cell::columnOfByte(m_buffer.lineText(line), offset - rope.lineStart(line), m_tabWidth);
+    return cell::columnOfOffset(rope, rope.lineStart(line), offset, m_tabWidth);
 }
 
 EditSession::Row EditSession::findRow(size_t offset, long rows, bool *moved) const
@@ -148,18 +149,45 @@ size_t EditSession::offsetInRow(const Row &row, size_t column) const
 
 size_t EditSession::offsetAtColumn(size_t line, size_t column) const
 {
-    return m_buffer.rope().lineStart(line) + cell::byteOfColumn(m_buffer.lineText(line), column, m_tabWidth);
+    const Rope &rope = m_buffer.rope();
+    return cell::offsetOfColumn(rope, rope.lineStart(line), rope.lineEnd(line), column, m_tabWidth);
 }
+
+namespace {
+
+// The text of a line near `offset`, at most `kWindow` bytes each way, cut on
+// character boundaries. Word commands never look further, so a line of
+// megabytes costs no more than a short one.
+constexpr size_t kWindow = 8192;
+struct Window {
+    std::string text;
+    size_t base = 0; // the offset of text[0]
+};
+
+Window windowAround(const Rope &rope, size_t lineStart, size_t lineEnd, size_t offset)
+{
+    size_t from = std::max(lineStart, offset > kWindow ? offset - kWindow : 0);
+    while (from < offset && !rope.isCharBoundary(from))
+        ++from;
+    size_t to = std::min(lineEnd, offset + kWindow);
+    while (to < lineEnd && !rope.isCharBoundary(to))
+        ++to;
+    return {rope.substr(from, to - from), from};
+}
+
+} // namespace
 
 size_t EditSession::wordBoundary(size_t offset, bool forward) const
 {
     const Rope &rope = m_buffer.rope();
     const size_t line = rope.lineOfOffset(offset);
     const size_t lineStart = rope.lineStart(line);
-    const std::string text = m_buffer.lineText(line);
-    size_t i = offset - lineStart;
+    const size_t lineEnd = rope.lineEnd(line);
+    const Window window = windowAround(rope, lineStart, lineEnd, offset);
+    const std::string &text = window.text;
+    size_t i = offset - window.base;
     if (forward) {
-        if (i >= text.size())
+        if (offset >= lineEnd)
             return line + 1 < rope.lineCount() ? offset + 1 : offset;
         auto kindAt = [&](size_t at) { return kindOf(cell::decode(text, at).codePoint); };
         auto step = [&](size_t at) { return at + cell::decode(text, at).length; };
@@ -171,7 +199,7 @@ size_t EditSession::wordBoundary(size_t offset, bool forward) const
                 i = step(i);
         }
     } else {
-        if (i == 0)
+        if (offset == lineStart)
             return line > 0 ? offset - 1 : offset;
         auto kindBefore = [&](size_t at) { return kindOf(cell::decode(text, prevCharStart(text, at)).codePoint); };
         while (i > 0 && kindBefore(i) == Kind::Space)
@@ -182,7 +210,7 @@ size_t EditSession::wordBoundary(size_t offset, bool forward) const
                 i = prevCharStart(text, i);
         }
     }
-    return lineStart + i;
+    return window.base + i;
 }
 
 size_t EditSession::headForMove(const Selection &s, Move how, size_t lines, std::optional<size_t> *goal) const
@@ -216,7 +244,7 @@ size_t EditSession::headForMove(const Selection &s, Move how, size_t lines, std:
         return wordBoundary(head, true);
     case Move::LineStart: {
         const size_t start = rope.lineStart(line);
-        const std::string text = m_buffer.lineText(line);
+        const std::string text = m_buffer.linePrefix(line, 4096);
         size_t blank = 0;
         while (blank < text.size() && (text[blank] == ' ' || text[blank] == '\t'))
             ++blank;
@@ -289,8 +317,9 @@ bool EditSession::selectNextOccurrence()
     const Selection primary = m_selections.primary();
     if (primary.empty()) {
         const size_t line = rope.lineOfOffset(primary.head);
-        const size_t lineStart = rope.lineStart(line);
-        const std::string text = m_buffer.lineText(line);
+        const Window window = windowAround(rope, rope.lineStart(line), rope.lineEnd(line), primary.head);
+        const size_t lineStart = window.base;
+        const std::string &text = window.text;
         const size_t at = primary.head - lineStart;
         auto kindAt = [&](size_t i) { return kindOf(cell::decode(text, i).codePoint); };
         size_t from = at;
@@ -360,7 +389,7 @@ bool EditSession::insertNewline()
     for (const Selection &s : m_selections.items()) {
         const size_t line = rope.lineOfOffset(s.start());
         const size_t lineStart = rope.lineStart(line);
-        const std::string text = m_buffer.lineText(line);
+        const std::string text = m_buffer.linePrefix(line, 4096);
         const size_t limit = s.start() - lineStart; // only the indentation before the caret is kept
         size_t blank = 0;
         while (blank < text.size() && blank < limit && (text[blank] == ' ' || text[blank] == '\t'))
@@ -552,7 +581,7 @@ bool EditSession::outdent()
     const size_t width = m_indentUnit[0] == '\t' ? static_cast<size_t>(m_tabWidth) : m_indentUnit.size();
     std::vector<Intent> intents;
     for (size_t line : lines) {
-        const std::string text = m_buffer.lineText(line);
+        const std::string text = m_buffer.linePrefix(line, 64);
         size_t remove = 0;
         if (!text.empty() && text[0] == '\t') {
             remove = 1;

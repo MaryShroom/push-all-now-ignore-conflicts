@@ -828,6 +828,32 @@ private slots:
         QVERIFY(s.addCaret(+1));
         QCOMPARE(s.selections().items().back().head, size_t(6));
     }
+
+    void aVeryLongLineIsReadInWindows()
+    {
+        EditSession s;
+        const std::string word(30000, 'a');
+        load(s, word + " end\nshort");
+        // Put the caret in the middle of the long word.
+        s.move(EditSession::Move::LineStart, false);
+        for (int i = 0; i < 25000; ++i)
+            s.move(EditSession::Move::Right, false);
+        QCOMPARE(s.selections().primary().head, size_t(25000));
+        s.move(EditSession::Move::WordRight, false);
+        QCOMPARE(s.selections().primary().head, size_t(30000));
+        s.move(EditSession::Move::WordLeft, false);
+        const size_t back = s.selections().primary().head;
+        QVERIFY(back < 30000 && back >= 30000 - 9000); // the start of the word is out of the window
+        // The goal column survives Down and Up across a line that is much shorter.
+        load(s, std::string(50000, 'b') + "\nxy");
+        s.move(EditSession::Move::LineStart, false);
+        for (int i = 0; i < 40000; ++i)
+            s.move(EditSession::Move::Right, false);
+        s.move(EditSession::Move::Down, false);
+        QCOMPARE(s.selections().primary().head, size_t(50000 + 1 + 2));
+        s.move(EditSession::Move::Up, false);
+        QCOMPARE(s.selections().primary().head, size_t(40000));
+    }
 };
 
 QTEST_APPLESS_MAIN(tst_EditSession)

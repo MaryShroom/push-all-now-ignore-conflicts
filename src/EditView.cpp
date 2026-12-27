@@ -1,6 +1,7 @@
 #include "EditView.h"
 
 #include "CellLayout.h"
+#include "RopeCells.h"
 #include "Languages.h"
 #ifdef PANIC_HAVE_TREE_SITTER
 #include "SyntaxHighlighter.h"
@@ -20,6 +21,12 @@
 #include <algorithm>
 
 namespace {
+// Past these sizes the background work costs more than it is worth, and is not done:
+// syntax colors and syntax folds (a parse of the whole text), folds by indentation,
+// and the git change marks (a comparison of all lines).
+constexpr size_t kSyntaxLimitBytes = size_t(16) << 20;
+constexpr size_t kMarksLimitBytes = size_t(32) << 20;
+constexpr size_t kLongLineBytes = 65536; // longer lines are not measured exactly after each edit
 const char kLinesMime[] = "application/x-panic-lines";
 
 std::string toUtf8(const QString &text)
@@ -123,35 +130,47 @@ QColor EditView::syntaxColorAt(size_t offset) const
 
 void EditView::setFileName(const QString &fileName)
 {
-    const QByteArray name = fileName.toUtf8();
-    const highlight::Language *language = highlight::languageForFileName(std::string_view(name.constData(), size_t(name.size())));
-    const QString languageName = language ? QString::fromStdString(language->name) : QString();
-    if (languageName == m_languageName)
-        return;
-    m_highlighter.reset();
-    m_highlights.clear();
-    m_languageName.clear();
-    setFoldRanges({}); // from the new source
-    if (language) {
-        auto highlighter = std::make_unique<highlight::SyntaxHighlighter>(*language, [this] {
-            // On the worker's thread: ask the UI thread to collect, once at a time.
-            if (!m_highlightPosted.exchange(true))
-                QMetaObject::invokeMethod(this, [this] { highlightsReady(); }, Qt::QueuedConnection);
-        });
-        if (highlighter->ok()) {
-            m_highlighter = std::move(highlighter);
-            m_languageName = languageName;
-            m_highlighter->setDocument(m_session.rope());
-            wantHighlights();
-        } else {
-            qWarning("No syntax highlighting: %s", highlighter->error().c_str());
-        }
-    }
+    m_fileName = fileName;
+    updateLanguage();
     if (!m_highlighter)
         submitIndentFolds();
     else
         ++m_foldVersion; // an answer from the indentation worker is not wanted any more
     viewport()->update();
+}
+
+// Makes the highlighter match the file name and the size of the text: one for
+// the language of the file, unless the text is too large to parse. Returns true
+// if it made a new one, which already has the current text.
+bool EditView::updateLanguage()
+{
+    const QByteArray name = m_fileName.toUtf8();
+    const highlight::Language *language = highlight::languageForFileName(std::string_view(name.constData(), size_t(name.size())));
+    if (language && m_session.rope().size() > kSyntaxLimitBytes)
+        language = nullptr;
+    const QString languageName = language ? QString::fromStdString(language->name) : QString();
+    if (languageName == m_languageName)
+        return false;
+    m_highlighter.reset();
+    m_highlights.clear();
+    m_languageName.clear();
+    setFoldRanges({}); // from the new source
+    if (!language)
+        return false;
+    auto highlighter = std::make_unique<highlight::SyntaxHighlighter>(*language, [this] {
+        // On the worker's thread: ask the UI thread to collect, once at a time.
+        if (!m_highlightPosted.exchange(true))
+            QMetaObject::invokeMethod(this, [this] { highlightsReady(); }, Qt::QueuedConnection);
+    });
+    if (!highlighter->ok()) {
+        qWarning("No syntax highlighting: %s", highlighter->error().c_str());
+        return false;
+    }
+    m_highlighter = std::move(highlighter);
+    m_languageName = languageName;
+    m_highlighter->setDocument(m_session.rope());
+    wantHighlights();
+    return true;
 }
 
 void EditView::highlightsReady()
@@ -188,7 +207,12 @@ void EditView::wantHighlights()
 
 #else
 
-void EditView::setFileName(const QString &) {}
+void EditView::setFileName(const QString &fileName)
+{
+    m_fileName = fileName;
+    submitIndentFolds();
+}
+bool EditView::updateLanguage() { return false; }
 void EditView::highlightsReady() {}
 void EditView::wantHighlights() {}
 
@@ -201,6 +225,10 @@ void EditView::submitIndentFolds()
 {
     if (m_highlighter)
         return;
+    if (m_session.rope().size() > kSyntaxLimitBytes) {
+        ++m_foldVersion; // whatever the worker is on is not wanted
+        return;
+    }
     if (!m_foldWorker) {
         m_foldWorker = std::make_unique<LatestWorker<FoldInput, FoldResult>>(
             [](const FoldInput &in) { return FoldResult{in.version, foldsByIndentation(in.text, in.tabWidth)}; },
@@ -270,6 +298,13 @@ void EditView::submitChanges()
 {
     if (!m_hasBase || !m_changeWorker)
         return;
+    if (m_session.rope().size() > kMarksLimitBytes) {
+        ++m_changeVersion; // an answer for the text as it was is not wanted
+        m_runs.clear();
+        m_deletions.clear();
+        viewport()->update();
+        return;
+    }
     m_changeWorker->submit(ChangeInput{m_session.rope(), m_base, m_baseId, ++m_changeVersion});
 }
 
@@ -355,8 +390,10 @@ void EditView::noteChange(const TextChange &change)
     const size_t first = rope.lineOfOffset(std::min(change.offset, rope.size()));
     const size_t last = rope.lineOfOffset(std::min(change.offset + change.newLength, rope.size()));
     for (size_t line = first; line <= last; ++line) {
-        const std::string text = rope.substr(rope.lineStart(line), rope.lineEnd(line) - rope.lineStart(line));
-        m_pendingLongest = std::max(m_pendingLongest, cell::lineColumns(text, tabWidth()));
+        const size_t bytes = rope.lineEnd(line) - rope.lineStart(line);
+        // Measuring a line of megabytes on every keystroke is what makes typing in it
+        // slow. Its length in bytes is close enough for the scroll range, which only grows.
+        m_pendingLongest = std::max(m_pendingLongest, bytes > kLongLineBytes ? bytes : cell::lineColumnsOf(rope, line, tabWidth()));
     }
 }
 
@@ -374,7 +411,8 @@ void EditView::setPlainText(const QString &text)
     m_syncing = false;
     m_highlights.clear();
 #ifdef PANIC_HAVE_TREE_SITTER
-    if (m_highlighter) {
+    // A new text may be too large to parse, or small enough to parse again.
+    if (!updateLanguage() && m_highlighter) {
         m_highlighter->setDocument(m_session.rope());
         wantHighlights();
     }

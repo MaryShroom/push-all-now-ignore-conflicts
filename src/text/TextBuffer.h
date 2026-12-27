@@ -56,6 +56,9 @@ public:
     std::string text(size_t offset, size_t length) const { return m_rope.substr(offset, length); }
     // Text of a line without its '\n'.
     std::string lineText(size_t line) const;
+    // The first `maxBytes` of the line (it may end inside a character), for
+    // reading the indentation of a line that may be very long.
+    std::string linePrefix(size_t line, size_t maxBytes) const;
 
     // Increases on every change, including undo and redo. Handy as a cache key.
     uint64_t revision() const { return m_revision; }

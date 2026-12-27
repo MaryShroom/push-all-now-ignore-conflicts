@@ -27,7 +27,8 @@ Optional track, not decided yet. Does not block Stages 2 to 6. Weigh it against:
 - [x] Git change marks in the gutter (added, modified, removed lines against HEAD; computed off the UI thread)
 - [x] Folding: arrows in the gutter, "…" label, C/C++ by syntax, other text by indentation (Ctrl+Shift+[ and ])
 - [x] Soft wrap (View > Word Wrap, Alt+Z; remembered; words stay whole; Up/Down and clicks work by row; off above 16 MB)
-- [ ] Huge files, very long lines (wrap past 16 MB, a line of many MB; Home/End by row, wrap indentation)
+- [x] Huge files, very long lines (files to 128 MB; lines of tens of MB; colors/folds up to 16 MB, change marks up to 32 MB; wrap up to 256 MB and 2M-cell lines)
+- [ ] Later polish: Home/End by visual row, wrap indentation, exact per-keystroke cost in multi-MB lines
 - [x] Swap `CodeEditor` for the custom widget (`ViewEditor`; `PANIC_EDITOR=plain` brings the old one back until it is deleted)
 
 ## Stage 2: Repo status
