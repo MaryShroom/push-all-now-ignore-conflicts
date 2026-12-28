@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=PANIC
+GenericName=Code Editor
+Comment=A small, CPU-light IDE with a graphical git UI
+Exec=panic %F
+Icon=panic
+Terminal=false
+Categories=Development;IDE;TextEditor;
+StartupWMClass=panic

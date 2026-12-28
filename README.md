@@ -9,12 +9,12 @@ See [TODO.md](TODO.md) for the plan.
 Ubuntu 24.04
 ``` bash
 sudo apt update
-sudo apt install build-essential libgl1-mesa-dev qt6-base-dev
+sudo apt install build-essential libgl1-mesa-dev qt6-base-dev qt6-wayland
 ```
 
 Arch
 ``` bash
-sudo pacman -Syu base-devel cmake qt6-base
+sudo pacman -Syu base-devel cmake qt6-base qt6-wayland
 ```
 
 # Build
@@ -24,6 +24,12 @@ cmake -S . -B build -G Ninja
 cmake --build build
 ./build/panic
 ``` 
+
+### Wayland
+
+PANIC runs natively on Wayland when Qt's Wayland plugin (`qt6-wayland`) is installed, and on X11/XWayland otherwise. Qt picks Wayland by itself inside a Wayland session. To force one: `QT_QPA_PLATFORM=wayland ./build/panic` or `QT_QPA_PLATFORM=xcb ./build/panic`. Qt 6.4 (Ubuntu 24.04) only scales by whole numbers on Wayland; fractional scaling needs Qt 6.5 or later.
+
+`sudo cmake --install build` installs the binaries, `panic.desktop` and the icon. Wayland compositors need the desktop file to show the icon and group windows.
 
 ### Syntax highlighting
 

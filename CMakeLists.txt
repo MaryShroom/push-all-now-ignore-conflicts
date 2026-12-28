@@ -171,6 +171,11 @@ target_link_libraries(panic PRIVATE
     Qt6::Widgets
 )
 
+include(GNUInstallDirs)
+install(TARGETS panic panic-askpass RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(FILES data/panic.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+install(FILES data/panic.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
+
 if(MSVC)
     target_compile_options(panic_editor PRIVATE /W4)
     target_compile_options(panic_text PRIVATE /W4)
