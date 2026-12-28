@@ -154,6 +154,7 @@ private:
     struct TokenStyle {
         QColor color;
         bool italic = false;
+        bool bold = false;
     };
     std::array<TokenStyle, size_t(highlight::Token::Count)> m_theme;
     highlight::HighlightMap m_highlights;

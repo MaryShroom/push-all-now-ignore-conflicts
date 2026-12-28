@@ -188,6 +188,13 @@ private slots:
         QCOMPARE(tokenForCapture("function.builtin"), Token::Function);
         QCOMPARE(tokenForCapture("string.escape"), Token::Escape);
         QCOMPARE(tokenForCapture("string"), Token::String);
+        QCOMPARE(tokenForCapture("text.title"), Token::Heading);
+        QCOMPARE(tokenForCapture("text.emphasis"), Token::Emphasis);
+        QCOMPARE(tokenForCapture("text.strong"), Token::Strong);
+        QCOMPARE(tokenForCapture("text.uri"), Token::Link);
+        QCOMPARE(tokenForCapture("text.reference"), Token::Link);
+        QCOMPARE(tokenForCapture("text.literal"), Token::String);
+        QCOMPARE(tokenForCapture("text"), Token::None);
         QCOMPARE(tokenForCapture("variable"), Token::None);
         QCOMPARE(tokenForCapture("variable.builtin"), Token::Keyword);
         QCOMPARE(tokenForCapture("punctuation.delimiter"), Token::None);
@@ -203,7 +210,14 @@ private slots:
         QCOMPARE(languageForFileName("main.cpp")->name, std::string("cpp"));
         QCOMPARE(languageForFileName("UTIL.HPP")->name, std::string("cpp"));
         QCOMPARE(languageForFileName("x.h")->name, std::string("cpp"));
-        QVERIFY(!languageForFileName("README.md"));
+        QCOMPARE(languageForFileName("README.md")->name, std::string("markdown"));
+        QCOMPARE(languageForFileName("notes.MARKDOWN")->name, std::string("markdown"));
+        QCOMPARE(languageForFileName("CMakeLists.txt")->name, std::string("cmake"));
+        QCOMPARE(languageForFileName("cmakelists.TXT")->name, std::string("cmake"));
+        QCOMPARE(languageForFileName("Qt.cmake")->name, std::string("cmake"));
+        QVERIFY(!languageForFileName("notes.txt"));
+        QVERIFY(!languageForFileName("CMakeCache.txt"));
+        QVERIFY(!languageForFileName("md"));
         QVERIFY(!languageForFileName("Makefile"));
         QVERIFY(!languageForFileName(""));
         QVERIFY(languageByName("cpp"));
@@ -212,7 +226,7 @@ private slots:
 
     void everyQueryLoads()
     {
-        for (const char *name : {"c", "cpp"}) {
+        for (const char *name : {"c", "cpp", "cmake", "markdown"}) {
             Waiter waiter;
             SyntaxHighlighter highlighter(*languageByName(name), waiter.notify());
             QVERIFY2(highlighter.ok(), highlighter.error().c_str());
@@ -303,6 +317,170 @@ private slots:
         QCOMPARE(tokenOf(text, map, "nullptr"), Token::Constant);
         QCOMPARE(tokenOf(text, map, "throw"), Token::Keyword);
         QCOMPARE(tokenOf(text, map, "this_is_not"), Token::None);
+    }
+
+    void cmakeIsColored()
+    {
+        const std::string text =
+            "# build it\n"
+            "cmake_minimum_required(VERSION 3.18)\n"
+            "project(PANIC VERSION 0.1.0 LANGUAGES CXX)\n"
+            "set(NAME \"panic ${VERSION}\\n\")\n"
+            "if(NOT WIN32 AND EXISTS ${ROOT}/x)\n"
+            "  target_link_libraries(app PRIVATE Qt6::Widgets)\n"
+            "elseif(ON)\n"
+            "else()\n"
+            "endif()\n"
+            "foreach(item IN LISTS names)\n"
+            "  message(STATUS 42)\n"
+            "endforeach()\n"
+            "function(helper arg)\n"
+            "  return()\n"
+            "endfunction()\n"
+            "#[[ block\ncomment ]]\n";
+        Waiter waiter;
+        SyntaxHighlighter highlighter(*languageByName("cmake"), waiter.notify());
+        QVERIFY2(highlighter.ok(), highlighter.error().c_str());
+        HighlightMap map;
+        highlighter.setDocument(Rope(text));
+        highlighter.setRange(0, text.size());
+        QVERIFY(waiter.settle(highlighter, map));
+        QCOMPARE(tokenOf(text, map, "# build"), Token::Comment);
+        QCOMPARE(tokenOf(text, map, "cmake_minimum_required"), Token::Function);
+        QCOMPARE(tokenOf(text, map, "VERSION 3.18"), Token::Constant);
+        QCOMPARE(tokenOf(text, map, "3.18"), Token::Number);
+        QCOMPARE(tokenOf(text, map, "PANIC"), Token::Constant);
+        QCOMPARE(tokenOf(text, map, "\"panic"), Token::String);
+        QCOMPARE(tokenOf(text, map, "VERSION}"), Token::Property); // the name inside ${}
+        QCOMPARE(tokenOf(text, map, "\\n"), Token::Escape);
+        QCOMPARE(tokenOf(text, map, "if("), Token::Keyword);
+        QCOMPARE(tokenOf(text, map, "NOT"), Token::Operator);
+        QCOMPARE(tokenOf(text, map, "EXISTS"), Token::Operator);
+        QCOMPARE(tokenOf(text, map, "ROOT"), Token::Property);
+        QCOMPARE(tokenOf(text, map, "PRIVATE"), Token::Constant);
+        QCOMPARE(tokenOf(text, map, "elseif"), Token::Keyword);
+        QCOMPARE(tokenOf(text, map, "ON)"), Token::Constant);
+        QCOMPARE(tokenOf(text, map, "else()"), Token::Keyword);
+        QCOMPARE(tokenOf(text, map, "endif"), Token::Keyword);
+        QCOMPARE(tokenOf(text, map, "foreach"), Token::Keyword);
+        QCOMPARE(tokenOf(text, map, "42"), Token::Number);
+        QCOMPARE(tokenOf(text, map, "function(helper"), Token::Keyword);
+        QCOMPARE(tokenOf(text, map, "helper"), Token::Function);
+        QCOMPARE(tokenOf(text, map, "return"), Token::Keyword);
+        QCOMPARE(tokenOf(text, map, "#[[ block"), Token::Comment);
+        QCOMPARE(tokenOf(text, map, "comment ]]"), Token::Comment);
+        QCOMPARE(tokenOf(text, map, "names"), Token::None); // a plain word
+    }
+
+    void markdownBlocksAreColored()
+    {
+        const std::string text =
+            "# Title here\n"
+            "\n"
+            "- item one\n"
+            "1. numbered\n"
+            "> quoted words\n"
+            "\n"
+            "```cpp\n"
+            "int code = 1;\n"
+            "```\n"
+            "\n"
+            "---\n"
+            "\n"
+            "Plain paragraph.\n";
+        const auto spans = highlightFresh(*languageByName("markdown"), Rope(text));
+        HighlightMap map;
+        map.set(0, text.size(), spans);
+        QCOMPARE(tokenOf(text, map, "#"), Token::Keyword);
+        QCOMPARE(tokenOf(text, map, "Title"), Token::Heading);
+        QCOMPARE(tokenOf(text, map, "here"), Token::Heading);
+        QCOMPARE(tokenOf(text, map, "- item"), Token::Keyword);
+        QCOMPARE(tokenOf(text, map, "item one"), Token::None);
+        QCOMPARE(tokenOf(text, map, "1."), Token::Keyword);
+        QCOMPARE(tokenOf(text, map, "> quoted"), Token::Keyword);
+        QCOMPARE(tokenOf(text, map, "quoted"), Token::None);
+        QCOMPARE(tokenOf(text, map, "```cpp"), Token::Keyword);
+        QCOMPARE(tokenOf(text, map, "cpp"), Token::Label);
+        QCOMPARE(tokenOf(text, map, "int code"), Token::String);
+        QCOMPARE(tokenOf(text, map, "---"), Token::Keyword);
+        QCOMPARE(tokenOf(text, map, "Plain"), Token::None);
+    }
+
+    void markdownInlineTextIsColored()
+    {
+        const std::string text =
+            "Some *slanted* and **heavy** words, `code here`, a [link text](https://example.com/x)\n"
+            "that goes on, \\* escaped and ![pic](a.png).\n"
+            "\n"
+            "## A *mixed* heading\n"
+            "\n"
+            "Underlined *title*\n"
+            "==================\n";
+        const auto spans = highlightFresh(*languageByName("markdown"), Rope(text));
+        HighlightMap map;
+        map.set(0, text.size(), spans);
+        QCOMPARE(tokenOf(text, map, "Some"), Token::None);
+        QCOMPARE(tokenOf(text, map, "slanted"), Token::Emphasis);
+        QCOMPARE(tokenOf(text, map, "heavy"), Token::Strong);
+        QCOMPARE(tokenOf(text, map, "code here"), Token::String);
+        QCOMPARE(tokenOf(text, map, "link text"), Token::Link);
+        QCOMPARE(tokenOf(text, map, "https"), Token::Link);
+        QCOMPARE(tokenOf(text, map, "words"), Token::None);
+        QCOMPARE(tokenOf(text, map, "\\*"), Token::Escape);
+        QCOMPARE(tokenOf(text, map, "a.png"), Token::Link);
+        QCOMPARE(tokenOf(text, map, "A *mixed"), Token::Heading);
+        QCOMPARE(tokenOf(text, map, "mixed"), Token::Emphasis);
+        QCOMPARE(tokenOf(text, map, "heading"), Token::Heading);
+        QCOMPARE(tokenOf(text, map, "Underlined"), Token::Heading);
+        QCOMPARE(tokenOf(text, map, "title"), Token::Emphasis);
+    }
+
+    void markdownColorsOnlyTheVisibleParagraphsAndKeepsOffsetsInUnicode()
+    {
+        // Two paragraphs; only the second is asked for. Multi-byte text before
+        // it must not shift the colors.
+        const std::string text = "caf\xc3\xa9 *one*\n\nna\xc3\xafve **two** `three`\n";
+        const size_t second = text.find("na");
+        Waiter waiter;
+        SyntaxHighlighter highlighter(*languageByName("markdown"), waiter.notify());
+        HighlightMap map;
+        highlighter.setDocument(Rope(text));
+        highlighter.setRange(second, text.size());
+        QVERIFY(waiter.settle(highlighter, map));
+        QCOMPARE(tokenOf(text, map, "one"), Token::None); // outside the range
+        QCOMPARE(tokenOf(text, map, "two"), Token::Strong);
+        QCOMPARE(tokenOf(text, map, "three"), Token::String);
+    }
+
+    void markdownEditsMatchAFreshParse()
+    {
+        std::string text = "# Head\n\nsome *text* here\n\n- a\n- b\n";
+        Waiter waiter;
+        SyntaxHighlighter highlighter(*languageByName("markdown"), waiter.notify());
+        HighlightMap map;
+        highlighter.setDocument(Rope(text));
+        highlighter.setRange(0, text.size());
+        QVERIFY(waiter.settle(highlighter, map));
+        // Type "**" before "text": the emphasis becomes something else.
+        Rope rope(text);
+        const size_t at = text.find("text");
+        text.insert(at, "**");
+        highlighter.setDocument(Rope(text)); // the simple path: a new document
+        highlighter.setRange(0, text.size());
+        QVERIFY(waiter.settle(highlighter, map));
+        QCOMPARE(map.spans(), highlightFresh(*languageByName("markdown"), Rope(text)));
+    }
+
+    void aHugeMarkdownParagraphIsLeftPlainButBlocksStillColor()
+    {
+        std::string text = "# Head\n\n*";
+        text.append(200 * 1024, 'x');
+        text += "*\n";
+        const auto spans = highlightFresh(*languageByName("markdown"), Rope(text));
+        HighlightMap map;
+        map.set(0, text.size(), spans);
+        QCOMPARE(tokenOf(text, map, "Head"), Token::Heading);
+        QCOMPARE(tokenAt(map, text.find('x')), Token::None); // too long for the inline pass
     }
 
     void onlyTheRangeIsColored()

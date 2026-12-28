@@ -37,7 +37,7 @@ PANIC runs natively on Wayland when Qt's Wayland plugin (`qt6-wayland`) is insta
 
 ### Syntax highlighting
 
-Highlighting uses tree-sitter. Its sources and the grammars are downloaded from GitHub the first time CMake configures (needs `git` and a network; about 80 MB and a minute or two, once), at the versions pinned in `cmake/TreeSitter.cmake`. Offline, point `FETCHCONTENT_SOURCE_DIR_TREE_SITTER`, `..._TREE_SITTER_C` and `..._TREE_SITTER_CPP` at checkouts, or configure with `-DPANIC_TREE_SITTER=OFF` to build without highlighting.
+Highlighting uses tree-sitter, for C, C++, CMake (`CMakeLists.txt`, `*.cmake`) and Markdown (`*.md`). Its sources and the grammars are downloaded from GitHub the first time CMake configures (needs `git` and a network; about 90 MB and a minute or two, once), at the versions pinned in `cmake/TreeSitter.cmake`. Offline, point `FETCHCONTENT_SOURCE_DIR_TREE_SITTER`, `..._TREE_SITTER_C`, `..._TREE_SITTER_CPP`, `..._TREE_SITTER_CMAKE` and `..._TREE_SITTER_MARKDOWN` at checkouts, or configure with `-DPANIC_TREE_SITTER=OFF` to build without highlighting.
 
 ## Tests
 

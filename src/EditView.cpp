@@ -53,8 +53,8 @@ EditView::EditView(QWidget *parent) : TextView(parent)
         m_highlights.spansIn(from, to, spans);
         for (const highlight::Span &span : spans) {
             const TokenStyle &style = m_theme[size_t(span.token)];
-            if (style.color.isValid() || style.italic)
-                out.push_back(ColorSpan{span.start, span.end, style.color, style.italic, false});
+            if (style.color.isValid() || style.italic || style.bold)
+                out.push_back(ColorSpan{span.start, span.end, style.color, style.italic, style.bold});
         }
     });
     connect(verticalScrollBar(), &QScrollBar::valueChanged, this, [this] { wantHighlights(); });
@@ -81,8 +81,8 @@ void EditView::buildTheme()
 {
     using highlight::Token;
     const bool dark = palette().color(QPalette::Base).lightness() < 128;
-    auto set = [&](Token token, const char *light, const char *darkColor, bool italic = false) {
-        m_theme[size_t(token)] = TokenStyle{QColor(dark ? darkColor : light), italic};
+    auto set = [&](Token token, const char *light, const char *darkColor, bool italic = false, bool bold = false) {
+        m_theme[size_t(token)] = TokenStyle{QColor(dark ? darkColor : light), italic, bold};
     };
     // Close to GitHub's two themes.
     set(Token::Keyword, "#cf222e", "#ff7b72");
@@ -95,10 +95,15 @@ void EditView::buildTheme()
     set(Token::Constant, "#0550ae", "#79c0ff");
     set(Token::Preprocessor, "#cf222e", "#ff7b72");
     set(Token::Label, "#953800", "#ffa657");
+    set(Token::Heading, "#0550ae", "#79c0ff", false, true);
+    set(Token::Link, "#0969da", "#58a6ff");
     // Plain text: operators, properties, variables.
     m_theme[size_t(Token::None)] = TokenStyle{};
     m_theme[size_t(Token::Operator)] = TokenStyle{};
     m_theme[size_t(Token::Property)] = TokenStyle{};
+    // Emphasis keeps the text color and only changes the weight or slant.
+    m_theme[size_t(Token::Emphasis)] = TokenStyle{QColor(), true, false};
+    m_theme[size_t(Token::Strong)] = TokenStyle{QColor(), false, true};
     // Git's usual green, blue and red.
     m_markColors = {QColor(dark ? "#3fb950" : "#2da44e"), QColor(dark ? "#58a6ff" : "#0969da"),
                     QColor(dark ? "#f85149" : "#cf222e")};

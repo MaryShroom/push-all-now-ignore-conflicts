@@ -1,8 +1,8 @@
 # tree-sitter, for syntax highlighting. The library and the grammars are fetched
 # from GitHub when CMake configures (pinned tags), so nothing big lives in this
 # repository. To build offline, point FETCHCONTENT_SOURCE_DIR_TREE_SITTER,
-# FETCHCONTENT_SOURCE_DIR_TREE_SITTER_C and FETCHCONTENT_SOURCE_DIR_TREE_SITTER_CPP at
-# checkouts, or configure with -DPANIC_TREE_SITTER=OFF (no highlighting).
+# FETCHCONTENT_SOURCE_DIR_TREE_SITTER_C, ..._TREE_SITTER_CPP, ..._TREE_SITTER_CMAKE and
+# ..._TREE_SITTER_MARKDOWN at checkouts, or configure with -DPANIC_TREE_SITTER=OFF (no highlighting).
 option(PANIC_TREE_SITTER "Syntax highlighting with tree-sitter" ON)
 
 if(NOT PANIC_TREE_SITTER)
@@ -16,7 +16,9 @@ include(FetchContent)
 foreach(dep IN ITEMS
         "tree_sitter|https://github.com/tree-sitter/tree-sitter.git|v0.25.10"
         "tree_sitter_c|https://github.com/tree-sitter/tree-sitter-c.git|v0.24.1"
-        "tree_sitter_cpp|https://github.com/tree-sitter/tree-sitter-cpp.git|v0.23.4")
+        "tree_sitter_cpp|https://github.com/tree-sitter/tree-sitter-cpp.git|v0.23.4"
+        "tree_sitter_cmake|https://github.com/uyha/tree-sitter-cmake.git|v0.7.6"
+        "tree_sitter_markdown|https://github.com/tree-sitter-grammars/tree-sitter-markdown.git|v0.5.4")
     string(REPLACE "|" ";" dep "${dep}")
     list(GET dep 0 dep_name)
     list(GET dep 1 dep_url)
@@ -27,7 +29,7 @@ foreach(dep IN ITEMS
         GIT_SHALLOW TRUE
         SOURCE_SUBDIR not-a-cmake-project)
 endforeach()
-FetchContent_MakeAvailable(tree_sitter tree_sitter_c tree_sitter_cpp)
+FetchContent_MakeAvailable(tree_sitter tree_sitter_c tree_sitter_cpp tree_sitter_cmake tree_sitter_markdown)
 
 # Plain C, built quietly: this is not our code.
 function(panic_c_library name)
@@ -49,6 +51,22 @@ panic_c_library(panic_ts_cpp
     ${tree_sitter_cpp_SOURCE_DIR}/src/parser.c
     ${tree_sitter_cpp_SOURCE_DIR}/src/scanner.c)
 target_include_directories(panic_ts_cpp PRIVATE ${tree_sitter_cpp_SOURCE_DIR}/src)
+
+panic_c_library(panic_ts_cmake
+    ${tree_sitter_cmake_SOURCE_DIR}/src/parser.c
+    ${tree_sitter_cmake_SOURCE_DIR}/src/scanner.c)
+target_include_directories(panic_ts_cmake PRIVATE ${tree_sitter_cmake_SOURCE_DIR}/src)
+
+# Markdown is two grammars: one for the blocks (headings, lists, fences) and one
+# for the text inside them (emphasis, code spans, links).
+panic_c_library(panic_ts_markdown
+    ${tree_sitter_markdown_SOURCE_DIR}/tree-sitter-markdown/src/parser.c
+    ${tree_sitter_markdown_SOURCE_DIR}/tree-sitter-markdown/src/scanner.c
+    ${tree_sitter_markdown_SOURCE_DIR}/tree-sitter-markdown-inline/src/parser.c
+    ${tree_sitter_markdown_SOURCE_DIR}/tree-sitter-markdown-inline/src/scanner.c)
+target_include_directories(panic_ts_markdown PRIVATE
+    ${tree_sitter_markdown_SOURCE_DIR}/tree-sitter-markdown/src
+    ${tree_sitter_markdown_SOURCE_DIR}/tree-sitter-markdown-inline/src)
 
 # Turns a query file into a C++ string, so it needs no file at run time.
 function(panic_embed_text out symbol file)

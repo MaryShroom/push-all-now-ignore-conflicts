@@ -32,6 +32,19 @@ Token tokenForCapture(std::string_view name)
         return Token::Property;
     if (head == "label")
         return Token::Label;
+    if (head == "text" || head == "markup") {
+        if (rest == "title" || rest == "heading")
+            return Token::Heading;
+        if (rest == "emphasis" || rest == "italic")
+            return Token::Emphasis;
+        if (rest == "strong" || rest == "bold")
+            return Token::Strong;
+        if (rest == "uri" || rest == "reference" || rest == "link")
+            return Token::Link;
+        if (rest == "literal" || rest == "raw")
+            return Token::String;
+        return Token::None;
+    }
     if (head == "variable" && rest == "builtin")
         return Token::Keyword;
     return Token::None;

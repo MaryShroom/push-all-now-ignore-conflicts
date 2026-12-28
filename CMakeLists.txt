@@ -60,14 +60,20 @@ if(PANIC_TREE_SITTER)
     panic_embed_text(${panic_generated}/query_c_common.cpp c_common ${CMAKE_CURRENT_SOURCE_DIR}/src/highlight/queries/c_common.scm)
     panic_embed_text(${panic_generated}/query_c_only.cpp c_only ${CMAKE_CURRENT_SOURCE_DIR}/src/highlight/queries/c_only.scm)
     panic_embed_text(${panic_generated}/query_cpp_extra.cpp cpp_extra ${CMAKE_CURRENT_SOURCE_DIR}/src/highlight/queries/cpp_extra.scm)
+    panic_embed_text(${panic_generated}/query_cmake.cpp cmake_highlights ${CMAKE_CURRENT_SOURCE_DIR}/src/highlight/queries/cmake.scm)
+    panic_embed_text(${panic_generated}/query_markdown_blocks.cpp markdown_blocks ${CMAKE_CURRENT_SOURCE_DIR}/src/highlight/queries/markdown_blocks.scm)
+    panic_embed_text(${panic_generated}/query_markdown_inline.cpp markdown_inline ${CMAKE_CURRENT_SOURCE_DIR}/src/highlight/queries/markdown_inline.scm)
     target_sources(panic_highlight PRIVATE
         src/highlight/SyntaxHighlighter.cpp
         src/highlight/SyntaxHighlighter.h
         ${panic_generated}/query_c_common.cpp
         ${panic_generated}/query_c_only.cpp
         ${panic_generated}/query_cpp_extra.cpp
+        ${panic_generated}/query_cmake.cpp
+        ${panic_generated}/query_markdown_blocks.cpp
+        ${panic_generated}/query_markdown_inline.cpp
     )
-    target_link_libraries(panic_highlight PUBLIC panic_ts_runtime panic_ts_c panic_ts_cpp)
+    target_link_libraries(panic_highlight PUBLIC panic_ts_runtime panic_ts_c panic_ts_cpp panic_ts_cmake panic_ts_markdown)
     target_compile_definitions(panic_highlight PUBLIC PANIC_HAVE_TREE_SITTER)
 endif()
 if(MSVC)

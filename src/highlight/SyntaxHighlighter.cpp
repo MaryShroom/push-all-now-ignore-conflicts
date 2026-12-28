@@ -259,14 +259,12 @@ std::vector<Span> flatten(std::vector<Capture> &captures, size_t from, size_t to
     return out;
 }
 
-std::vector<Span> highlightRange(const Query &query, TSTree *tree, const Rope &rope, size_t from, size_t to)
+void collectCaptures(const Query &query, TSNode root, const Rope &rope, size_t from, size_t to, uint32_t patternBase,
+                     std::vector<Capture> &captures)
 {
-    if (!tree || to <= from)
-        return {};
-    std::vector<Capture> captures;
     TSQueryCursor *cursor = ts_query_cursor_new();
     ts_query_cursor_set_byte_range(cursor, uint32_t(from), uint32_t(to));
-    ts_query_cursor_exec(cursor, query.query, ts_tree_root_node(tree));
+    ts_query_cursor_exec(cursor, query.query, root);
     TSQueryMatch match;
     while (ts_query_cursor_next_match(cursor, &match)) {
         if (!predicatesHold(query, rope, match))
@@ -274,10 +272,68 @@ std::vector<Span> highlightRange(const Query &query, TSTree *tree, const Rope &r
         for (uint16_t i = 0; i < match.capture_count; ++i) {
             const TSQueryCapture &capture = match.captures[i];
             captures.push_back(Capture{ts_node_start_byte(capture.node), ts_node_end_byte(capture.node),
-                                       match.pattern_index, query.tokens[capture.index]});
+                                       patternBase + match.pattern_index, query.tokens[capture.index]});
         }
     }
     ts_query_cursor_delete(cursor);
+}
+
+// A second language inside the first (Markdown's paragraphs). Its parser reads
+// only the text of one `inline` node at a time.
+struct Injection {
+    TSParser *parser = nullptr;
+    const Query *query = nullptr;
+};
+
+// Longer than this and the inline text is left plain: parsing it on every
+// repaint of a huge one-line paragraph is not worth the colors.
+constexpr size_t kLongestInjected = 128 * 1024;
+
+void collectInjected(const Injection &injection, TSTree *tree, const Rope &rope, size_t from, size_t to,
+                     uint32_t patternBase, std::vector<Capture> &captures)
+{
+    TSTreeCursor cursor = ts_tree_cursor_new(ts_tree_root_node(tree));
+    for (;;) {
+        const TSNode node = ts_tree_cursor_current_node(&cursor);
+        const size_t start = ts_node_start_byte(node);
+        const size_t end = ts_node_end_byte(node);
+        const bool outside = end <= from || start >= to;
+        bool skipChildren = outside;
+        if (!outside && std::strcmp(ts_node_type(node), "inline") == 0) {
+            skipChildren = true;
+            if (end - start <= kLongestInjected) {
+                const TSRange range{ts_node_start_point(node), ts_node_end_point(node), uint32_t(start), uint32_t(end)};
+                ts_parser_set_included_ranges(injection.parser, &range, 1);
+                ReadContext context{&rope};
+                TSInput input{&context, readRope, TSInputEncodingUTF8, nullptr};
+                if (TSTree *inner = ts_parser_parse(injection.parser, nullptr, input)) {
+                    collectCaptures(*injection.query, ts_tree_root_node(inner), rope, std::max(from, start),
+                                    std::min(to, end), patternBase, captures);
+                    ts_tree_delete(inner);
+                }
+            }
+        }
+        if (!skipChildren && ts_tree_cursor_goto_first_child(&cursor))
+            continue;
+        while (!ts_tree_cursor_goto_next_sibling(&cursor)) {
+            if (!ts_tree_cursor_goto_parent(&cursor)) {
+                ts_tree_cursor_delete(&cursor);
+                return;
+            }
+        }
+    }
+}
+
+std::vector<Span> highlightRange(const Query &query, const Injection *injection, TSTree *tree, const Rope &rope,
+                                 size_t from, size_t to)
+{
+    if (!tree || to <= from)
+        return {};
+    std::vector<Capture> captures;
+    collectCaptures(query, ts_tree_root_node(tree), rope, from, to, 0, captures);
+    // The injected language's patterns count as later ones, so they win.
+    if (injection)
+        collectInjected(*injection, tree, rope, from, to, ts_query_pattern_count(query.query), captures);
     return flatten(captures, from, to);
 }
 
@@ -384,6 +440,15 @@ SyntaxHighlighter::SyntaxHighlighter(const Language &language, Notify notify)
         if (m_error.empty()) {
             Query query;
             loadQuery(language.grammar(), language.query, query, m_error);
+            if (m_error.empty() && language.inlineGrammar) {
+                TSParser *inner = ts_parser_new();
+                if (!ts_parser_set_language(inner, language.inlineGrammar()))
+                    m_error = "the inline grammar does not fit this version of tree-sitter";
+                ts_parser_delete(inner);
+                Query inlineQuery;
+                if (m_error.empty())
+                    loadQuery(language.inlineGrammar(), language.inlineQuery, inlineQuery, m_error);
+            }
             if (!m_error.empty())
                 m_error = language.name + ": " + m_error;
         }
@@ -506,6 +571,14 @@ void SyntaxHighlighter::run()
     Query query;
     std::string ignored;
     loadQuery(m_language->grammar(), m_language->query, query, ignored);
+    Query injectedQuery;
+    Injection injection;
+    if (m_language->inlineGrammar) {
+        injection.parser = ts_parser_new();
+        ts_parser_set_language(injection.parser, m_language->inlineGrammar());
+        loadQuery(m_language->inlineGrammar(), m_language->inlineQuery, injectedQuery, ignored);
+        injection.query = &injectedQuery;
+    }
     TSTree *tree = nullptr;
     ParseProgress progress{&m_cancel};
 
@@ -566,7 +639,7 @@ void SyntaxHighlighter::run()
         result.revision = revision;
         result.rangeStart = rangeStart;
         result.rangeEnd = rangeEnd;
-        result.spans = highlightRange(query, tree, rope, rangeStart, rangeEnd);
+        result.spans = highlightRange(query, injection.parser ? &injection : nullptr, tree, rope, rangeStart, rangeEnd);
         if (needParse) {
             result.hasFolds = true;
             result.folds = foldsOf(tree, rope);
@@ -584,6 +657,8 @@ void SyntaxHighlighter::run()
     if (tree)
         ts_tree_delete(tree);
     ts_parser_delete(parser);
+    if (injection.parser)
+        ts_parser_delete(injection.parser);
 }
 
 } // namespace highlight

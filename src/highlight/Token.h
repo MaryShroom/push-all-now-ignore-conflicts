@@ -20,6 +20,10 @@ enum class Token : uint8_t {
     Preprocessor,
     Property,
     Label,
+    Heading,  // markup: a title
+    Emphasis, // markup: *italic*
+    Strong,   // markup: **bold**
+    Link,     // markup: addresses, link text and labels
     Count
 };
 
