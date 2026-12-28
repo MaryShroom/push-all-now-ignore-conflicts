@@ -10,6 +10,8 @@ extern "C" {
 const TSLanguage *tree_sitter_c(void);
 const TSLanguage *tree_sitter_cpp(void);
 const TSLanguage *tree_sitter_cmake(void);
+const TSLanguage *tree_sitter_python(void);
+const TSLanguage *tree_sitter_json(void);
 const TSLanguage *tree_sitter_markdown(void);
 const TSLanguage *tree_sitter_markdown_inline(void);
 }
@@ -19,6 +21,8 @@ extern const std::string_view c_common;
 extern const std::string_view c_only;
 extern const std::string_view cpp_extra;
 extern const std::string_view cmake_highlights;
+extern const std::string_view python_highlights;
+extern const std::string_view json_highlights;
 extern const std::string_view markdown_blocks;
 extern const std::string_view markdown_inline;
 }
@@ -46,6 +50,11 @@ const std::vector<Entry> &entries()
                         {".cpp", ".cc", ".cxx", ".c++", ".h", ".hh", ".hpp", ".hxx", ".h++", ".ipp", ".inl", ".tpp"}, {}});
         list.push_back({Language{"cmake", &tree_sitter_cmake, std::string(panic_queries::cmake_highlights), nullptr, {}},
                         {".cmake"}, {"cmakelists.txt"}});
+        list.push_back({Language{"python", &tree_sitter_python, std::string(panic_queries::python_highlights), nullptr, {}},
+                        {".py", ".pyi", ".pyw"}, {}});
+        // .jsonc and .code-workspace files may hold comments; the grammar reads them.
+        list.push_back({Language{"json", &tree_sitter_json, std::string(panic_queries::json_highlights), nullptr, {}},
+                        {".json", ".jsonc", ".geojson", ".webmanifest", ".code-workspace"}, {}});
         list.push_back({Language{"markdown", &tree_sitter_markdown, std::string(panic_queries::markdown_blocks),
                                  &tree_sitter_markdown_inline, std::string(panic_queries::markdown_inline)},
                         {".md", ".markdown", ".mdown", ".mkd"}, {}});

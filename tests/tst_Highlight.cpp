@@ -215,6 +215,10 @@ private slots:
         QCOMPARE(languageForFileName("CMakeLists.txt")->name, std::string("cmake"));
         QCOMPARE(languageForFileName("cmakelists.TXT")->name, std::string("cmake"));
         QCOMPARE(languageForFileName("Qt.cmake")->name, std::string("cmake"));
+        QCOMPARE(languageForFileName("tool.PY")->name, std::string("python"));
+        QCOMPARE(languageForFileName("types.pyi")->name, std::string("python"));
+        QCOMPARE(languageForFileName("package.json")->name, std::string("json"));
+        QCOMPARE(languageForFileName("settings.JSONC")->name, std::string("json"));
         QVERIFY(!languageForFileName("notes.txt"));
         QVERIFY(!languageForFileName("CMakeCache.txt"));
         QVERIFY(!languageForFileName("md"));
@@ -226,7 +230,7 @@ private slots:
 
     void everyQueryLoads()
     {
-        for (const char *name : {"c", "cpp", "cmake", "markdown"}) {
+        for (const char *name : {"c", "cpp", "cmake", "markdown", "python", "json"}) {
             Waiter waiter;
             SyntaxHighlighter highlighter(*languageByName(name), waiter.notify());
             QVERIFY2(highlighter.ok(), highlighter.error().c_str());
@@ -370,6 +374,82 @@ private slots:
         QCOMPARE(tokenOf(text, map, "#[[ block"), Token::Comment);
         QCOMPARE(tokenOf(text, map, "comment ]]"), Token::Comment);
         QCOMPARE(tokenOf(text, map, "names"), Token::None); // a plain word
+    }
+
+    void pythonIsColored()
+    {
+        const std::string text =
+            "import os\n"
+            "MAX = 10\n"
+            "@decorate\n"
+            "class Shape(Base):\n"
+            "    \"\"\"A shape.\"\"\"\n"
+            "    def area(self, n: int = 3) -> float:\n"
+            "        # note\n"
+            "        name = f\"{len(n)} {total} items\\n\"\n"
+            "        if n is not None and n > 2.5:\n"
+            "            return Shape.make(n)\n"
+            "        for x in range(n):\n"
+            "            print(x)\n";
+        const auto spans = highlightFresh(*languageByName("python"), Rope(text));
+        HighlightMap map;
+        map.set(0, text.size(), spans);
+        QCOMPARE(tokenOf(text, map, "import"), Token::Keyword);
+        QCOMPARE(tokenOf(text, map, "MAX"), Token::Constant);
+        QCOMPARE(tokenOf(text, map, "10"), Token::Number);
+        QCOMPARE(tokenOf(text, map, "@decorate"), Token::Function);
+        QCOMPARE(tokenOf(text, map, "decorate"), Token::Function);
+        QCOMPARE(tokenOf(text, map, "class"), Token::Keyword);
+        QCOMPARE(tokenOf(text, map, "Shape(Base"), Token::Type);
+        QCOMPARE(tokenOf(text, map, "Base"), Token::Type);
+        QCOMPARE(tokenOf(text, map, "A shape"), Token::Comment); // a docstring
+        QCOMPARE(tokenOf(text, map, "def"), Token::Keyword);
+        QCOMPARE(tokenOf(text, map, "area"), Token::Function);
+        QCOMPARE(tokenOf(text, map, "self"), Token::Keyword);
+        QCOMPARE(tokenOf(text, map, "int ="), Token::Type);
+        QCOMPARE(tokenOf(text, map, "float"), Token::Type);
+        QCOMPARE(tokenOf(text, map, "# note"), Token::Comment);
+        QCOMPARE(tokenOf(text, map, "f\"{"), Token::String);
+        QCOMPARE(tokenOf(text, map, "len"), Token::Function); // code inside the f-string
+        QCOMPARE(tokenOf(text, map, "total"), Token::None);
+        QCOMPARE(tokenOf(text, map, " items"), Token::String);
+        QCOMPARE(tokenOf(text, map, "\\n"), Token::Escape);
+        QCOMPARE(tokenOf(text, map, "is not"), Token::Operator);
+        QCOMPARE(tokenOf(text, map, "None"), Token::Constant);
+        QCOMPARE(tokenOf(text, map, "and"), Token::Operator);
+        QCOMPARE(tokenOf(text, map, "2.5"), Token::Number);
+        QCOMPARE(tokenOf(text, map, "return"), Token::Keyword);
+        QCOMPARE(tokenOf(text, map, "make"), Token::Function);
+        QCOMPARE(tokenOf(text, map, "range"), Token::Function);
+        QCOMPARE(tokenOf(text, map, "print"), Token::Function);
+        QCOMPARE(tokenOf(text, map, "for"), Token::Keyword);
+        QCOMPARE(tokenOf(text, map, "x in"), Token::None); // a plain variable
+    }
+
+    void jsonIsColored()
+    {
+        const std::string text =
+            "{\n"
+            "  // note\n"
+            "  \"name\": \"panic\\t\",\n"
+            "  \"count\": -12.5e3,\n"
+            "  \"ok\": true,\n"
+            "  \"none\": null,\n"
+            "  \"list\": [1, false]\n"
+            "}\n";
+        const auto spans = highlightFresh(*languageByName("json"), Rope(text));
+        HighlightMap map;
+        map.set(0, text.size(), spans);
+        QCOMPARE(tokenOf(text, map, "// note"), Token::Comment);
+        QCOMPARE(tokenOf(text, map, "\"name"), Token::Constant); // a key
+        QCOMPARE(tokenOf(text, map, "\"panic"), Token::String);  // a value
+        QCOMPARE(tokenOf(text, map, "\\t"), Token::Escape);
+        QCOMPARE(tokenOf(text, map, "-12"), Token::Number);
+        QCOMPARE(tokenOf(text, map, "true"), Token::Keyword);
+        QCOMPARE(tokenOf(text, map, "null,"), Token::Keyword);
+        QCOMPARE(tokenOf(text, map, "false"), Token::Keyword);
+        QCOMPARE(tokenOf(text, map, "1,"), Token::Number);
+        QCOMPARE(tokenOf(text, map, "{"), Token::None);
     }
 
     void markdownBlocksAreColored()

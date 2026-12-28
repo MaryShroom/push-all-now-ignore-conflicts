@@ -9,7 +9,7 @@ namespace highlight {
 
 // A language we can highlight: its tree-sitter grammar and its query.
 struct Language {
-    std::string name; // "c", "cpp", "cmake", "markdown"
+    std::string name; // "c", "cpp", "cmake", "markdown", "python", "json"
     const TSLanguage *(*grammar)();
     std::string query;
     // Markdown: the text of its paragraphs is a second language, parsed on its

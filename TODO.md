@@ -23,7 +23,7 @@ Optional track, not decided yet. Does not block Stages 2 to 6. Weigh it against:
 - [x] Custom read-only view: paint visible lines only, gutter, line coloring (can double as the Stage 3 diff viewer)
 - [x] Editing: cursor, selections ready for multi-cursor, undo/redo, clipboard
 - [x] IME (preedit) support
-- [x] Incremental highlighting (tree-sitter), parsed off the UI thread (C, C++, CMake and Markdown; more languages are a grammar and a query file each, see `cmake/TreeSitter.cmake` and `src/highlight/`). Markdown runs its inline grammar inside each paragraph (not for paragraphs over 128 KB). Not done: code inside Markdown fences, Markdown tables and front matter are only dimmed; Python and JSON are still to add
+- [x] Incremental highlighting (tree-sitter), parsed off the UI thread (C, C++, CMake, Markdown, Python and JSON; more languages are a grammar and a query file each, see `cmake/TreeSitter.cmake` and `src/highlight/`). Markdown runs its inline grammar inside each paragraph (not for paragraphs over 128 KB). Not done: code inside Markdown fences, Markdown tables and front matter are only dimmed
 - [x] Git change marks in the gutter (added, modified, removed lines against HEAD; computed off the UI thread)
 - [x] Folding: arrows in the gutter, "…" label, C/C++ by syntax, other text by indentation (Ctrl+Shift+[ and ])
 - [x] Soft wrap (View > Word Wrap, Alt+Z; remembered; words stay whole; Up/Down and clicks work by row; off above 16 MB)
