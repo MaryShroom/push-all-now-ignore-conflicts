@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+#include "Version.h"
 
 #include "Askpass.h"
 #include "BranchDialog.h"
@@ -114,6 +115,16 @@ MainWindow::MainWindow(QWidget *parent)
     createGitPanel();
     createHistoryDock();
     createTabActions();
+
+    QMenu *helpMenu = menuBar()->addMenu("&Help");
+    QAction *aboutAction = helpMenu->addAction("&About PANIC");
+    aboutAction->setObjectName("aboutAction");
+    connect(aboutAction, &QAction::triggered, this, [this] {
+        QMessageBox::about(this, "About PANIC",
+                           QStringLiteral("<b>PANIC</b> %1<br>Push All Now, Ignore Conflicts<br><br>"
+                                          "A small, CPU-light IDE with a graphical git UI.")
+                               .arg(QStringLiteral(PANIC_VERSION_FULL)));
+    });
 
     resizeDocks({m_filesDock, m_gitDock}, {240, 300}, Qt::Horizontal);
 

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.18)
-project(PANIC VERSION 0.0.1 LANGUAGES C CXX)
+project(PANIC VERSION 0.1.0 LANGUAGES C CXX)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE RelWithDebInfo)
@@ -162,7 +162,19 @@ add_executable(panic
     src/MainWindow.h
 )
 
-add_dependencies(panic panic-askpass)
+# Version.h holds the version from project() above plus the commit it was built
+# from. It is rewritten on every build but only touched when the text changes.
+add_custom_target(panic_version
+    COMMAND ${CMAKE_COMMAND}
+        -DSRC=${CMAKE_CURRENT_SOURCE_DIR}
+        -DOUT=${CMAKE_CURRENT_BINARY_DIR}/generated/Version.h
+        -DVERSION=${PROJECT_VERSION}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/GenerateVersion.cmake
+    BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/generated/Version.h
+    COMMENT "Generating Version.h"
+    VERBATIM)
+target_include_directories(panic PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
+add_dependencies(panic panic-askpass panic_version)
 target_link_libraries(panic PRIVATE
     panic_askpass
     panic_gitui
@@ -201,6 +213,15 @@ else()
     target_compile_options(panic_gitui PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_options(panic PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_options(panic_askpass PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+# `panic --version` must print the version and exit without opening a window.
+if(Qt6Test_FOUND)
+    enable_testing()
+    add_test(NAME panic_version COMMAND panic --version)
+    set_tests_properties(panic_version PROPERTIES
+        PASS_REGULAR_EXPRESSION "^PANIC ${PROJECT_VERSION}[^\n]*\n$"
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
 
 # Tests build with the app when Qt Test is installed. Run them with ctest.
