@@ -95,6 +95,9 @@ private:
     void startAskpass();
     void deleteBranch(const QString &name);
     void abortMerge();
+    // Asks what to do with each commit, then rebases the current branch onto `onto`.
+    void startRebase(const QString &onto);
+    void abortRebase();
     bool confirmDiscard(const QString &what, const QString &detail);
     void createTabActions();
 

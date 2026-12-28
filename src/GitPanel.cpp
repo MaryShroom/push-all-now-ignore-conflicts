@@ -78,6 +78,27 @@ GitPanel::GitPanel(QWidget *parent) : QWidget(parent)
     m_mergeBanner->setObjectName(QStringLiteral("mergeBanner"));
     m_mergeBanner->hide();
 
+    m_rebaseBanner = new QWidget(this);
+    auto *rebaseLayout = new QHBoxLayout(m_rebaseBanner);
+    rebaseLayout->setContentsMargins(6, 2, 4, 2);
+    m_rebaseText = new QLabel(m_rebaseBanner);
+    m_rebaseText->setWordWrap(true);
+    m_rebaseContinue = new QPushButton(QStringLiteral("Continue"), m_rebaseBanner);
+    auto *skipRebase = new QPushButton(QStringLiteral("Skip"), m_rebaseBanner);
+    skipRebase->setToolTip(QStringLiteral("Leave this commit out and go on"));
+    auto *abortRebase = new QPushButton(QStringLiteral("Abort rebase"), m_rebaseBanner);
+    connect(m_rebaseContinue, &QPushButton::clicked, this, [this] { emit continueRebaseRequested(); });
+    connect(skipRebase, &QPushButton::clicked, this, [this] { emit skipRebaseRequested(); });
+    connect(abortRebase, &QPushButton::clicked, this, [this] { emit abortRebaseRequested(); });
+    rebaseLayout->addWidget(m_rebaseText, 1);
+    rebaseLayout->addWidget(m_rebaseContinue);
+    rebaseLayout->addWidget(skipRebase);
+    rebaseLayout->addWidget(abortRebase);
+    m_rebaseBanner->setAttribute(Qt::WA_StyledBackground, true);
+    m_rebaseBanner->setStyleSheet(QStringLiteral("QWidget#rebaseBanner { background: rgba(217,154,58,70); }"));
+    m_rebaseBanner->setObjectName(QStringLiteral("rebaseBanner"));
+    m_rebaseBanner->hide();
+
     m_message = new QLabel(this);
     m_message->setAlignment(Qt::AlignCenter);
     m_message->setWordWrap(true);
@@ -196,6 +217,7 @@ GitPanel::GitPanel(QWidget *parent) : QWidget(parent)
     layout->setSpacing(0);
     layout->addWidget(m_branch);
     layout->addWidget(m_mergeBanner);
+    layout->addWidget(m_rebaseBanner);
     layout->addWidget(m_sync);
     layout->addWidget(m_buttons);
     layout->addWidget(m_message, 1);
@@ -351,7 +373,7 @@ void GitPanel::updateSync()
     m_fetchButton->setEnabled(!busy);
 
     m_pullButton->setText(b.behind ? QStringLiteral("Pull \u2193%1").arg(b.behind) : QStringLiteral("Pull"));
-    m_pullButton->setEnabled(!busy && hasUpstream && !m_shown->merging);
+    m_pullButton->setEnabled(!busy && hasUpstream && !m_shown->merging && !m_shown->rebase.active);
     m_pullButton->setToolTip(!hasUpstream ? QStringLiteral("This branch does not track a remote branch yet: push it first")
                                           : QStringLiteral("Fetch, then bring %1 into this branch").arg(b.upstream));
 
@@ -378,6 +400,7 @@ void GitPanel::showMessage(const QString &text)
     m_branch->setText(QString());
     m_branch->hide();
     m_mergeBanner->hide();
+    m_rebaseBanner->hide();
     m_sync->hide();
     m_message->setText(text);
     m_tree->clear();
@@ -421,6 +444,18 @@ void GitPanel::showStatus(const GitStatus &status)
                              ? QStringLiteral("Merge in progress: %1 file(s) with conflicts").arg(conflicts)
                              : QStringLiteral("Merge in progress: commit to finish it"));
     m_mergeBanner->setVisible(status.merging);
+    if (status.rebase.active) {
+        QString where = QStringLiteral("Rebase in progress");
+        if (!status.rebase.branch.isEmpty())
+            where = QStringLiteral("Rebasing %1").arg(status.rebase.branch);
+        if (status.rebase.total > 0)
+            where += QStringLiteral(": commit %1 of %2").arg(status.rebase.step).arg(status.rebase.total);
+        m_rebaseText->setText(conflicts > 0
+                                  ? where + QStringLiteral(" stopped. %1 file(s) with conflicts: fix them and stage them, then Continue.").arg(conflicts)
+                                  : where + QStringLiteral(" is ready to continue."));
+    }
+    m_rebaseContinue->setEnabled(conflicts == 0);
+    m_rebaseBanner->setVisible(status.rebase.active);
     updateSync();
 
     if (status.entries.isEmpty()) {

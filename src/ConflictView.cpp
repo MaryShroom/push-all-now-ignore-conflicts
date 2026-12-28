@@ -179,26 +179,30 @@ void ConflictView::reload()
 void ConflictView::showWhole(const QString &why)
 {
     QString what;
+    const QString them = m_rebasing ? QStringLiteral("your commit being replayed")
+                                    : QStringLiteral("the branch you are merging");
+    const QString us = m_rebasing ? QStringLiteral("the branch you are rebasing onto") : QStringLiteral("you");
     switch (m_kind) {
     case GitConflictKind::DeletedByUs:
-        what = QStringLiteral("You deleted this file, and the branch you are merging changed it.");
+        what = QStringLiteral("%1 deleted this file, and %2 changed it.").arg(us, them);
         break;
     case GitConflictKind::DeletedByThem:
-        what = QStringLiteral("You changed this file, and the branch you are merging deleted it.");
+        what = QStringLiteral("%1 changed this file, and %2 deleted it.").arg(us, them);
         break;
     case GitConflictKind::AddedByUs:
-        what = QStringLiteral("Only your branch has this file.");
+        what = QStringLiteral("Only %1 has this file.").arg(m_rebasing ? us : QStringLiteral("your branch"));
         break;
     case GitConflictKind::AddedByThem:
-        what = QStringLiteral("Only the branch you are merging has this file.");
+        what = QStringLiteral("Only %1 has this file.").arg(them);
         break;
     case GitConflictKind::BothDeleted:
-        what = QStringLiteral("Both branches deleted this file.");
+        what = QStringLiteral("Both sides deleted this file.");
         break;
     default:
         what = why;
         break;
     }
+    what.replace(0, 1, what.at(0).toUpper());
     m_wholeText->setText(what + QStringLiteral("\n\nWhich should be kept?"));
     auto describe = [&](GitConflictSide side) {
         return sideHasFile(m_kind, side) ? QStringLiteral("keep this version") : QStringLiteral("delete the file");

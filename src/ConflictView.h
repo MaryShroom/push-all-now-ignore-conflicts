@@ -34,6 +34,11 @@ public:
     // Reads the file again. Drops the choices.
     void reload();
 
+    // A rebase is waiting, not a merge. "Ours" is then the branch being rebased
+    // onto and "theirs" is the commit being replayed, which only changes the words
+    // used on the whole-file page. Set before load().
+    void setRebasing(bool rebasing) { m_rebasing = rebasing; }
+
     const QString &path() const { return m_path; }
 
     // Text mode.
@@ -88,6 +93,7 @@ private:
     conflict::Rendered m_rendered;
     int m_current = -1; // the conflict the Previous and Next buttons move from
     bool m_busy = false;
+    bool m_rebasing = false;
 
     QLabel *m_title = nullptr;
     QLabel *m_status = nullptr; // errors, and the note when no markers are left

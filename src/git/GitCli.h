@@ -50,6 +50,13 @@ public:
     GitResult<GitOutput> merge(const QString &branch, GitMergeMode mode, const QString &message,
                                std::stop_token stop = {}) override;
     GitResult<GitOutput> abortMerge(std::stop_token stop = {}) override;
+    GitResult<QList<GitCommit>> rebaseCommits(const QString &onto, std::stop_token stop = {}) override;
+    GitResult<GitOutput> rebase(const QString &onto, std::stop_token stop = {}) override;
+    GitResult<GitOutput> rebaseInteractive(const QString &onto, const QList<GitRebaseStep> &steps,
+                                           std::stop_token stop = {}) override;
+    GitResult<GitOutput> rebaseContinue(std::stop_token stop = {}) override;
+    GitResult<GitOutput> rebaseSkip(std::stop_token stop = {}) override;
+    GitResult<GitOutput> rebaseAbort(std::stop_token stop = {}) override;
     GitResult<QString> mergeMessage(std::stop_token stop = {}) override;
     GitResult<QList<GitRemote>> remotes(std::stop_token stop = {}) override;
     GitResult<GitOutput> addRemote(const QString &name, const QString &url,
@@ -107,7 +114,9 @@ private:
     };
 
     GitResult<Raw> run(const QStringList &args, bool readOnly, const QByteArray *input,
-                       const QString &dir, std::stop_token stop);
+                       const QString &dir, std::stop_token stop, const QStringList &extraEnv = {});
+    // Runs a rebase command and tells a stop on conflicts from other failures.
+    GitResult<GitOutput> runRebase(const QStringList &args, const QStringList &extraEnv);
     // run() in the repository root, with a non-zero exit turned into an error.
     GitResult<Raw> exec(const QStringList &args, bool readOnly, const QByteArray *input,
                         std::stop_token stop);

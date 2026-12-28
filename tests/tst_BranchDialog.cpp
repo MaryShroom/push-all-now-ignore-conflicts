@@ -52,6 +52,31 @@ private slots:
         qRegisterMetaType<GitMergeMode>();
     }
 
+    void rebaseOntoAnotherBranchIsOfferedAndReported()
+    {
+        BranchDialog dialog(sample());
+        QSignalSpy rebase(&dialog, &BranchDialog::rebaseRequested);
+        QVERIFY(dialog.select("main"));
+        QVERIFY(!dialog.rebaseButton()->isEnabled()); // not onto itself
+        QVERIFY(dialog.select("feature/login"));
+        QVERIFY(dialog.rebaseButton()->isEnabled());
+        QVERIFY(dialog.rebaseButton()->text().contains("main")); // says what moves
+        QVERIFY(dialog.select("origin/only-remote"));
+        QVERIFY(dialog.rebaseButton()->isEnabled());
+        dialog.rebaseButton()->click();
+        QCOMPARE(rebase.count(), 1);
+        QCOMPARE(rebase.last().at(0).toString(), QString("origin/only-remote"));
+    }
+
+    void noRebaseWithADetachedHead()
+    {
+        QList<GitBranch> branches = sample();
+        branches[0].current = false; // no branch is current
+        BranchDialog dialog(branches);
+        QVERIFY(dialog.select("fix"));
+        QVERIFY(!dialog.rebaseButton()->isEnabled());
+    }
+
     void remoteBranchesShowHowTheyStandAgainstTheCurrentBranch()
     {
         GitBranch main = local("main", true);

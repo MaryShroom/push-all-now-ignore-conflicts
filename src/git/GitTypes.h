@@ -22,6 +22,7 @@ enum class GitErrorKind {
     AuthFailed,      // the remote refused our credentials, or none were given
     PushRejected,    // the remote has commits we lack (or the force-push lease was stale)
     NotFastForward,  // a fast-forward-only pull or merge cannot be done
+    RebaseConflict,  // a rebase stopped on conflicts; it waits to be continued, skipped or aborted
 };
 
 struct GitError {
@@ -94,6 +95,18 @@ enum class GitConflictKind {
 // Which side of a conflict to take.
 enum class GitConflictSide { Ours, Theirs };
 
+// What an interactive rebase does with one commit. Squash and Fixup fold the
+// commit into the one before it; Squash keeps its message, Fixup drops it.
+enum class GitRebaseAction { Pick, Drop, Squash, Fixup };
+
+struct GitRebaseStep {
+    QString hash;
+    GitRebaseAction action = GitRebaseAction::Pick;
+    QString subject; // for the todo list only
+
+    bool operator==(const GitRebaseStep &) const = default;
+};
+
 struct GitStatusEntry {
     QString path;
     QString origPath; // set for renames and copies
@@ -117,10 +130,21 @@ struct GitBranchInfo {
     bool operator==(const GitBranchInfo &) const = default;
 };
 
+// A rebase that stopped and waits for the user.
+struct GitRebaseState {
+    bool active = false;
+    int step = 0;   // the commit it stopped at, counting from 1
+    int total = 0;
+    QString branch; // the branch being rebased, empty when it was detached
+
+    bool operator==(const GitRebaseState &) const = default;
+};
+
 struct GitStatus {
     GitBranchInfo branch;
     QList<GitStatusEntry> entries;
     bool merging = false; // a merge is waiting to be finished or aborted
+    GitRebaseState rebase;
 
     bool operator==(const GitStatus &) const = default;
 };

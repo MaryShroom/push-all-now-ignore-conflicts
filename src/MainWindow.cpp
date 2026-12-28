@@ -8,6 +8,7 @@
 #include "DiffView.h"
 #include "GitPanel.h"
 #include "HistoryPanel.h"
+#include "RebaseDialog.h"
 #include "RemoteDialogs.h"
 #include "git/PushToRemotes.h"
 #include "git/GitCli.h"
@@ -662,6 +663,11 @@ GitJob MainWindow::runBranchCommand(const QString &heading,
                 title = QStringLiteral("Merge stopped on conflicts");
                 details += QStringLiteral("\n\nFix the files under Merge Conflicts, stage them and commit, or abort the merge.");
                 break;
+            case GitErrorKind::RebaseConflict:
+                title = QStringLiteral("Rebase stopped on conflicts");
+                details += QStringLiteral("\n\nFix the files under Merge Conflicts and stage them, then press Continue. "
+                                          "Skip leaves this commit out. Abort puts everything back.");
+                break;
             case GitErrorKind::AuthFailed:
                 details += QStringLiteral("\n\nThe remote did not accept the sign-in. Check your SSH key or password and try again.");
                 break;
@@ -1158,6 +1164,7 @@ void MainWindow::openBranches()
                                              return git.merge(branch, mode, message, stop);
                                          });
                     });
+            connect(dialog, &BranchDialog::rebaseRequested, this, [this](const QString &onto) { startRebase(onto); });
             connect(dialog, &BranchDialog::deleteRequested, this, [this](const QString &name) { deleteBranch(name); });
             dialog->open();
         });
@@ -1199,6 +1206,60 @@ void MainWindow::abortMerge()
         return;
     runBranchCommand(QStringLiteral("Merge aborted"),
                      [](GitBackend &git, std::stop_token stop) { return git.abortMerge(stop); });
+}
+
+void MainWindow::startRebase(const QString &onto)
+{
+    if (!m_session || !m_session->runner())
+        return;
+    if (m_lastStatus.merging || m_lastStatus.rebase.active) {
+        QMessageBox::information(this, QStringLiteral("Rebase"),
+                                 QStringLiteral("Finish or abort the merge or rebase that is waiting first."));
+        return;
+    }
+    const QString branch = m_lastStatus.branch.head;
+    if (branch.isEmpty())
+        return;
+    // Commits beyond the ones not yet pushed are on the remote already.
+    const int unpushed = m_lastStatus.branch.upstream.isEmpty() ? -1 : m_lastStatus.branch.ahead;
+    m_session->runner()->submit(
+        [onto](GitBackend &git, std::stop_token stop) { return git.rebaseCommits(onto, stop); }, this,
+        [this, onto, branch, unpushed](GitResult<QList<GitCommit>> result) {
+            if (!result) {
+                if (result.error().kind != GitErrorKind::Cancelled)
+                    QMessageBox::warning(this, QStringLiteral("Rebase"), result.error().message);
+                return;
+            }
+            const QList<GitCommit> commits = result.value();
+            const int pushed = unpushed < 0 ? 0 : std::max(0, int(commits.size()) - unpushed);
+            auto *dialog = new RebaseDialog(branch, onto, commits, pushed, this);
+            dialog->setAttribute(Qt::WA_DeleteOnClose);
+            connect(dialog, &QDialog::accepted, this, [this, dialog, onto] {
+                const QList<GitRebaseStep> steps = dialog->steps();
+                const bool plain = dialog->isPlain();
+                runBranchCommand(QStringLiteral("Rebased onto %1").arg(onto),
+                                 [onto, steps, plain](GitBackend &git, std::stop_token stop) {
+                                     return plain ? git.rebase(onto, stop) : git.rebaseInteractive(onto, steps, stop);
+                                 });
+            });
+            dialog->open();
+        });
+}
+
+void MainWindow::abortRebase()
+{
+    QMessageBox box(QMessageBox::Warning, QStringLiteral("Abort the rebase?"),
+                    QStringLiteral("The branch goes back to how it was before the rebase started.\n"
+                                   "Conflict fixes you made are lost."),
+                    QMessageBox::NoButton, this);
+    QPushButton *abort = box.addButton(QStringLiteral("Abort rebase"), QMessageBox::DestructiveRole);
+    box.addButton(QMessageBox::Cancel);
+    box.setDefaultButton(QMessageBox::Cancel);
+    box.exec();
+    if (box.clickedButton() != abort)
+        return;
+    runBranchCommand(QStringLiteral("Rebase aborted"),
+                     [](GitBackend &git, std::stop_token stop) { return git.rebaseAbort(stop); });
 }
 
 void MainWindow::startCommit(const QString &message, bool amend, std::optional<NewIdentity> identity)
@@ -1306,6 +1367,7 @@ void MainWindow::showConflict(const QString &path)
             if (m_session)
                 m_session->refresh();
         });
+        view->setRebasing(m_lastStatus.rebase.active);
         view->load(m_session->runner(), m_session->root(), path, kind);
         index = m_tabs->addTab(view, QString());
     }
@@ -1545,6 +1607,15 @@ void MainWindow::createGitPanel()
     });
     connect(m_gitPanel, &GitPanel::branchesRequested, this, [this] { openBranches(); });
     connect(m_gitPanel, &GitPanel::abortMergeRequested, this, [this] { abortMerge(); });
+    connect(m_gitPanel, &GitPanel::abortRebaseRequested, this, [this] { abortRebase(); });
+    connect(m_gitPanel, &GitPanel::continueRebaseRequested, this, [this] {
+        runBranchCommand(QStringLiteral("Rebase continued"),
+                         [](GitBackend &git, std::stop_token stop) { return git.rebaseContinue(stop); });
+    });
+    connect(m_gitPanel, &GitPanel::skipRebaseRequested, this, [this] {
+        runBranchCommand(QStringLiteral("Commit skipped"),
+                         [](GitBackend &git, std::stop_token stop) { return git.rebaseSkip(stop); });
+    });
     connect(m_gitPanel, &GitPanel::fetchRequested, this, [this] { fetchRemotes(); });
     connect(m_gitPanel, &GitPanel::remotesRequested, this, [this] { openRemotes(); });
     connect(m_gitPanel, &GitPanel::tagsRequested, this, [this] { openTags(); });

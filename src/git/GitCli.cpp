@@ -9,6 +9,7 @@
 #include <QRegularExpression>
 #include <QFileInfo>
 #include <QSet>
+#include <QTemporaryDir>
 
 #include <cerrno>
 #include <csignal>
@@ -173,7 +174,7 @@ GitCli::GitCli(QString workDir, QString program)
 }
 
 GitResult<GitCli::Raw> GitCli::run(const QStringList &args, bool readOnly, const QByteArray *input,
-                                   const QString &dir, std::stop_token stop)
+                                   const QString &dir, std::stop_token stop, const QStringList &extraEnv)
 {
     if (stop.stop_requested())
         return gitCancelledError();
@@ -201,6 +202,12 @@ GitResult<GitCli::Raw> GitCli::run(const QStringList &args, bool readOnly, const
         if (entry.starts_with("LC_ALL=") || entry.starts_with("LANGUAGE=")
             || entry.starts_with("GIT_OPTIONAL_LOCKS=") || entry.starts_with("GIT_TERMINAL_PROMPT="))
             continue;
+        envStrings.push_back(entry);
+    }
+    for (const QString &extra : extraEnv) {
+        const std::string entry = extra.toUtf8().toStdString();
+        const std::string name = entry.substr(0, entry.find('=') + 1);
+        std::erase_if(envStrings, [&](const std::string &e) { return e.starts_with(name); });
         envStrings.push_back(entry);
     }
     envStrings.push_back("LC_ALL=C");
@@ -449,6 +456,44 @@ GitResult<QString> GitCli::repoRoot(std::stop_token stop)
     return m_root;
 }
 
+namespace {
+
+QString readSmallFile(const QString &path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return QString();
+    return QString::fromUtf8(file.read(4096)).trimmed();
+}
+
+// A rebase leaves its state in the git folder: rebase-merge/ for the usual
+// kind, rebase-apply/ for the older one (which `git am` also uses).
+GitRebaseState readRebaseState(const QString &gitDir)
+{
+    GitRebaseState state;
+    QString branch;
+    if (QFileInfo(gitDir + QStringLiteral("/rebase-merge")).isDir()) {
+        const QString dir = gitDir + QStringLiteral("/rebase-merge/");
+        state.step = readSmallFile(dir + QStringLiteral("msgnum")).toInt();
+        state.total = readSmallFile(dir + QStringLiteral("end")).toInt();
+        branch = readSmallFile(dir + QStringLiteral("head-name"));
+    } else if (QFileInfo(gitDir + QStringLiteral("/rebase-apply")).isDir()
+               && !QFileInfo::exists(gitDir + QStringLiteral("/rebase-apply/applying"))) {
+        const QString dir = gitDir + QStringLiteral("/rebase-apply/");
+        state.step = readSmallFile(dir + QStringLiteral("next")).toInt();
+        state.total = readSmallFile(dir + QStringLiteral("last")).toInt();
+        branch = readSmallFile(dir + QStringLiteral("head-name"));
+    } else {
+        return state;
+    }
+    state.active = true;
+    static const QString prefix = QStringLiteral("refs/heads/");
+    state.branch = branch.startsWith(prefix) ? branch.mid(prefix.size()) : QString();
+    return state;
+}
+
+} // namespace
+
 GitResult<GitStatus> GitCli::status(std::stop_token stop)
 {
     GitResult<Raw> result =
@@ -461,8 +506,10 @@ GitResult<GitStatus> GitCli::status(std::stop_token stop)
     if (status) {
         // git status does not say that a merge is waiting, but MERGE_HEAD does.
         const GitResult<QString> gitDir = ensureGitDir(stop);
-        if (gitDir)
+        if (gitDir) {
             status.value().merging = QFileInfo::exists(gitDir.value() + QStringLiteral("/MERGE_HEAD"));
+            status.value().rebase = readRebaseState(gitDir.value());
+        }
     }
     return status;
 }
@@ -1488,4 +1535,137 @@ GitResult<GitOutput> GitCli::fetchTags(const QString &remote, std::stop_token st
         args << remote;
     }
     return execForOutput(args, nullptr, stop);
+}
+
+// ---- rebase ---------------------------------------------------------------
+
+namespace {
+
+// No editor can open: there is no terminal. "true" accepts whatever git offers.
+const QStringList kNoEditors = {QStringLiteral("GIT_EDITOR=true"), QStringLiteral("GIT_SEQUENCE_EDITOR=true")};
+
+const char *todoWord(GitRebaseAction action)
+{
+    switch (action) {
+    case GitRebaseAction::Pick: return "pick";
+    case GitRebaseAction::Drop: return "drop";
+    case GitRebaseAction::Squash: return "squash";
+    case GitRebaseAction::Fixup: return "fixup";
+    }
+    return "pick";
+}
+
+QString shellQuote(const QString &text)
+{
+    QString quoted = text;
+    quoted.replace(QLatin1Char('\''), QStringLiteral("'\\''"));
+    return QLatin1Char('\'') + quoted + QLatin1Char('\'');
+}
+
+} // namespace
+
+GitResult<QList<GitCommit>> GitCli::rebaseCommits(const QString &onto, std::stop_token stop)
+{
+    if (const GitError bad = badBranchName(onto); isBad(bad))
+        return bad;
+    GitResult<Raw> result = exec({QStringLiteral("log"), QStringLiteral("-z"), QStringLiteral("--reverse"),
+                                  QStringLiteral("--no-merges"),
+                                  QStringLiteral("--format=") + QString::fromLatin1(kGitLogFormat),
+                                  QStringLiteral("%1..HEAD").arg(onto), QStringLiteral("--")},
+                                 true, nullptr, stop);
+    if (!result)
+        return result.error();
+    return parseLog(result.value().out);
+}
+
+GitResult<GitOutput> GitCli::runRebase(const QStringList &args, const QStringList &extraEnv)
+{
+    const std::stop_token stop;
+    const GitResult<QString> root = ensureRoot(stop);
+    if (!root)
+        return root.error();
+    // Like a merge, a rebase is not stopped half way: it ends done, or waiting.
+    GitResult<Raw> result = run(args, false, nullptr, root.value(), stop, extraEnv);
+    if (!result)
+        return result.error();
+    const Raw &raw = result.value();
+    const QString out = QString::fromUtf8(raw.out);
+    const QString err = QString::fromUtf8(raw.err);
+    if (raw.exitCode == 0)
+        return GitOutput{out, err};
+
+    const GitResult<QString> gitDir = ensureGitDir(stop);
+    const bool waiting = gitDir && readRebaseState(gitDir.value()).active;
+    const QString all = out + err;
+    if (waiting && (all.contains(QLatin1String("CONFLICT")) || all.contains(QLatin1String("could not apply")))) {
+        GitError error = makeError(GitErrorKind::RebaseConflict, QStringLiteral("The rebase stopped on conflicts"));
+        error.stderrText = all;
+        error.exitCode = raw.exitCode;
+        return error;
+    }
+    return failureFrom(raw.err.isEmpty() ? raw.out : raw.err, raw.exitCode, raw.signal);
+}
+
+GitResult<GitOutput> GitCli::rebase(const QString &onto, std::stop_token stop)
+{
+    Q_UNUSED(stop);
+    if (const GitError bad = badBranchName(onto); isBad(bad))
+        return bad;
+    return runRebase({QStringLiteral("rebase"), onto}, kNoEditors);
+}
+
+GitResult<GitOutput> GitCli::rebaseInteractive(const QString &onto, const QList<GitRebaseStep> &steps,
+                                               std::stop_token stop)
+{
+    Q_UNUSED(stop);
+    if (const GitError bad = badBranchName(onto); isBad(bad))
+        return bad;
+    QByteArray todo;
+    bool havePick = false;
+    for (const GitRebaseStep &step : steps) {
+        if (!isCommitId(step.hash))
+            return makeError(GitErrorKind::CommandFailed, QStringLiteral("Not a commit: %1").arg(step.hash));
+        if (step.action == GitRebaseAction::Pick)
+            havePick = true;
+        else if (step.action != GitRebaseAction::Drop && !havePick)
+            return makeError(GitErrorKind::CommandFailed,
+                             QStringLiteral("The first commit cannot be squashed into anything: make it a pick"));
+        QString subject = step.subject;
+        subject.replace(QLatin1Char('\n'), QLatin1Char(' ')).replace(QLatin1Char('\r'), QLatin1Char(' '));
+        todo += todoWord(step.action);
+        todo += ' ' + step.hash.toLatin1() + ' ' + subject.toUtf8() + '\n';
+    }
+    if (!havePick)
+        return makeError(GitErrorKind::CommandFailed, QStringLiteral("Nothing is left to rebase: every commit is dropped"));
+
+    // git runs the sequence editor as `<editor> <todo file>`. Ours copies the
+    // plan over the todo file.
+    QTemporaryDir dir;
+    if (!dir.isValid())
+        return makeError(GitErrorKind::CommandFailed, QStringLiteral("Could not make a temporary folder"));
+    const QString planPath = dir.filePath(QStringLiteral("plan"));
+    QFile plan(planPath);
+    if (!plan.open(QIODevice::WriteOnly) || plan.write(todo) != todo.size())
+        return makeError(GitErrorKind::CommandFailed, QStringLiteral("Could not write the rebase plan"));
+    plan.close();
+
+    return runRebase({QStringLiteral("rebase"), QStringLiteral("-i"), onto},
+                     {QStringLiteral("GIT_EDITOR=true"), QStringLiteral("GIT_SEQUENCE_EDITOR=cp %1").arg(shellQuote(planPath))});
+}
+
+GitResult<GitOutput> GitCli::rebaseContinue(std::stop_token stop)
+{
+    Q_UNUSED(stop);
+    return runRebase({QStringLiteral("rebase"), QStringLiteral("--continue")}, kNoEditors);
+}
+
+GitResult<GitOutput> GitCli::rebaseSkip(std::stop_token stop)
+{
+    Q_UNUSED(stop);
+    return runRebase({QStringLiteral("rebase"), QStringLiteral("--skip")}, kNoEditors);
+}
+
+GitResult<GitOutput> GitCli::rebaseAbort(std::stop_token stop)
+{
+    return execForOutput({QStringLiteral("rebase"), QStringLiteral("--abort")}, nullptr, stop);
 }

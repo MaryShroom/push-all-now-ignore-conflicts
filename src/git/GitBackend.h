@@ -116,6 +116,23 @@ public:
     // is none.
     virtual GitResult<QString> mergeMessage(std::stop_token stop = {}) = 0;
 
+    // ---- rebase ----
+
+    // The commits `rebase(onto)` would replay, oldest first. Merge commits are
+    // left out, as a rebase leaves them out.
+    virtual GitResult<QList<GitCommit>> rebaseCommits(const QString &onto, std::stop_token stop = {}) = 0;
+    // Replays the current branch on top of `onto`. Conflicts come back as
+    // GitErrorKind::RebaseConflict and leave the rebase waiting (see
+    // GitStatus::rebase). Never opens an editor. Cannot be cancelled once begun.
+    virtual GitResult<GitOutput> rebase(const QString &onto, std::stop_token stop = {}) = 0;
+    // The same with a plan: commits in the order given, each picked, dropped or
+    // folded into the one before. The first kept commit must be a Pick.
+    virtual GitResult<GitOutput> rebaseInteractive(const QString &onto, const QList<GitRebaseStep> &steps,
+                                                   std::stop_token stop = {}) = 0;
+    virtual GitResult<GitOutput> rebaseContinue(std::stop_token stop = {}) = 0;
+    virtual GitResult<GitOutput> rebaseSkip(std::stop_token stop = {}) = 0;
+    virtual GitResult<GitOutput> rebaseAbort(std::stop_token stop = {}) = 0;
+
     // ---- remotes ----
 
     virtual GitResult<QList<GitRemote>> remotes(std::stop_token stop = {}) = 0;

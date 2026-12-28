@@ -144,6 +144,8 @@ add_library(panic_gitui STATIC
     src/DiffView.h
     src/GitPanel.cpp
     src/GitPanel.h
+    src/RebaseDialog.cpp
+    src/RebaseDialog.h
     src/GraphView.cpp
     src/GraphView.h
     src/HistoryPanel.cpp

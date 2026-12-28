@@ -342,6 +342,24 @@ private slots:
         QVERIFY(!QFileInfo::exists(repo.file("a.txt")));
     }
 
+    void theWholeFilePageSpeaksOfARebaseWhenOneIsWaiting()
+    {
+        TestRepo repo;
+        repo.write("a.txt", "x\n");
+        ConflictView view;
+        view.load(nullptr, repo.path(), "a.txt", GitConflictKind::DeletedByUs);
+        QVERIFY(view.messageText().contains("You deleted"));
+        view.setRebasing(true);
+        view.load(nullptr, repo.path(), "a.txt", GitConflictKind::DeletedByUs);
+        QVERIFY2(view.messageText().contains("The branch you are rebasing onto deleted this file")
+                     && view.messageText().contains("your commit being replayed changed it"),
+                 qPrintable(view.messageText()));
+        view.load(nullptr, repo.path(), "a.txt", GitConflictKind::DeletedByThem);
+        QVERIFY(view.messageText().contains("your commit being replayed deleted it"));
+        view.load(nullptr, repo.path(), "a.txt", GitConflictKind::AddedByThem);
+        QVERIFY(view.messageText().startsWith("Only your commit being replayed"));
+    }
+
     void binaryAndHugeFilesGoToTheWholeFilePage()
     {
         TestRepo repo;

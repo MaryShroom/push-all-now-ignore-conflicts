@@ -416,6 +416,80 @@ private slots:
         QVERIFY(!branch->isVisible());
     }
 
+    void theRebaseBannerShowsProgressAndTheRightButtons()
+    {
+        GitPanel panel;
+        panel.resize(380, 400);
+        panel.show();
+        QSignalSpy cont(&panel, &GitPanel::continueRebaseRequested);
+        QSignalSpy skip(&panel, &GitPanel::skipRebaseRequested);
+        QSignalSpy abort(&panel, &GitPanel::abortRebaseRequested);
+        GitStatus status;
+        status.branch.head = "topic";
+        status.branch.upstream = "origin/topic";
+        status.entries << entry("a.txt", GitFileState::Modified, GitFileState::Unmodified);
+        panel.showStatus(status);
+        QWidget *banner = panel.findChild<QWidget *>("rebaseBanner");
+        QVERIFY(banner);
+        QVERIFY(!banner->isVisible());
+        for (QToolButton *b : panel.findChildren<QToolButton *>())
+            if (b->text().startsWith("Pull"))
+                QVERIFY(b->isEnabled()); // it works when no rebase waits
+
+        GitStatusEntry conflict;
+        conflict.path = "c.txt";
+        conflict.unmerged = true;
+        status.entries << conflict;
+        status.rebase = {true, 2, 5, "topic"};
+        panel.showStatus(status);
+        QVERIFY(banner->isVisible());
+        QVERIFY(!panel.findChild<QWidget *>("mergeBanner")->isVisible());
+        const QString text = banner->findChild<QLabel *>()->text();
+        QVERIFY2(text.contains("Rebasing topic") && text.contains("2 of 5") && text.contains("1 file(s) with conflicts"),
+                 qPrintable(text));
+        auto button = [&](const QString &name) {
+            for (QPushButton *b : banner->findChildren<QPushButton *>())
+                if (b->text() == name)
+                    return b;
+            return static_cast<QPushButton *>(nullptr);
+        };
+        QVERIFY(button("Continue") && button("Skip") && button("Abort rebase"));
+        QVERIFY(!button("Continue")->isEnabled()); // conflicts are still open
+        QVERIFY(button("Skip")->isEnabled() && button("Abort rebase")->isEnabled());
+        button("Skip")->click();
+        button("Abort rebase")->click();
+        QCOMPARE(skip.count(), 1);
+        QCOMPARE(abort.count(), 1);
+        QCOMPARE(cont.count(), 0);
+
+        // Pulling is not possible in the middle of a rebase.
+        auto pull = [&]() -> QToolButton * {
+            for (QToolButton *b : panel.findChildren<QToolButton *>())
+                if (b->text().startsWith("Pull"))
+                    return b;
+            return nullptr;
+        };
+        QVERIFY(pull());
+        QVERIFY(!pull()->isEnabled());
+
+        status.entries.removeLast();
+        panel.showStatus(status);
+        QVERIFY(button("Continue")->isEnabled());
+        QVERIFY(banner->findChild<QLabel *>()->text().contains("ready to continue"));
+        button("Continue")->click();
+        QCOMPARE(cont.count(), 1);
+
+        status.rebase = {};
+        panel.showStatus(status);
+        QVERIFY(!banner->isVisible());
+
+        status.rebase = {true, 1, 1, QString()}; // a detached HEAD has no branch name
+        panel.showStatus(status);
+        QVERIFY(banner->findChild<QLabel *>()->text().startsWith("Rebase in progress"));
+        panel.showMessage("Not a git repository");
+        QVERIFY(!banner->isVisible());
+    }
+
     void fetchButtonMenuOpensRemotesAndTags()
     {
         GitPanel panel;

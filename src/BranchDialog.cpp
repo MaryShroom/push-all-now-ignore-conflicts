@@ -84,10 +84,12 @@ BranchDialog::BranchDialog(const QList<GitBranch> &branches, QWidget *parent)
 
     m_switch = new QPushButton(QStringLiteral("Switch"), this);
     m_merge = new QPushButton(QStringLiteral("Merge into current\u2026"), this);
+    m_rebase = new QPushButton(QStringLiteral("Rebase onto this\u2026"), this);
     m_delete = new QPushButton(QStringLiteral("Delete"), this);
     auto *actions = new QHBoxLayout;
     actions->addWidget(m_switch);
     actions->addWidget(m_merge);
+    actions->addWidget(m_rebase);
     actions->addWidget(m_delete);
     actions->addStretch(1);
 
@@ -126,6 +128,7 @@ BranchDialog::BranchDialog(const QList<GitBranch> &branches, QWidget *parent)
     connect(m_list, &QListWidget::itemActivated, this, [this] { doSwitch(); });
     connect(m_switch, &QPushButton::clicked, this, [this] { doSwitch(); });
     connect(m_merge, &QPushButton::clicked, this, [this] { doMerge(); });
+    connect(m_rebase, &QPushButton::clicked, this, [this] { doRebase(); });
     connect(m_delete, &QPushButton::clicked, this, [this] { doDelete(); });
     connect(m_create, &QPushButton::clicked, this, [this] { doCreate(); });
     connect(m_newName, &QLineEdit::textChanged, this, [this] { updateButtons(); });
@@ -292,6 +295,8 @@ void BranchDialog::updateButtons()
                                              .arg(m_current)
                                        : QString());
     m_merge->setEnabled(b && !b->current);
+    // Rebasing moves the branch we are on, so there must be one.
+    m_rebase->setEnabled(b && !b->current && !m_current.isEmpty());
     m_delete->setEnabled(b && !b->remote && !b->current);
 
     if (b) {
@@ -313,6 +318,7 @@ void BranchDialog::updateButtons()
         text.replace(QStringLiteral("\\n"), QStringLiteral("\n"));
         m_details->setText(text);
         m_merge->setText(QStringLiteral("Merge into %1\u2026").arg(m_current.isEmpty() ? QStringLiteral("HEAD") : m_current));
+        m_rebase->setText(QStringLiteral("Rebase %1 onto this\u2026").arg(m_current.isEmpty() ? QStringLiteral("HEAD") : m_current));
     } else {
         m_details->setText(QString());
     }
@@ -352,6 +358,15 @@ void BranchDialog::doMerge()
     if (options.exec() != QDialog::Accepted)
         return;
     emit mergeRequested(name, options.mode(), options.message());
+    accept();
+}
+
+void BranchDialog::doRebase()
+{
+    const GitBranch *b = selected();
+    if (!b || b->current || m_current.isEmpty())
+        return;
+    emit rebaseRequested(b->name);
     accept();
 }
 

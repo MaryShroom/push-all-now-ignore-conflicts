@@ -69,6 +69,10 @@ signals:
     void cancelRemoteRequested();
     // "Abort merge" was clicked while a merge waits to be finished.
     void abortMergeRequested();
+    // The buttons of the banner shown while a rebase waits.
+    void continueRebaseRequested();
+    void skipRebaseRequested();
+    void abortRebaseRequested();
 
 private:
     enum Group { Conflicts, Staged, Unstaged, Untracked, GroupCount };
@@ -93,6 +97,9 @@ private:
     QPushButton *m_branch = nullptr; // shows the branch, opens the branch list
     QWidget *m_mergeBanner = nullptr;
     QLabel *m_mergeText = nullptr;
+    QWidget *m_rebaseBanner = nullptr;
+    QLabel *m_rebaseText = nullptr;
+    QPushButton *m_rebaseContinue = nullptr;
     QLabel *m_message = nullptr;
     QTreeWidget *m_tree = nullptr;
     QWidget *m_sync = nullptr; // Fetch, Pull, Push

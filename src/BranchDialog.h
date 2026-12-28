@@ -44,6 +44,7 @@ public:
     int visibleBranchCount() const;
     QString rowText(const QString &branch) const; // the list line of a branch
     QString detailsText() const;
+    QPushButton *rebaseButton() const { return m_rebase; }
     QString createProblem() const; // why the typed new name is not usable, or empty
 
 signals:
@@ -53,6 +54,7 @@ signals:
     // a remote branch for the first time: it gets a local branch that tracks it.
     void createRequested(const QString &name, const QString &startPoint, bool switchAfter);
     void mergeRequested(const QString &branch, GitMergeMode mode, const QString &message);
+    void rebaseRequested(const QString &onto); // rebase the current branch onto this one
     void deleteRequested(const QString &name);
 
 private:
@@ -61,6 +63,7 @@ private:
     void updateButtons();
     void doSwitch();
     void doMerge();
+    void doRebase();
     void doDelete();
     void doCreate();
     QString localNameFor(const GitBranch &branch) const;
@@ -74,6 +77,7 @@ private:
     QLabel *m_details = nullptr;
     QPushButton *m_switch = nullptr;
     QPushButton *m_merge = nullptr;
+    QPushButton *m_rebase = nullptr;
     QPushButton *m_delete = nullptr;
     QLineEdit *m_newName = nullptr;
     QLabel *m_newFrom = nullptr;

@@ -786,6 +786,303 @@ private slots:
         QVERIFY(statusOf(git, "a.txt").unmerged); // nothing was touched
     }
 
+    // ---- rebase ---------------------------------------------------------------
+
+    static QStringList subjects(TestRepo &repo, const QString &range = "HEAD")
+    {
+        const QByteArray out = repo.git({"log", "--reverse", "--format=%s", range.toUtf8().constData()});
+        QStringList list = QString::fromUtf8(out).split('\n', Qt::SkipEmptyParts);
+        return list;
+    }
+
+    // main: base, then "main work". topic (from base): "t1", "t2", "t3", each its own file.
+    static void makeRebaseRepo(TestRepo &repo, bool conflictInSecond = false)
+    {
+        repo.write("f.txt", "base\n");
+        repo.commitAll("base");
+        repo.git({"switch", "-q", "-c", "topic"});
+        repo.write("t1.txt", "1\n");
+        repo.commitAll("t1");
+        if (conflictInSecond)
+            repo.write("f.txt", "topic\n");
+        repo.write("t2.txt", "2\n");
+        repo.commitAll("t2");
+        repo.write("t3.txt", "3\n");
+        repo.commitAll("t3");
+        repo.git({"switch", "-q", "main"});
+        repo.write(conflictInSecond ? "f.txt" : "m.txt", conflictInSecond ? "main\n" : "m\n");
+        repo.commitAll("main work");
+        repo.git({"switch", "-q", "topic"});
+    }
+
+    void rebaseCommitsListsTheOnesThatWouldMove()
+    {
+        TestRepo repo;
+        makeRebaseRepo(repo);
+        GitCli git(repo.path());
+        const auto commits = git.rebaseCommits("main");
+        QVERIFY(commits);
+        QStringList names;
+        for (const GitCommit &c : commits.value())
+            names << c.subject;
+        QCOMPARE(names, (QStringList{"t1", "t2", "t3"})); // oldest first, not "base" or "main work"
+        QVERIFY(git.rebaseCommits("topic").value().isEmpty());
+
+        // A merge commit in the range is not listed.
+        repo.git({"switch", "-q", "-c", "side", "main"});
+        repo.write("s.txt", "s\n");
+        repo.commitAll("side");
+        repo.git({"switch", "-q", "topic"});
+        repo.git({"merge", "-q", "--no-ff", "-m", "merge side", "side"});
+        names.clear();
+        const auto withMerge = git.rebaseCommits("main");
+        for (const GitCommit &c : withMerge.value())
+            names << c.subject;
+        QVERIFY(!names.contains("merge side"));
+        QVERIFY(names.contains("side"));
+
+        QVERIFY(!git.rebaseCommits("--all"));
+        QVERIFY(!git.rebaseCommits(""));
+    }
+
+    void rebaseReplaysTheBranchOnTop()
+    {
+        TestRepo repo;
+        makeRebaseRepo(repo);
+        GitCli git(repo.path());
+        const auto done = git.rebase("main");
+        QVERIFY(done);
+        QCOMPARE(subjects(repo), (QStringList{"base", "main work", "t1", "t2", "t3"}));
+        QVERIFY(!git.status().value().rebase.active);
+        QCOMPARE(git.status().value().branch.head, QString("topic"));
+        QVERIFY(QFileInfo::exists(repo.file("m.txt")) && QFileInfo::exists(repo.file("t3.txt")));
+    }
+
+    void aRebaseThatStopsOnConflictsWaitsAndSaysWhere()
+    {
+        TestRepo repo;
+        makeRebaseRepo(repo, true);
+        GitCli git(repo.path());
+        const auto result = git.rebase("main");
+        QVERIFY(!result);
+        QVERIFY(result.error().kind == GitErrorKind::RebaseConflict);
+        const auto status = git.status();
+        QVERIFY(status);
+        const GitRebaseState state = status.value().rebase;
+        QVERIFY(state.active);
+        QCOMPARE(state.step, 2);
+        QCOMPARE(state.total, 3);
+        QCOMPARE(state.branch, QString("topic"));
+        QVERIFY(!status.value().merging);
+        QVERIFY(statusOf(git, "f.txt").unmerged);
+
+        // While it waits, "ours" is the branch being rebased onto.
+        QVERIFY(git.resolveConflict("f.txt", GitConflictSide::Theirs)); // the topic commit's version
+        // An editor that fails would stop git from finishing the commit, if it were ever started.
+        qputenv("GIT_EDITOR", "false");
+        qputenv("GIT_SEQUENCE_EDITOR", "false");
+        const auto continued = git.rebaseContinue();
+        qunsetenv("GIT_EDITOR");
+        qunsetenv("GIT_SEQUENCE_EDITOR");
+        QVERIFY(continued);
+        QCOMPARE(subjects(repo), (QStringList{"base", "main work", "t1", "t2", "t3"}));
+        QCOMPARE(repo.read("f.txt"), QByteArray("topic\n"));
+        QVERIFY(!git.status().value().rebase.active);
+    }
+
+    void continuingWithConflictsLeftStaysWaiting()
+    {
+        TestRepo repo;
+        makeRebaseRepo(repo, true);
+        GitCli git(repo.path());
+        QVERIFY(!git.rebase("main"));
+        const auto again = git.rebaseContinue();
+        QVERIFY(!again);
+        QVERIFY(git.status().value().rebase.active);
+        QVERIFY(statusOf(git, "f.txt").unmerged);
+    }
+
+    void skippingDropsTheCommitThatConflicts()
+    {
+        TestRepo repo;
+        makeRebaseRepo(repo, true);
+        GitCli git(repo.path());
+        QVERIFY(!git.rebase("main"));
+        QVERIFY(git.rebaseSkip());
+        QCOMPARE(subjects(repo), (QStringList{"base", "main work", "t1", "t3"}));
+        QCOMPARE(repo.read("f.txt"), QByteArray("main\n"));
+        QVERIFY(!git.status().value().rebase.active);
+    }
+
+    void abortingPutsTheBranchBack()
+    {
+        TestRepo repo;
+        makeRebaseRepo(repo, true);
+        GitCli git(repo.path());
+        const QByteArray before = repo.git({"rev-parse", "topic"}).trimmed();
+        QVERIFY(!git.rebase("main"));
+        QVERIFY(git.rebaseAbort());
+        QCOMPARE(repo.git({"rev-parse", "topic"}).trimmed(), before);
+        QCOMPARE(git.status().value().branch.head, QString("topic"));
+        QVERIFY(!git.status().value().rebase.active);
+        QVERIFY(!git.rebaseAbort()); // nothing to abort
+    }
+
+    void aDirtyTreeIsRefusedNotTreatedAsAConflict()
+    {
+        TestRepo repo;
+        makeRebaseRepo(repo);
+        repo.write("t1.txt", "changed\n");
+        GitCli git(repo.path());
+        const auto result = git.rebase("main");
+        QVERIFY(!result);
+        QVERIFY(result.error().kind != GitErrorKind::RebaseConflict);
+        QVERIFY(!git.status().value().rebase.active);
+    }
+
+    static QList<GitRebaseStep> planFor(GitCli &git, const QString &onto)
+    {
+        QList<GitRebaseStep> steps;
+        const auto commits = git.rebaseCommits(onto);
+        for (const GitCommit &c : commits.value())
+            steps.append({c.hash, GitRebaseAction::Pick, c.subject});
+        return steps;
+    }
+
+    void theOlderApplyBackendIsRecognisedToo()
+    {
+        TestRepo repo;
+        makeRebaseRepo(repo, true);
+        repo.git({"rebase", "--apply", "main"}); // stops on the conflict
+        GitCli git(repo.path());
+        const GitRebaseState state = git.status().value().rebase;
+        QVERIFY(state.active);
+        QCOMPARE(state.step, 2);
+        QCOMPARE(state.total, 3);
+        QCOMPARE(state.branch, QString("topic"));
+        QVERIFY(git.rebaseAbort());
+        QVERIFY(!git.status().value().rebase.active);
+    }
+
+    void aMailboxApplyInProgressIsNotARebase()
+    {
+        TestRepo repo;
+        repo.write("a.txt", "x\n");
+        repo.commitAll("base");
+        // What `git am` leaves behind while it waits.
+        QDir().mkpath(repo.file(".git/rebase-apply"));
+        for (const char *name : {"applying", "next", "last"}) {
+            QFile f(repo.file(QStringLiteral(".git/rebase-apply/") + QLatin1String(name)));
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(QLatin1String(name) == QLatin1String("applying") ? "" : "1\n");
+        }
+        GitCli git(repo.path());
+        QVERIFY(!git.status().value().rebase.active);
+    }
+
+    void aDetachedRebaseHasNoBranchName()
+    {
+        TestRepo repo;
+        makeRebaseRepo(repo, true);
+        repo.git({"switch", "-q", "--detach", "topic"});
+        GitCli git(repo.path());
+        QVERIFY(!git.rebase("main"));
+        const GitRebaseState state = git.status().value().rebase;
+        QVERIFY(state.active);
+        QVERIFY(state.branch.isEmpty());
+        QVERIFY(git.rebaseAbort());
+    }
+
+    void interactiveRebaseReordersAndDrops()
+    {
+        TestRepo repo;
+        makeRebaseRepo(repo);
+        // The user's own editor settings must not matter.
+        qputenv("GIT_EDITOR", "false");
+        qputenv("GIT_SEQUENCE_EDITOR", "false");
+        GitCli git(repo.path());
+        QList<GitRebaseStep> steps = planFor(git, "main"); // t1 t2 t3
+        steps.move(2, 0);                                   // t3 t1 t2
+        steps[2].action = GitRebaseAction::Drop;            // t3 t1, t2 dropped
+        const auto done = git.rebaseInteractive("main", steps);
+        qunsetenv("GIT_EDITOR");
+        qunsetenv("GIT_SEQUENCE_EDITOR");
+        QVERIFY(done);
+        QCOMPARE(subjects(repo), (QStringList{"base", "main work", "t3", "t1"}));
+        QVERIFY(!QFileInfo::exists(repo.file("t2.txt")));
+    }
+
+    void interactiveRebaseSquashesAndFixesUp()
+    {
+        TestRepo repo;
+        makeRebaseRepo(repo);
+        GitCli git(repo.path());
+        QList<GitRebaseStep> steps = planFor(git, "main");
+        steps[1].action = GitRebaseAction::Squash; // t2 into t1, message kept
+        steps[2].action = GitRebaseAction::Fixup;  // t3 into that, message dropped
+        const auto done = git.rebaseInteractive("main", steps);
+        QVERIFY(done);
+        QCOMPARE(subjects(repo, "main..HEAD").size(), 1);
+        const QString message = QString::fromUtf8(repo.git({"log", "-1", "--format=%B"}));
+        QVERIFY(message.contains("t1") && message.contains("t2"));
+        QVERIFY(!message.contains("t3"));
+        QVERIFY(QFileInfo::exists(repo.file("t1.txt")) && QFileInfo::exists(repo.file("t2.txt"))
+                && QFileInfo::exists(repo.file("t3.txt"))); // the changes are all still there
+    }
+
+    void interactiveRebaseStopsOnConflictsToo()
+    {
+        TestRepo repo;
+        makeRebaseRepo(repo, true);
+        GitCli git(repo.path());
+        const auto result = git.rebaseInteractive("main", planFor(git, "main"));
+        QVERIFY(!result);
+        QVERIFY(result.error().kind == GitErrorKind::RebaseConflict);
+        QCOMPARE(git.status().value().rebase.step, 2);
+        QVERIFY(git.rebaseAbort());
+    }
+
+    void badInteractivePlansAreRefusedBeforeAnythingHappens()
+    {
+        TestRepo repo;
+        makeRebaseRepo(repo);
+        GitCli git(repo.path());
+        const QByteArray head = repo.git({"rev-parse", "HEAD"}).trimmed();
+        QList<GitRebaseStep> steps = planFor(git, "main");
+
+        QList<GitRebaseStep> squashFirst = steps;
+        squashFirst[0].action = GitRebaseAction::Squash;
+        QVERIFY(!git.rebaseInteractive("main", squashFirst));
+
+        QList<GitRebaseStep> allDropped = steps;
+        for (GitRebaseStep &s : allDropped)
+            s.action = GitRebaseAction::Drop;
+        QVERIFY(!git.rebaseInteractive("main", allDropped));
+        QVERIFY(!git.rebaseInteractive("main", {}));
+
+        QList<GitRebaseStep> badHash = steps;
+        badHash[1].hash = "--exec=touch /tmp/panic-should-not-exist";
+        QVERIFY(!git.rebaseInteractive("main", badHash));
+        QVERIFY(!git.rebaseInteractive("--exec=touch /tmp/panic-should-not-exist", steps));
+        QVERIFY(!git.rebase("-i"));
+        QVERIFY(!QFileInfo::exists("/tmp/panic-should-not-exist"));
+
+        QCOMPARE(repo.git({"rev-parse", "HEAD"}).trimmed(), head);
+        QVERIFY(!git.status().value().rebase.active);
+    }
+
+    void aSubjectWithAQuoteOrNewlineDoesNotBreakThePlan()
+    {
+        TestRepo repo;
+        makeRebaseRepo(repo);
+        GitCli git(repo.path());
+        QList<GitRebaseStep> steps = planFor(git, "main");
+        steps[0].subject = "it's \"quoted\"\nsecond line; touch /tmp/panic-should-not-exist";
+        QVERIFY(git.rebaseInteractive("main", steps));
+        QVERIFY(!QFileInfo::exists("/tmp/panic-should-not-exist"));
+        QCOMPARE(subjects(repo), (QStringList{"base", "main work", "t1", "t2", "t3"}));
+    }
+
     void branchesKnowTheirRemoteAndHowFarApart()
     {
         TestRepo remote(false);
