@@ -4,6 +4,7 @@
 #include "BranchDialog.h"
 #include "Editor.h"
 #include "CommitPanel.h"
+#include "ConflictView.h"
 #include "DiffView.h"
 #include "GitPanel.h"
 #include "HistoryPanel.h"
@@ -147,6 +148,7 @@ void MainWindow::openFolder(const QString &path)
 void MainWindow::startRepoSession()
 {
     closeDiffTab(); // it reads through the old session's runner
+    closeSettledConflictTabs(nullptr);
     if (m_history)
         m_history->setRunner(nullptr); // likewise
     // Dropping the old session cancels its running git command and stops watching.
@@ -174,6 +176,7 @@ void MainWindow::startRepoSession()
             refreshChangeBases();
             historyChanged();
         }
+        closeSettledConflictTabs(&status);
         m_gitPanel->showStatus(status);
         updateCommitPanel(status);
         if (m_diffView)
@@ -1284,6 +1287,51 @@ std::optional<MainWindow::NewIdentity> MainWindow::askIdentity()
     return NewIdentity{name->text().trimmed(), email->text().trimmed(), global->isChecked()};
 }
 
+void MainWindow::showConflict(const QString &path)
+{
+    if (!m_session || !m_session->runner() || path.isEmpty())
+        return;
+    GitConflictKind kind = GitConflictKind::BothModified;
+    for (const GitStatusEntry &entry : m_lastStatus.entries)
+        if (entry.unmerged && entry.path == path)
+            kind = entry.conflict;
+    ConflictView *view = m_conflictViews.value(path);
+    int index = view ? m_tabs->indexOf(view) : -1;
+    if (!view) {
+        view = new ConflictView;
+        m_conflictViews.insert(path, view);
+        connect(view, &QObject::destroyed, this, [this, path] { m_conflictViews.remove(path); });
+        connect(view, &ConflictView::resolved, this, [this](const QString &resolvedPath) {
+            statusBar()->showMessage(QStringLiteral("Settled %1").arg(resolvedPath), 5000);
+            if (m_session)
+                m_session->refresh();
+        });
+        view->load(m_session->runner(), m_session->root(), path, kind);
+        index = m_tabs->addTab(view, QString());
+    }
+    m_tabs->setTabText(index, QStringLiteral("Resolve: %1").arg(QFileInfo(path).fileName()));
+    m_tabs->setTabToolTip(index, path);
+    m_tabs->setCurrentIndex(index);
+}
+
+void MainWindow::closeSettledConflictTabs(const GitStatus *status)
+{
+    const QList<QString> paths = m_conflictViews.keys();
+    for (const QString &path : paths) {
+        bool stillInConflict = false;
+        if (status) {
+            for (const GitStatusEntry &entry : status->entries)
+                stillInConflict = stillInConflict || (entry.unmerged && entry.path == path);
+        }
+        if (stillInConflict)
+            continue;
+        if (ConflictView *view = m_conflictViews.value(path)) {
+            m_tabs->removeTab(m_tabs->indexOf(view));
+            delete view; // the destroyed() connection drops it from the hash
+        }
+    }
+}
+
 void MainWindow::closeDiffTab()
 {
     if (!m_diffView)
@@ -1296,6 +1344,11 @@ bool MainWindow::closeTab(int index)
 {
     if (m_diffView && m_tabs->widget(index) == m_diffView) {
         closeDiffTab();
+        return true;
+    }
+    if (auto *conflictView = qobject_cast<ConflictView *>(m_tabs->widget(index))) {
+        m_tabs->removeTab(index);
+        delete conflictView;
         return true;
     }
     Editor *editor = editorAt(index);
@@ -1426,6 +1479,20 @@ void MainWindow::createGitPanel()
     m_gitPanel = new GitPanel(this);
     connect(m_gitPanel, &GitPanel::diffRequested, this,
             [this](const GitDiffTarget &target) { showDiff(target); });
+    connect(m_gitPanel, &GitPanel::conflictRequested, this, [this](const QString &path) { showConflict(path); });
+    connect(m_gitPanel, &GitPanel::takeSideRequested, this, [this](const QStringList &paths, bool ours) {
+        runGit(QStringLiteral("Could not settle the conflict"),
+               [paths, ours](GitBackend &git, std::stop_token stop) -> GitResult<GitOutput> {
+                   GitOutput all;
+                   for (const QString &path : paths) {
+                       GitResult<GitOutput> one =
+                           git.resolveConflict(path, ours ? GitConflictSide::Ours : GitConflictSide::Theirs, stop);
+                       if (!one)
+                           return one;
+                   }
+                   return all;
+               });
+    });
     connect(m_gitPanel, &GitPanel::stageRequested, this, [this](const QStringList &paths) {
         runGit(QStringLiteral("Could not stage"),
                [paths](GitBackend &git, std::stop_token stop) { return git.stage(paths, stop); });

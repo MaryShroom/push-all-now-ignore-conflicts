@@ -95,6 +95,27 @@ private slots:
         QCOMPARE(result.value().entries[0].path, "x");
     }
 
+    void conflictKindsFollowTheTwoLetters()
+    {
+        const QByteArray sha(40, 'a');
+        const QList<QPair<QByteArray, GitConflictKind>> table = {
+            {"UU", GitConflictKind::BothModified}, {"AA", GitConflictKind::BothAdded},
+            {"DD", GitConflictKind::BothDeleted},  {"AU", GitConflictKind::AddedByUs},
+            {"UA", GitConflictKind::AddedByThem},  {"DU", GitConflictKind::DeletedByUs},
+            {"UD", GitConflictKind::DeletedByThem}};
+        for (const auto &row : table) {
+            const auto result =
+                parseStatusV2(records({"u " + row.first + " N... 1 2 3 4 " + sha + " " + sha + " " + sha + " f.txt"}));
+            QVERIFY(result);
+            QCOMPARE(result.value().entries.size(), 1);
+            QVERIFY(result.value().entries[0].conflict == row.second);
+            QVERIFY(result.value().entries[0].unmerged);
+        }
+        // A file that is not in conflict says so.
+        const auto plain = parseStatusV2(records({"1 .M N... 100644 100644 100644 " + sha + " " + sha + " p"}));
+        QVERIFY(plain.value().entries[0].conflict == GitConflictKind::None);
+    }
+
     void typeChange()
     {
         const auto result = parseStatusV2(fixture("status-typechange.bin"));

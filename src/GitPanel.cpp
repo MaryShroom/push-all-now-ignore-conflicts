@@ -253,10 +253,40 @@ void GitPanel::updateButtons()
     m_discardButton->setEnabled(sel.canDiscard());
 }
 
+QStringList GitPanel::selectedConflicts() const
+{
+    QStringList paths;
+    auto add = [&](const QTreeWidgetItem *row) {
+        const QString path = row->data(0, kPathRole).toString();
+        if (row->data(0, kGroupRole).toInt() == Conflicts && !path.isEmpty() && !paths.contains(path))
+            paths << path;
+    };
+    for (const QTreeWidgetItem *item : m_tree->selectedItems()) {
+        if (item->parent()) {
+            add(item);
+        } else {
+            for (int i = 0; i < item->childCount(); ++i)
+                add(item->child(i));
+        }
+    }
+    return paths;
+}
+
 void GitPanel::showContextMenu(const QPoint &point)
 {
     updateButtons();
     QMenu menu(this);
+    const QStringList conflicts = selectedConflicts();
+    if (!conflicts.isEmpty()) {
+        QAction *resolve = menu.addAction(QStringLiteral("Resolve\u2026"));
+        resolve->setEnabled(conflicts.size() == 1);
+        connect(resolve, &QAction::triggered, this, [this, conflicts] { emit conflictRequested(conflicts.first()); });
+        connect(menu.addAction(QStringLiteral("Use Current (ours)")), &QAction::triggered, this,
+                [this, conflicts] { emit takeSideRequested(conflicts, true); });
+        connect(menu.addAction(QStringLiteral("Use Incoming (theirs)")), &QAction::triggered, this,
+                [this, conflicts] { emit takeSideRequested(conflicts, false); });
+        menu.addSeparator();
+    }
     for (QToolButton *button : {m_stageButton, m_unstageButton, m_discardButton}) {
         QAction *action = menu.addAction(button->text());
         action->setEnabled(button->isEnabled());
@@ -269,13 +299,17 @@ void GitPanel::emitTarget(const QTreeWidgetItem *item)
 {
     if (m_rebuilding || !item || !item->parent())
         return; // a group heading, or the list is being rebuilt
+    if (item->data(0, kGroupRole).toInt() == Conflicts) {
+        emit conflictRequested(item->data(0, kPathRole).toString());
+        return;
+    }
     GitDiffTarget target;
     target.path = item->data(0, kPathRole).toString();
     target.origPath = item->data(0, kOrigPathRole).toString();
     switch (item->data(0, kGroupRole).toInt()) {
     case Staged: target.side = GitDiffSide::Staged; break;
     case Untracked: target.side = GitDiffSide::Untracked; break;
-    default: target.side = GitDiffSide::Unstaged; break; // conflicts show git's combined diff
+    default: target.side = GitDiffSide::Unstaged; break;
     }
     emit diffRequested(target);
 }

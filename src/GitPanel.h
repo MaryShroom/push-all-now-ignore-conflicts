@@ -39,6 +39,11 @@ public:
 signals:
     // The user picked a file to look at.
     void diffRequested(const GitDiffTarget &target);
+    // The user picked a file with a merge conflict: it opens in its own view.
+    void conflictRequested(const QString &path);
+    // "Use Current" or "Use Incoming" in the context menu: take that side of
+    // each file whole and stage it.
+    void takeSideRequested(const QStringList &paths, bool ours);
 
     // What the buttons and the context menu ask for. Paths are relative to the
     // repository. Unstaging a rename lists both of its paths.
@@ -76,6 +81,7 @@ private:
         bool canDiscard() const { return !discardTracked.isEmpty() || !discardUntracked.isEmpty(); }
     };
     Selection selection() const; // the selected rows, group headings standing for all their rows
+    QStringList selectedConflicts() const;
     void updateButtons();
     void showContextMenu(const QPoint &point);
     void emitTarget(const QTreeWidgetItem *item);

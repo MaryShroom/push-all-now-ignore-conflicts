@@ -84,6 +84,8 @@ add_library(panic_git STATIC
     src/git/GitCli.cpp
     src/git/GitCli.h
     src/git/GitJobRunner.cpp
+    src/git/ConflictParser.cpp
+    src/git/ConflictParser.h
     src/git/GitLogParser.cpp
     src/git/GitLogParser.h
     src/git/GitJobRunner.h
@@ -135,6 +137,8 @@ add_library(panic_gitui STATIC
     src/BranchDialog.cpp
     src/BranchDialog.h
     src/CommitPanel.cpp
+    src/ConflictView.cpp
+    src/ConflictView.h
     src/CommitPanel.h
     src/DiffView.cpp
     src/DiffView.h

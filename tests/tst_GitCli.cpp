@@ -664,6 +664,128 @@ private slots:
         repo.commitAll("main change");
     }
 
+    // ---- settling a conflict by taking a side -----------------------------------
+
+    static GitStatusEntry statusOf(GitCli &git, const QString &path)
+    {
+        const auto status = git.status();
+        if (!status) {
+            qWarning() << "status failed:" << status.error().message << status.error().stderrText;
+            return {};
+        }
+        for (const GitStatusEntry &e : status.value().entries)
+            if (e.path == path)
+                return e;
+        return {};
+    }
+
+    void statusSaysWhyAFileIsInConflict()
+    {
+        TestRepo repo;
+        makeConflict(repo);
+        repo.git({"merge", "topic"});
+        GitCli git(repo.path());
+        QCOMPARE(statusOf(git, "a.txt").conflict, GitConflictKind::BothModified);
+    }
+
+    void takingOursOrTheirsSettlesAContentConflict()
+    {
+        for (const bool ours : {true, false}) {
+            TestRepo repo;
+            makeConflict(repo);
+            repo.git({"merge", "topic"});
+            GitCli git(repo.path());
+            QVERIFY(statusOf(git, "a.txt").unmerged);
+            const auto result = git.resolveConflict("a.txt", ours ? GitConflictSide::Ours : GitConflictSide::Theirs);
+            QVERIFY(result);
+            QCOMPARE(repo.read("a.txt"), ours ? QByteArray("main\n") : QByteArray("topic\n"));
+            const GitStatusEntry after = statusOf(git, "a.txt");
+            QVERIFY(!after.unmerged);
+            // Staged: theirs differs from HEAD, ours is the same as HEAD.
+            QCOMPARE(after.index, ours ? GitFileState::Unmodified : GitFileState::Modified);
+            QVERIFY(git.status().value().merging); // still mid-merge until committed
+            QVERIFY(git.commit("merged", false));
+            QVERIFY(!git.status().value().merging);
+        }
+    }
+
+    void aSideThatDeletedTheFileDeletesIt()
+    {
+        // main deletes a.txt, topic changes it.
+        TestRepo repo;
+        repo.write("a.txt", "base\n");
+        repo.write("keep.txt", "k\n");
+        repo.commitAll("base");
+        repo.git({"switch", "-q", "-c", "topic"});
+        repo.write("a.txt", "topic\n");
+        repo.commitAll("topic");
+        repo.git({"switch", "-q", "main"});
+        repo.git({"rm", "-q", "a.txt"});
+        repo.commitAll("main deletes");
+        for (const bool ours : {true, false}) {
+            repo.git({"merge", "topic"});
+            GitCli git(repo.path());
+            QCOMPARE(statusOf(git, "a.txt").conflict, GitConflictKind::DeletedByUs);
+            QVERIFY(git.resolveConflict("a.txt", ours ? GitConflictSide::Ours : GitConflictSide::Theirs));
+            QVERIFY(!statusOf(git, "a.txt").unmerged);
+            QCOMPARE(QFileInfo::exists(repo.file("a.txt")), !ours); // ours deleted it, theirs keeps it
+            if (!ours)
+                QCOMPARE(repo.read("a.txt"), QByteArray("topic\n"));
+            repo.git({"merge", "--abort"});
+        }
+    }
+
+    void theOtherDirectionOfDeleteVersusChange()
+    {
+        TestRepo repo;
+        repo.write("a.txt", "base\n");
+        repo.commitAll("base");
+        repo.git({"switch", "-q", "-c", "topic"});
+        repo.git({"rm", "-q", "a.txt"});
+        repo.commitAll("topic deletes");
+        repo.git({"switch", "-q", "main"});
+        repo.write("a.txt", "main\n");
+        repo.commitAll("main changes");
+        repo.git({"merge", "topic"});
+        GitCli git(repo.path());
+        QCOMPARE(statusOf(git, "a.txt").conflict, GitConflictKind::DeletedByThem);
+        QVERIFY(git.resolveConflict("a.txt", GitConflictSide::Theirs)); // theirs deleted it
+        QVERIFY(!QFileInfo::exists(repo.file("a.txt")));
+        QVERIFY(!statusOf(git, "a.txt").unmerged);
+    }
+
+    void bothAddedCanTakeEitherSide()
+    {
+        TestRepo repo;
+        repo.write("x.txt", "x\n");
+        repo.commitAll("base");
+        repo.git({"switch", "-q", "-c", "topic"});
+        repo.write("new.txt", "topic\n");
+        repo.commitAll("topic adds");
+        repo.git({"switch", "-q", "main"});
+        repo.write("new.txt", "main\n");
+        repo.commitAll("main adds");
+        repo.git({"merge", "topic"});
+        GitCli git(repo.path());
+        QCOMPARE(statusOf(git, "new.txt").conflict, GitConflictKind::BothAdded);
+        QVERIFY(git.resolveConflict("new.txt", GitConflictSide::Theirs));
+        QCOMPARE(repo.read("new.txt"), QByteArray("topic\n"));
+    }
+
+    void onlyConflictedPathsCanBeSettled()
+    {
+        TestRepo repo;
+        makeConflict(repo);
+        repo.git({"merge", "topic"});
+        repo.write("other.txt", "o\n");
+        GitCli git(repo.path());
+        QVERIFY(!git.resolveConflict("other.txt", GitConflictSide::Ours));
+        QVERIFY(!git.resolveConflict("", GitConflictSide::Ours));
+        QVERIFY(!git.resolveConflict("--all", GitConflictSide::Ours));
+        QVERIFY(QFileInfo::exists(repo.file("other.txt")));
+        QVERIFY(statusOf(git, "a.txt").unmerged); // nothing was touched
+    }
+
     void branchesKnowTheirRemoteAndHowFarApart()
     {
         TestRepo remote(false);

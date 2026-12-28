@@ -56,6 +56,12 @@ public:
             f.write(content);
     }
 
+    QByteArray read(const QString &relative) const
+    {
+        QFile f(file(relative));
+        return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+    }
+
     void commitAll(const QString &message) const
     {
         git({"add", "-A"});

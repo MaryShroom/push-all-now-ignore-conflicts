@@ -2,6 +2,7 @@
 
 #include <QHash>
 #include <QMainWindow>
+#include <QPointer>
 #include <QString>
 
 #include "git/GitJobRunner.h"
@@ -13,6 +14,7 @@
 
 class AskpassServer;
 class CommitPanel;
+class ConflictView;
 class DiffView;
 class GitBackend;
 class Editor;
@@ -49,6 +51,10 @@ private:
     void startRepoSession();
     void showDiff(const GitDiffTarget &target);
     void closeDiffTab();
+    // Opens the view that settles one conflicted file, in its own tab.
+    void showConflict(const QString &path);
+    // Closes the tabs of files that are no longer in conflict (all of them when `all`).
+    void closeSettledConflictTabs(const GitStatus *status);
     // Runs a git change on the worker thread, then refreshes the status.
     // `failure` starts the message shown if git refuses.
     void runGit(const QString &failure,
@@ -131,6 +137,7 @@ private:
     HistoryPanel *m_history = nullptr;
     bool m_historyStale = false;
     CommitPanel *m_commitPanel = nullptr;
+    QHash<QString, QPointer<ConflictView>> m_conflictViews; // by path, one tab each
     DiffView *m_diffView = nullptr; // one tab, reused for whichever file is picked
     RepoSession *m_session = nullptr;
     GitStatus m_lastStatus;

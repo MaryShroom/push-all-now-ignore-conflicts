@@ -168,6 +168,88 @@ private slots:
     }
 
 private slots:
+    void aConflictRowOpensTheResolveViewNotADiff()
+    {
+        GitPanel panel;
+        panel.resize(300, 400);
+        panel.showStatus(sampleStatus());
+        panel.show();
+        auto *tree = panel.findChild<QTreeWidget *>();
+        QSignalSpy conflicts(&panel, &GitPanel::conflictRequested);
+        QSignalSpy diffs(&panel, &GitPanel::diffRequested);
+        tree->setCurrentItem(find(tree, "Merge Conflicts", "conflict.txt"));
+        QCOMPARE(conflicts.count(), 1);
+        QCOMPARE(conflicts.last().at(0).toString(), QString("conflict.txt"));
+        QCOMPARE(diffs.count(), 0);
+        tree->setCurrentItem(find(tree, "Changes", "changed.txt"));
+        QCOMPARE(conflicts.count(), 1);
+        QCOMPARE(diffs.count(), 1);
+    }
+
+    void theContextMenuOfConflictsTakesASide()
+    {
+        GitPanel panel;
+        panel.resize(300, 400);
+        GitStatus status = sampleStatus();
+        GitStatusEntry second;
+        second.path = "second.txt";
+        second.unmerged = true;
+        status.entries << second;
+        panel.showStatus(status);
+        panel.show();
+        auto *tree = panel.findChild<QTreeWidget *>();
+        QSignalSpy sides(&panel, &GitPanel::takeSideRequested);
+        QSignalSpy conflicts(&panel, &GitPanel::conflictRequested);
+
+        auto choose = [&](const QString &text) {
+            QTimer::singleShot(0, [text] {
+                auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+                QVERIFY(menu);
+                for (QAction *action : menu->actions())
+                    if (action->text() == text)
+                        action->trigger();
+                menu->close();
+            });
+            const QRect rect = tree->visualItemRect(tree->selectedItems().first());
+            emit tree->customContextMenuRequested(rect.center());
+        };
+
+        // Both files, by selecting the group heading.
+        QTreeWidgetItem *group = nullptr;
+        for (int i = 0; i < tree->topLevelItemCount(); ++i)
+            if (tree->topLevelItem(i)->text(0).startsWith("Merge Conflicts"))
+                group = tree->topLevelItem(i);
+        QVERIFY(group);
+        select(tree, {group});
+        choose("Use Incoming (theirs)");
+        QCOMPARE(sides.count(), 1);
+        QCOMPARE(sides.last().at(0).toStringList(), (QStringList{"conflict.txt", "second.txt"}));
+        QCOMPARE(sides.last().at(1).toBool(), false);
+
+        select(tree, {find(tree, "Merge Conflicts", "second.txt")});
+        choose("Use Current (ours)");
+        QCOMPARE(sides.count(), 2);
+        QCOMPARE(sides.last().at(0).toStringList(), (QStringList{"second.txt"}));
+        QCOMPARE(sides.last().at(1).toBool(), true);
+
+        const int before = conflicts.count();
+        choose("Resolve\u2026");
+        QCOMPARE(conflicts.count(), before + 1);
+        QCOMPARE(conflicts.last().at(0).toString(), QString("second.txt"));
+
+        // Other rows have no conflict entries in the menu.
+        select(tree, {find(tree, "Changes", "changed.txt")});
+        QTimer::singleShot(0, [] {
+            auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+            QVERIFY(menu);
+            for (QAction *action : menu->actions())
+                QVERIFY2(!action->text().startsWith("Use "), qPrintable(action->text()));
+            menu->close();
+        });
+        emit tree->customContextMenuRequested(tree->visualItemRect(tree->selectedItems().first()).center());
+        QCOMPARE(sides.count(), 2);
+    }
+
     void buttonsFollowTheSelection()
     {
         GitPanel panel;

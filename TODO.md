@@ -90,5 +90,5 @@ Optional track, not decided yet. Does not block Stages 2 to 6. Weigh it against:
 ## Later
 - [x] Commit graph: History dock (View menu), lane graph painted on the CPU, pages of 400 loaded while scrolling, message pane, read-only commit diff tab (double click or Enter), branch/tag here. Reads only while the dock is shown. Paging uses `--skip`, which slows down in very large repositories; `git cat-file --batch` or libgit2 could replace it
 - [ ] Rebase
-- [ ] Conflict resolution
+- [x] Conflict resolution: a tab per conflicted file with Accept Current / Incoming / Both on each conflict, Next/Previous, Undo, Save and Mark Resolved; files deleted on one side, binary and huge files take one side whole; "Use Current" / "Use Incoming" in the context menu. Not done: a three-way (base / ours / theirs / result) layout, and resolving while the file is open and edited in a tab
 - [ ] Native Wayland (`qt6-wayland`)

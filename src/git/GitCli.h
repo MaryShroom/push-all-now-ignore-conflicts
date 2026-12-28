@@ -26,6 +26,8 @@ public:
     GitResult<std::optional<QByteArray>> fileAtHead(const QString &relativePath,
                                                     std::stop_token stop = {}) override;
     GitResult<GitOutput> stage(const QStringList &paths, std::stop_token stop = {}) override;
+    GitResult<GitOutput> resolveConflict(const QString &path, GitConflictSide side,
+                                         std::stop_token stop = {}) override;
     GitResult<GitOutput> unstage(const QStringList &paths, std::stop_token stop = {}) override;
     GitResult<GitOutput> discard(const QStringList &paths, std::stop_token stop = {}) override;
     GitResult<GitOutput> applyToIndex(const QByteArray &patch, GitPatchDirection direction,

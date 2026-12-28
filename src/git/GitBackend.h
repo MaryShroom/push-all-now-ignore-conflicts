@@ -48,6 +48,10 @@ public:
                                                             std::stop_token stop = {}) = 0;
 
     virtual GitResult<GitOutput> stage(const QStringList &paths, std::stop_token stop = {}) = 0;
+    // Settles a conflicted file by taking one side whole and staging that. A
+    // side that deleted the file deletes it. Only for unmerged paths.
+    virtual GitResult<GitOutput> resolveConflict(const QString &path, GitConflictSide side,
+                                                 std::stop_token stop = {}) = 0;
     virtual GitResult<GitOutput> unstage(const QStringList &paths, std::stop_token stop = {}) = 0;
 
     // Throws away working tree changes to tracked files. Destructive, so

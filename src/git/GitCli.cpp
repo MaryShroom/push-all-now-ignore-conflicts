@@ -584,6 +584,46 @@ GitResult<GitOutput> GitCli::stage(const QStringList &paths, std::stop_token sto
     return execForOutput(withPaths({QStringLiteral("add")}, paths), nullptr, stop);
 }
 
+GitResult<GitOutput> GitCli::resolveConflict(const QString &path, GitConflictSide side,
+                                             std::stop_token stop)
+{
+    if (path.isEmpty())
+        return makeError(GitErrorKind::CommandFailed, QStringLiteral("No file given"));
+    // The index holds the sides of an unmerged path as stages 1 (base), 2
+    // (ours) and 3 (theirs). A side that deleted the file has no stage.
+    const GitResult<GitOutput> listed = execForOutput(
+        withPaths({QStringLiteral("ls-files"), QStringLiteral("-u"), QStringLiteral("-z")}, {path}), nullptr,
+        stop);
+    if (!listed)
+        return listed.error();
+    const int wanted = side == GitConflictSide::Ours ? 2 : 3;
+    bool unmerged = false;
+    bool present = false;
+    for (const QString &record : listed.value().stdoutText.split(QChar(0), Qt::SkipEmptyParts)) {
+        const qsizetype tab = record.indexOf(QChar('\t'));
+        const QStringList head = (tab < 0 ? record : record.left(tab)).split(QChar(' '));
+        if (head.size() != 3)
+            continue;
+        unmerged = true;
+        present = present || head[2].toInt() == wanted;
+    }
+    if (!unmerged)
+        return makeError(GitErrorKind::CommandFailed, QStringLiteral("%1 is not in conflict").arg(path));
+
+    if (present) {
+        const GitResult<GitOutput> taken = execForOutput(
+            withPaths({QStringLiteral("checkout"), side == GitConflictSide::Ours ? QStringLiteral("--ours")
+                                                                                 : QStringLiteral("--theirs")},
+                      {path}),
+            nullptr, stop);
+        if (!taken)
+            return taken.error();
+        return execForOutput(withPaths({QStringLiteral("add")}, {path}), nullptr, stop);
+    }
+    return execForOutput(withPaths({QStringLiteral("rm"), QStringLiteral("-q"), QStringLiteral("-f")}, {path}),
+                         nullptr, stop);
+}
+
 GitResult<GitOutput> GitCli::unstage(const QStringList &paths, std::stop_token stop)
 {
     if (paths.isEmpty())

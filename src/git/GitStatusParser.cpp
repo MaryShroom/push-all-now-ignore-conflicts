@@ -58,6 +58,18 @@ bool parseXY(const QByteArray &xy, GitStatusEntry &entry)
     return true;
 }
 
+GitConflictKind conflictKind(const QByteArray &xy)
+{
+    if (xy == "UU") return GitConflictKind::BothModified;
+    if (xy == "AA") return GitConflictKind::BothAdded;
+    if (xy == "DD") return GitConflictKind::BothDeleted;
+    if (xy == "AU") return GitConflictKind::AddedByUs;
+    if (xy == "UA") return GitConflictKind::AddedByThem;
+    if (xy == "DU") return GitConflictKind::DeletedByUs;
+    if (xy == "UD") return GitConflictKind::DeletedByThem;
+    return GitConflictKind::BothModified; // unknown: treat like the common case
+}
+
 } // namespace
 
 GitResult<GitStatus> parseStatusV2(const QByteArray &output)
@@ -136,6 +148,7 @@ GitResult<GitStatus> parseStatusV2(const QByteArray &output)
             if (!splitFields(record, 10, fields, path) || fields[1].size() != 2)
                 return invalid(QStringLiteral("bad unmerged entry"), record);
             entry.unmerged = true;
+            entry.conflict = conflictKind(fields[1]);
             entry.path = QString::fromUtf8(path);
         } else if (kind == '?') {
             // ? path

@@ -78,6 +78,22 @@ enum class GitFileState : char {
     Copied = 'C',
 };
 
+// Why a file is unmerged, from the two letters git prints for it. "Us" is the
+// branch you are on, "them" the one being merged in.
+enum class GitConflictKind {
+    None,         // not a conflict
+    BothModified, // UU
+    BothAdded,    // AA
+    BothDeleted,  // DD
+    AddedByUs,    // AU
+    AddedByThem,  // UA
+    DeletedByUs,  // DU
+    DeletedByThem // UD
+};
+
+// Which side of a conflict to take.
+enum class GitConflictSide { Ours, Theirs };
+
 struct GitStatusEntry {
     QString path;
     QString origPath; // set for renames and copies
@@ -85,6 +101,7 @@ struct GitStatusEntry {
     GitFileState worktree = GitFileState::Unmodified; // unstaged side
     bool untracked = false;
     bool unmerged = false; // conflict; index and worktree are not meaningful
+    GitConflictKind conflict = GitConflictKind::None; // set when unmerged
 
     bool operator==(const GitStatusEntry &) const = default;
 };
