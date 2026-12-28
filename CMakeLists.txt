@@ -173,7 +173,18 @@ target_link_libraries(panic PRIVATE
 
 include(GNUInstallDirs)
 install(TARGETS panic panic-askpass RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-install(FILES data/panic.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+# The launcher starts programs with the PATH of the desktop session, which often
+# lacks ~/.local/bin, so the desktop file gets the full path of the installed
+# binary. It is filled in at install time so `--prefix` and DESTDIR both work.
+install(CODE "
+    set(_exec \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}/panic\")
+    file(READ \"${CMAKE_CURRENT_SOURCE_DIR}/data/panic.desktop.in\" _desktop)
+    string(REPLACE \"@PANIC_EXEC@\" \"\${_exec}\" _desktop \"\${_desktop}\")
+    set(_dir \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_DATADIR}/applications\")
+    file(MAKE_DIRECTORY \"\${_dir}\")
+    file(WRITE \"\${_dir}/panic.desktop\" \"\${_desktop}\")
+    message(STATUS \"Installing: \${_dir}/panic.desktop\")
+")
 install(FILES data/panic.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
 
 if(MSVC)
