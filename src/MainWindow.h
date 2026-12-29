@@ -101,6 +101,18 @@ private:
     bool confirmDiscard(const QString &what, const QString &detail);
     void createTabActions();
 
+    // The Files dock as a small file manager.
+    QString treeTargetDir() const;       // the folder a new entry in the tree goes to
+    QString newFileTargetDir() const;    // the folder File > New File uses
+    void newFileInDialog();
+    void newFileIn(const QString &dir);
+    void newFolderIn(const QString &dir);
+    void renameSelected();
+    void trashSelected();
+    void showTreeMenu(const QPoint &pos);
+    void closeFilesUnder(const QString &path);
+    QString askName(const QString &title, const QString &label, const QString &initial = {});
+
     // What we know about the file an editor shows, apart from its text.
     struct OpenFile {
         QString path;
@@ -132,6 +144,8 @@ private:
     QMenu *m_viewMenu = nullptr;
     QTabWidget *m_tabs = nullptr;
     QTreeView *m_tree = nullptr;
+    QAction *m_treeRename = nullptr;
+    QAction *m_treeTrash = nullptr;
     QFileSystemModel *m_fsModel = nullptr;
     QDockWidget *m_filesDock = nullptr;
     QDockWidget *m_gitDock = nullptr;

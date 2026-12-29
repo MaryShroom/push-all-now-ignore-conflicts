@@ -93,3 +93,18 @@ Optional track, not decided yet. Does not block Stages 2 to 6. Weigh it against:
 - [x] Rebase: "Rebase onto this" in the branch dialog opens a plan (keep, drop, squash, fixup, reorder) or runs a plain rebase; a banner shows the step and has Continue / Skip / Abort; conflicts open in the resolve tab. Not done: reword and edit steps, `--rebase-merges`, autosquash, and rebasing from the History graph
 - [x] Conflict resolution: a tab per conflicted file with Accept Current / Incoming / Both on each conflict, Next/Previous, Undo, Save and Mark Resolved; files deleted on one side, binary and huge files take one side whole; "Use Current" / "Use Incoming" in the context menu. Not done: a three-way (base / ours / theirs / result) layout, and resolving while the file is open and edited in a tab
 - [x] Native Wayland (`qt6-wayland`): Qt picks it by itself in a Wayland session; sets the app id (`panic`), installs `panic.desktop` and an icon (`cmake --install`). Checked on a headless weston: starts, 0% idle CPU, 0 wakeups/s. Not checked on a real seat: clipboard, middle-click paste, input methods, focus. Qt 6.4 scales by whole numbers only on Wayland (fractional needs Qt 6.5). The Wayland plugin probes EGL once at start-up (prints driver warnings where there is no GPU); there is no switch to stop it without a different warning
+- [x] Files dock as a small file manager: right-click (or F2 / Delete in the tree) for New File, New Folder, Rename and Move to Trash. A new entry goes in the clicked folder, in the folder of a clicked file, or in the opened folder when you click empty space. Rename moves open tabs with the file (and the language follows the new extension). Delete only moves to the trash, after a confirmation, and closes its tabs. File > New File (Ctrl+N) asks for a name and creates it in the folder of the current tab's file (or the selected folder when the Files dock has focus), then opens it. Names never replace an existing file. Not done: untitled buffers with Save As, copy / cut / paste and drag and drop of files, reveal in the system file manager, undo of a rename or trash
+
+## Candidates (not started)
+- [ ] Copy / Select All context menu in the diff and conflict views
+- [ ] Paste Selection (middle-click clipboard) in the editor context menu
+- [ ] Rebase: reword and edit steps, `--rebase-merges`, autosquash, rebasing from the History graph
+- [ ] Conflicts: three-way (base / ours / theirs / result) layout; resolve while the file is open and edited in a tab
+- [ ] Tests for `MainWindow` (there are none)
+- [ ] Markdown: highlight fenced code blocks by their language, tables, front matter
+- [ ] Markdown: emphasis inside a heading loses the heading colour
+- [ ] Python: type hints such as `list[int]` are only partly coloured
+- [ ] Fractional scaling on Wayland needs Qt 6.5 or later
+- [ ] Check clipboard, input methods and focus on a real Wayland seat
+- [ ] History graph: `--skip` paging is slow in huge repositories
+- [ ] Files dock: copy / cut / paste, drag and drop, reveal in the system file manager, untitled buffers with Save As

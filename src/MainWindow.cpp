@@ -11,6 +11,7 @@
 #include "HistoryPanel.h"
 #include "RebaseDialog.h"
 #include "RemoteDialogs.h"
+#include "FileOps.h"
 #include "git/PushToRemotes.h"
 #include "git/GitCli.h"
 #include "git/RepoSession.h"
@@ -105,6 +106,11 @@ MainWindow::MainWindow(QWidget *parent)
 
     m_fileMenu = menuBar()->addMenu("&File");
     QAction *openFolderAction = m_fileMenu->addAction("&Open Folder...");
+    QAction *newFileAction = new QAction("&New File...", this);
+    newFileAction->setObjectName("newFileAction");
+    newFileAction->setShortcut(QKeySequence::New);
+    m_fileMenu->insertAction(openFolderAction, newFileAction);
+    connect(newFileAction, &QAction::triggered, this, &MainWindow::newFileInDialog);
     openFolderAction->setShortcut(QKeySequence::Open);
     connect(openFolderAction, &QAction::triggered, this, &MainWindow::chooseFolder);
 
@@ -1477,12 +1483,208 @@ void MainWindow::createFileTree()
             openFile(m_fsModel->filePath(index));
     });
 
+    m_tree->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_tree, &QWidget::customContextMenuRequested, this, &MainWindow::showTreeMenu);
+
+    // F2 and Delete work while the tree has focus.
+    m_treeRename = new QAction("Rename...", m_tree);
+    m_treeRename->setObjectName("renameAction");
+    m_treeRename->setShortcut(QKeySequence(Qt::Key_F2));
+    m_treeRename->setShortcutContext(Qt::WidgetShortcut);
+    m_tree->addAction(m_treeRename);
+    connect(m_treeRename, &QAction::triggered, this, &MainWindow::renameSelected);
+    m_treeTrash = new QAction("Move to Trash...", m_tree);
+    m_treeTrash->setObjectName("trashAction");
+    m_treeTrash->setShortcut(QKeySequence::Delete);
+    m_treeTrash->setShortcutContext(Qt::WidgetShortcut);
+    m_tree->addAction(m_treeTrash);
+    connect(m_treeTrash, &QAction::triggered, this, &MainWindow::trashSelected);
+    auto syncTreeActions = [this] {
+        const bool has = m_tree->currentIndex().isValid();
+        m_treeRename->setEnabled(has);
+        m_treeTrash->setEnabled(has);
+    };
+    connect(m_tree->selectionModel(), &QItemSelectionModel::currentChanged, this, syncTreeActions);
+    syncTreeActions();
+
     m_filesDock = new QDockWidget("Files", this);
     m_filesDock->setObjectName("filesDock");
     m_filesDock->setWidget(m_tree);
     addDockWidget(Qt::LeftDockWidgetArea, m_filesDock);
 
     m_viewMenu->addAction(m_filesDock->toggleViewAction());
+}
+
+QString MainWindow::askName(const QString &title, const QString &label, const QString &initial)
+{
+    bool ok = false;
+    const QString name = QInputDialog::getText(this, title, label, QLineEdit::Normal, initial, &ok);
+    return ok ? name : QString();
+}
+
+// A folder row is its own target; a file row targets the folder it is in; no
+// row (empty space) targets the opened folder.
+QString MainWindow::treeTargetDir() const
+{
+    const QModelIndex index = m_tree->currentIndex();
+    if (!index.isValid())
+        return m_rootPath;
+    const QString path = m_fsModel->filePath(index);
+    return m_fsModel->isDir(index) ? path : QFileInfo(path).absolutePath();
+}
+
+// With the tree focused the tree decides; otherwise the folder of the file in
+// the current tab, then the opened folder.
+QString MainWindow::newFileTargetDir() const
+{
+    if (m_tree->hasFocus() && !m_rootPath.isEmpty())
+        return treeTargetDir();
+    if (const Editor *editor = currentEditor()) {
+        const QString path = m_files.value(editor).path;
+        if (!path.isEmpty())
+            return QFileInfo(path).absolutePath();
+    }
+    return m_rootPath;
+}
+
+void MainWindow::newFileInDialog()
+{
+    newFileIn(newFileTargetDir());
+}
+
+void MainWindow::newFileIn(const QString &dir)
+{
+    if (dir.isEmpty()) {
+        statusBar()->showMessage("Open a folder first (Ctrl+O)", 5000);
+        return;
+    }
+    const QString name = askName("New File", QString("Name of the new file in %1:").arg(QDir::toNativeSeparators(dir)));
+    if (name.isEmpty())
+        return;
+    const fileops::Result made = fileops::createFile(dir, name);
+    if (!made.ok()) {
+        QMessageBox::warning(this, "New File", made.error);
+        return;
+    }
+    m_tree->expand(m_fsModel->index(dir));
+    openFile(made.path);
+}
+
+void MainWindow::newFolderIn(const QString &dir)
+{
+    if (dir.isEmpty()) {
+        statusBar()->showMessage("Open a folder first (Ctrl+O)", 5000);
+        return;
+    }
+    const QString name = askName("New Folder", QString("Name of the new folder in %1:").arg(QDir::toNativeSeparators(dir)));
+    if (name.isEmpty())
+        return;
+    const fileops::Result made = fileops::createFolder(dir, name);
+    if (!made.ok()) {
+        QMessageBox::warning(this, "New Folder", made.error);
+        return;
+    }
+    m_tree->expand(m_fsModel->index(dir));
+    statusBar()->showMessage(QString("Created %1").arg(name), 5000);
+}
+
+void MainWindow::renameSelected()
+{
+    const QModelIndex index = m_tree->currentIndex();
+    if (!index.isValid())
+        return;
+    const QString path = m_fsModel->filePath(index);
+    const QString oldName = QFileInfo(path).fileName();
+    const QString name = askName("Rename", QString("New name for %1:").arg(oldName), oldName);
+    if (name.isEmpty() || name == oldName)
+        return;
+    const fileops::Result renamed = fileops::rename(path, name);
+    if (!renamed.ok()) {
+        QMessageBox::warning(this, "Rename", renamed.error);
+        return;
+    }
+    // Tabs showing the file (or files inside a renamed folder) follow it.
+    for (int i = 0; i < m_tabs->count(); ++i) {
+        Editor *editor = editorAt(i);
+        if (!editor)
+            continue;
+        OpenFile &open = m_files[editor];
+        if (!fileops::isInside(open.path, path))
+            continue;
+        open.path = fileops::retarget(open.path, path, renamed.path);
+        const QString fileName = QFileInfo(open.path).fileName();
+        editor->setFileName(fileName); // the language follows the new extension
+        m_tabs->setTabToolTip(i, open.path);
+        updateTabTitle(editor);
+    }
+    refreshChangeBases();
+}
+
+void MainWindow::closeFilesUnder(const QString &path)
+{
+    for (int i = m_tabs->count() - 1; i >= 0; --i) {
+        Editor *editor = editorAt(i);
+        if (!editor || !fileops::isInside(m_files.value(editor).path, path))
+            continue;
+        m_tabs->removeTab(i);
+        m_files.remove(editor);
+        delete editor->widget();
+    }
+}
+
+void MainWindow::trashSelected()
+{
+    const QModelIndex index = m_tree->currentIndex();
+    if (!index.isValid())
+        return;
+    const QString path = m_fsModel->filePath(index);
+    const QString name = QFileInfo(path).fileName();
+    bool unsaved = false;
+    for (int i = 0; i < m_tabs->count(); ++i) {
+        const Editor *editor = editorAt(i);
+        if (editor && editor->isModified() && fileops::isInside(m_files.value(editor).path, path))
+            unsaved = true;
+    }
+    QString detail = m_fsModel->isDir(index) ? "The folder and everything in it go to the trash."
+                                             : "The file goes to the trash.";
+    if (unsaved)
+        detail += " Unsaved changes in open tabs are lost.";
+    if (!confirmAction(QString("Move %1 to the trash?").arg(name), detail, "Move to Trash"))
+        return;
+    const fileops::Result gone = fileops::moveToTrash(path);
+    if (!gone.ok()) {
+        QMessageBox::warning(this, "Move to Trash", gone.error);
+        return;
+    }
+    closeFilesUnder(path);
+    statusBar()->showMessage(QString("Moved %1 to the trash").arg(name), 5000);
+}
+
+void MainWindow::showTreeMenu(const QPoint &pos)
+{
+    const QModelIndex index = m_tree->indexAt(pos);
+    if (index.isValid()) {
+        m_tree->setCurrentIndex(index);
+    } else {
+        m_tree->clearSelection();
+        m_tree->setCurrentIndex(QModelIndex());
+    }
+
+    QMenu menu;
+    const bool haveRoot = !m_rootPath.isEmpty();
+    QAction *newFile = menu.addAction("New File...");
+    newFile->setObjectName("treeNewFile");
+    newFile->setEnabled(haveRoot);
+    const QString dir = treeTargetDir(); // fixed now: focus moves while the menu is open
+    connect(newFile, &QAction::triggered, this, [this, dir] { newFileIn(dir); });
+    QAction *newFolder = menu.addAction("New Folder...");
+    newFolder->setObjectName("treeNewFolder");
+    newFolder->setEnabled(haveRoot);
+    connect(newFolder, &QAction::triggered, this, [this, dir] { newFolderIn(dir); });
+    menu.addSeparator();
+    menu.addAction(m_treeRename);
+    menu.addAction(m_treeTrash);
+    menu.exec(m_tree->viewport()->mapToGlobal(pos));
 }
 
 void MainWindow::createHistoryDock()

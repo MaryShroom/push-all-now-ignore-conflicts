@@ -87,6 +87,13 @@ else()
 endif()
 
 # Everything that talks to git. No widgets, so tests can use it too.
+add_library(panic_files STATIC
+    src/files/FileOps.cpp
+    src/files/FileOps.h
+)
+target_include_directories(panic_files PUBLIC src/files)
+target_link_libraries(panic_files PUBLIC Qt6::Core)
+
 add_library(panic_git STATIC
     src/git/DiffParser.cpp
     src/git/DiffParser.h
@@ -160,7 +167,7 @@ add_library(panic_gitui STATIC
     src/RemoteDialogs.h
 )
 target_include_directories(panic_gitui PUBLIC src)
-target_link_libraries(panic_gitui PUBLIC panic_editor panic_git Qt6::Widgets)
+target_link_libraries(panic_gitui PUBLIC panic_editor panic_git panic_files Qt6::Widgets)
 
 add_executable(panic
     src/main.cpp
