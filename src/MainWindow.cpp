@@ -11,6 +11,7 @@
 #include "HistoryPanel.h"
 #include "RebaseDialog.h"
 #include "RemoteDialogs.h"
+#include "WindowLayout.h"
 #include "FileOps.h"
 #include "git/PushToRemotes.h"
 #include "git/GitCli.h"
@@ -102,7 +103,6 @@ MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
 {
     setWindowTitle("PANIC");
-    resize(1100, 700);
 
     m_fileMenu = menuBar()->addMenu("&File");
     QAction *openFolderAction = m_fileMenu->addAction("&Open Folder...");
@@ -138,6 +138,13 @@ MainWindow::MainWindow(QWidget *parent)
     });
 
     resizeDocks({m_filesDock, m_gitDock}, {240, 300}, Qt::Horizontal);
+
+    // Window place, size and docks as they were left; a first start fits the screen.
+    QSettings settings(QStringLiteral("PANIC"), QStringLiteral("panic"));
+    if (windowlayout::restore(this, settings))
+        windowlayout::keepOnScreen(this);
+    else
+        windowlayout::applyDefault(this);
 
     statusBar()->showMessage("Open a folder with Ctrl+O");
 }
@@ -1502,6 +1509,8 @@ void MainWindow::closeEvent(QCloseEvent *event)
             return;
         }
     }
+    QSettings settings(QStringLiteral("PANIC"), QStringLiteral("panic"));
+    windowlayout::save(this, settings);
     event->accept();
 }
 

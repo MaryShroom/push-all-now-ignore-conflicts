@@ -110,7 +110,7 @@ Optional track, not decided yet. Does not block Stages 2 to 6. Weigh it against:
 - [ ] Check clipboard, input methods and focus on a real Wayland seat
 - [ ] History graph: `--skip` paging is slow in huge repositories
 - [ ] Files dock: copy / cut / paste, drag and drop, reveal in the system file manager, untitled buffers with Save As
-- [ ] App settings: remember the window position, size and maximised state, and the state of the docks (History undocked or floating, Git and Files hidden, dock sizes and sides); restore them at start-up. Today only word wrap is remembered
-- [ ] First start with no saved settings: size the window to fit inside the monitor (a share of the available screen, centred) instead of a fixed size; also pull a restored window back on screen when a monitor is gone
+- [x] Window layout is remembered: position, size, maximised state, and the docks (floating or docked, hidden, sizes, sides), saved when the window closes (`window/geometry` and `window/state` in the PANIC settings; a layout version resets only the docks when they change). Not done: remembering the last opened folder and open tabs, a settings dialog, saving while running (a crash loses the session's layout), and window position on Wayland (the compositor decides it)
+- [x] First start with no saved settings: the window is 80% of the screen's usable area (never below 640x400 unless the screen is smaller), centred. A saved window that is off every screen (monitor unplugged) is centred and shrunk to fit; one bigger than its screen is shrunk
 - [ ] Terminal emulator inside the app (a dock, in the opened folder; must stay at zero idle CPU)
 - [ ] Find and Find & Replace in the code editor (Ctrl+F / Ctrl+H: case, whole word, regex; next / previous; replace one / all as a single undo step; must work on huge files without freezing)

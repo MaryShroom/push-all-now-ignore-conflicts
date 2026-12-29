@@ -147,6 +147,8 @@ target_link_libraries(panic-askpass PRIVATE panic_askpass)
 
 # The git panel and the diff view: widgets that show what git reports.
 add_library(panic_gitui STATIC
+    src/WindowLayout.cpp
+    src/WindowLayout.h
     src/BranchDialog.cpp
     src/BranchDialog.h
     src/CommitPanel.cpp
