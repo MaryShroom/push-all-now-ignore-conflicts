@@ -114,14 +114,10 @@ target_link_libraries(panic_git PUBLIC Qt6::Core)
 
 # The editor behind the Editor interface.
 add_library(panic_editor STATIC
-    src/CodeEditor.cpp
-    src/CodeEditor.h
     src/Editor.cpp
     src/Editor.h
     src/EditView.cpp
     src/EditView.h
-    src/PlainTextEditor.cpp
-    src/PlainTextEditor.h
     src/ViewEditor.cpp
     src/ViewEditor.h
     src/TextView.cpp

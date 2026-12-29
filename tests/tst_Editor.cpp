@@ -1,8 +1,6 @@
 #include "Editor.h"
 
-#include <QPlainTextEdit>
 #include <QSignalSpy>
-#include <QTextCursor>
 #include <QtTest>
 
 // These tests only use the Editor interface, apart from typing, which needs
@@ -69,21 +67,6 @@ private slots:
         editor->setText(text);
         QCOMPARE(editor->text(), text);
         QVERIFY(!editor->isModified());
-    }
-
-    // A known limit of the QPlainTextEdit implementation: U+2029 starts a new
-    // block, so it comes back as '\n'. This is why callers compare text() with
-    // what they set and open the file read-only when they differ. An editor
-    // that keeps U+2029 may change this test.
-    void paragraphSeparatorDoesNotRoundTrip()
-    {
-        if (qEnvironmentVariable("PANIC_EDITOR") != QLatin1String("plain"))
-            QSKIP("only the old editor loses U+2029");
-        Editor *editor = createEditor();
-        std::unique_ptr<QWidget> holder(editor->widget());
-        const QString text = QStringLiteral("a\u2029b");
-        editor->setText(text);
-        QVERIFY(editor->text() != text);
     }
 
     void editingSetsModifiedAndNotifies()

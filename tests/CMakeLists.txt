@@ -38,9 +38,6 @@ panic_add_test(tst_TextBuffer)
 panic_add_test(tst_Editor)
 target_link_libraries(tst_Editor PRIVATE panic_editor)
 set_tests_properties(tst_Editor PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
-# The same tests against the old editor, which is still there as a fallback.
-add_test(NAME tst_Editor_plain COMMAND tst_Editor)
-set_tests_properties(tst_Editor_plain PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;PANIC_EDITOR=plain")
 
 panic_add_test(tst_CellLayout)
 

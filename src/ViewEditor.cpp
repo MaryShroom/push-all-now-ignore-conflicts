@@ -71,3 +71,8 @@ void ViewEditor::setCursorPosition(CursorPosition position)
 {
     m_view->setCursorPosition({position.line, position.column});
 }
+
+Editor *createEditor()
+{
+    return new ViewEditor;
+}

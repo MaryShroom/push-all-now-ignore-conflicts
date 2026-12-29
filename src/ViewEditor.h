@@ -5,7 +5,7 @@
 class EditView;
 
 // Editor on top of EditView, the custom widget of Stage 1.5 (multi-cursor,
-// input methods, no QTextDocument). Not the default yet: see createEditor().
+// input methods, no QTextDocument). The only implementation of Editor.
 class ViewEditor : public Editor
 {
     Q_OBJECT

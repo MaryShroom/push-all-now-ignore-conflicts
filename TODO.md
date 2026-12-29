@@ -9,15 +9,15 @@ Target: Linux (X11 / XWayland), CPU-rendered, zero idle CPU.
 - [x] File tree for an opened folder (`QFileSystemModel`, lazy loading)
 - [x] Editor tabs: open, close, switch, modified indicator
 - [x] Open and save files (UTF-8, preserve line endings)
-- [x] Basic editor widget (`QPlainTextEdit`, line numbers); decide QScintilla vs plain (plain, `CodeEditor` subclass)
+- [x] Basic editor widget (line numbers); decided on no QScintilla, first a `QPlainTextEdit` subclass, since replaced by the custom widget
 - [x] `GitBackend` interface (no implementation yet): `src/git/`, synchronous, cancellable with `std::stop_token`
 - [x] Background job runner: git calls off the UI thread, cancellable (`GitJobRunner`: one worker, FIFO, results back on the UI thread)
 - [x] Event-driven only, no polling timers; check idle CPU is 0% (`tools/idle-cpu.sh`; caret blink disabled)
 
 ## Stage 1.5: Custom editor engine (optional)
-Optional track, not decided yet. Does not block Stages 2 to 6. Weigh it against: performance, learning, features, and avoiding the QScintilla dependency and license. Stay on `CodeEditor` (plain `QPlainTextEdit`) until the new widget is clearly better.
+Optional track, not decided yet. Does not block Stages 2 to 6. Weigh it against: performance, learning, features, and avoiding the QScintilla dependency and license. (Done: the custom widget replaced the plain `QPlainTextEdit` editor.)
 - [x] Decide whether it is worth it (and why)
-- [x] Editor interface (text, modified flag, cursor) so `MainWindow` stops using Qt's document API directly (`Editor`, `PlainTextEditor`)
+- [x] Editor interface (text, modified flag, cursor) so `MainWindow` stops using Qt's document API directly (`Editor`, `ViewEditor`)
 - [x] `TextBuffer` library with no Qt: persistent rope (`src/text/`), line index in the tree, UTF-8 and UTF-16 positions, undo/redo with typing coalescing and groups
 - [x] Fuzz tests: buffer against a simple reference model (`tests/tst_Rope.cpp`, `tests/tst_TextBuffer.cpp`)
 - [x] Custom read-only view: paint visible lines only, gutter, line coloring (can double as the Stage 3 diff viewer)
@@ -29,7 +29,7 @@ Optional track, not decided yet. Does not block Stages 2 to 6. Weigh it against:
 - [x] Soft wrap (View > Word Wrap, Alt+Z; remembered; words stay whole; Up/Down and clicks work by row; off above 16 MB)
 - [x] Huge files, very long lines (files to 128 MB; lines of tens of MB; colors/folds up to 16 MB, change marks up to 32 MB; wrap up to 256 MB and 2M-cell lines)
 - [x] Later polish: Home/End go to the ends of the visual row on a wrapped line (the first row keeps the first-non-blank toggle; End on a row that goes on stops before its last character, since a caret cannot tell the end of one row from the start of the next). Wrapped rows are indented like their line (up to half a row), and a long word right after the indentation no longer leaves the blanks alone on a row. The scroll width of a line over 64 KB is the byte count right after an edit and becomes exact on a background thread once typing pauses (it can shrink again)
-- [x] Swap `CodeEditor` for the custom widget (`ViewEditor`; `PANIC_EDITOR=plain` brings the old one back until it is deleted)
+- [x] Swap the old `QPlainTextEdit` editor for the custom widget (`ViewEditor`), and delete the old one (`CodeEditor`, `PlainTextEditor`)
 
 ## Stage 2: Repo status
 - [x] Detect a git repo from the opened folder
