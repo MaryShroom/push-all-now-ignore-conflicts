@@ -13,6 +13,7 @@
 #include <QGuiApplication>
 #include <QInputMethod>
 #include <QContextMenuEvent>
+#include <QIcon>
 #include <QKeyEvent>
 #include <QMenu>
 #include <QMimeData>
@@ -692,25 +693,25 @@ QMenu *EditView::createContextMenu()
     const QMimeData *mime = QApplication::clipboard()->mimeData();
     const bool canPaste = writable && mime && mime->hasText();
 
-    auto add = [&](const QString &text, bool enabled, auto &&run) {
-        QAction *action = menu->addAction(text);
+    auto add = [&](const QString &text, const char *icon, bool enabled, auto &&run) {
+        QAction *action = menu->addAction(QIcon::fromTheme(QString::fromLatin1(icon)), text);
         action->setEnabled(enabled);
         connect(action, &QAction::triggered, this, run);
         return action;
     };
-    add(withKey(QStringLiteral("&Undo"), QKeySequence::Undo), writable && m_session.buffer().canUndo(), [this] { undo(); })
+    add(withKey(QStringLiteral("&Undo"), QKeySequence::Undo), "edit-undo", writable && m_session.buffer().canUndo(), [this] { undo(); })
         ->setObjectName("undoAction");
-    add(withKey(QStringLiteral("&Redo"), QKeySequence::Redo), writable && m_session.buffer().canRedo(), [this] { redo(); })
+    add(withKey(QStringLiteral("&Redo"), QKeySequence::Redo), "edit-redo", writable && m_session.buffer().canRedo(), [this] { redo(); })
         ->setObjectName("redoAction");
     menu->addSeparator();
-    add(withKey(QStringLiteral("Cu&t"), QKeySequence::Cut), writable && selected, [this] { cut(); })
+    add(withKey(QStringLiteral("Cu&t"), QKeySequence::Cut), "edit-cut", writable && selected, [this] { cut(); })
         ->setObjectName("cutAction");
-    add(withKey(QStringLiteral("&Copy"), QKeySequence::Copy), selected, [this] { copy(); })->setObjectName("copyAction");
-    add(withKey(QStringLiteral("&Paste"), QKeySequence::Paste), canPaste, [this] { paste(); })->setObjectName("pasteAction");
-    add(QStringLiteral("&Delete"), writable && selected, [this] { edit([this] { return m_session.deleteForward(); }); })
+    add(withKey(QStringLiteral("&Copy"), QKeySequence::Copy), "edit-copy", selected, [this] { copy(); })->setObjectName("copyAction");
+    add(withKey(QStringLiteral("&Paste"), QKeySequence::Paste), "edit-paste", canPaste, [this] { paste(); })->setObjectName("pasteAction");
+    add(QStringLiteral("&Delete"), "edit-delete", writable && selected, [this] { edit([this] { return m_session.deleteForward(); }); })
         ->setObjectName("deleteAction");
     menu->addSeparator();
-    add(withKey(QStringLiteral("Select &All"), QKeySequence::SelectAll), m_session.rope().size() > 0, [this] {
+    add(withKey(QStringLiteral("Select &All"), QKeySequence::SelectAll), "edit-select-all", m_session.rope().size() > 0, [this] {
         m_session.selectAll();
         afterCommand(false);
     })->setObjectName("selectAllAction");
@@ -924,8 +925,17 @@ EditView::Surrounding EditView::surrounding() const
     result.start = from;
     const std::string bytes = rope.substr(from, to - from);
     result.text = QString::fromUtf8(bytes.data(), static_cast<qsizetype>(bytes.size()));
-    result.cursor = int(rope.utf16Distance(from, primary.head));
-    result.anchor = int(rope.utf16Distance(from, primary.anchor));
+    // The anchor of a selection that begins or ends outside this window (select
+    // all, say) is reported at the nearest end of the window.
+    auto position = [&](size_t offset) {
+        if (offset <= from)
+            return 0;
+        if (offset >= to)
+            return int(result.text.size());
+        return int(rope.utf16Distance(from, offset));
+    };
+    result.cursor = position(primary.head);
+    result.anchor = position(primary.anchor);
     return result;
 }
 
@@ -955,6 +965,10 @@ QVariant EditView::inputMethodQuery(Qt::InputMethodQuery query, QVariant argumen
         return surrounding().text;
     case Qt::ImCurrentSelection: {
         const Selection &primary = m_session.selections().primary();
+        // Not the whole of a selection of megabytes: an input method asks for this often.
+        constexpr size_t kLongestSelection = 256 * 1024;
+        if (primary.end() - primary.start() > kLongestSelection)
+            return QString();
         const std::string bytes = m_session.rope().substr(primary.start(), primary.end() - primary.start());
         return QString::fromUtf8(bytes.data(), static_cast<qsizetype>(bytes.size()));
     }

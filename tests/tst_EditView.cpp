@@ -736,6 +736,49 @@ private slots:
         QCOMPARE(end.x() - before.x(), qRound(4 * view->cellWidth()));
     }
 
+    void inputMethodQueriesSurviveASelectionOutsideTheCaretLine()
+    {
+        // Select all: the caret is on the last line, the anchor is far above it.
+        // This used to throw (Rope::utf16Distance) when an input method asked.
+        auto view = make("first line\nsecond \xc3\xa9 line\nthird");
+        view->session().selectAll();
+        view->setSelections(view->session().selections());
+        const QString text = view->inputMethodQuery(Qt::ImSurroundingText).toString();
+        QCOMPARE(text, QString("third"));
+        QCOMPARE(view->inputMethodQuery(Qt::ImCursorPosition).toInt(), 5);
+        QCOMPARE(view->inputMethodQuery(Qt::ImAnchorPosition).toInt(), 0); // before the window
+        QCOMPARE(view->inputMethodQuery(Qt::ImCurrentSelection).toString(),
+                 QString("first line\nsecond \u00e9 line\nthird"));
+        // The other way round: the caret at the top, the anchor below it.
+        view->setSelections(SelectionSet(Selection{size_t(view->toPlainText().toUtf8().size()), 0, std::nullopt}));
+        QCOMPARE(view->inputMethodQuery(Qt::ImSurroundingText).toString(), QString("first line"));
+        QCOMPARE(view->inputMethodQuery(Qt::ImCursorPosition).toInt(), 0);
+        QCOMPARE(view->inputMethodQuery(Qt::ImAnchorPosition).toInt(), 10); // after the window
+        view->inputMethodQuery(Qt::ImTextBeforeCursor, 5);
+        view->inputMethodQuery(Qt::ImTextAfterCursor, 5);
+    }
+
+    void aHugeSelectionIsNotHandedToTheInputMethod()
+    {
+        auto view = make(QString("x").repeated(300 * 1024) + "\nend");
+        view->session().selectAll();
+        view->setSelections(view->session().selections());
+        QVERIFY(view->inputMethodQuery(Qt::ImCurrentSelection).toString().isEmpty());
+        QVERIFY(view->inputMethodQuery(Qt::ImCursorPosition).toInt() >= 0);
+    }
+
+    void selectAllAndCopyFromTheMenuDoNotThrowWithAnInputMethodAskingAfterwards()
+    {
+        auto view = make("one\ntwo\nthree");
+        std::unique_ptr<QMenu> menu(view->createContextMenu());
+        menuAction(menu.get(), "selectAllAction")->trigger();
+        view->inputMethodQuery(Qt::ImQueryAll);
+        menu.reset(view->createContextMenu());
+        menuAction(menu.get(), "copyAction")->trigger();
+        QCOMPARE(QApplication::clipboard()->text(), QString("one\ntwo\nthree"));
+        view->inputMethodQuery(Qt::ImSurroundingText);
+    }
+
     static QAction *menuAction(QMenu *menu, const char *name)
     {
         return menu->findChild<QAction *>(name);
