@@ -111,6 +111,11 @@ MainWindow::MainWindow(QWidget *parent)
     newFileAction->setShortcut(QKeySequence::New);
     m_fileMenu->insertAction(openFolderAction, newFileAction);
     connect(newFileAction, &QAction::triggered, this, &MainWindow::newFileInDialog);
+    QAction *openFileAction = new QAction("Open &File...", this);
+    openFileAction->setObjectName("openFileAction");
+    openFileAction->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_O));
+    m_fileMenu->insertAction(openFolderAction, openFileAction);
+    connect(openFileAction, &QAction::triggered, this, &MainWindow::chooseFile);
     openFolderAction->setShortcut(QKeySequence::Open);
     connect(openFolderAction, &QAction::triggered, this, &MainWindow::chooseFolder);
 
@@ -143,6 +148,42 @@ void MainWindow::chooseFolder()
     const QString dir = QFileDialog::getExistingDirectory(this, "Open Folder", start);
     if (!dir.isEmpty())
         openFolder(dir);
+}
+
+void MainWindow::chooseFile()
+{
+    QString start = m_rootPath;
+    if (const Editor *editor = currentEditor()) {
+        const QString path = m_files.value(editor).path;
+        if (!path.isEmpty())
+            start = QFileInfo(path).absolutePath();
+    }
+    if (start.isEmpty())
+        start = QDir::homePath();
+    const QString file = QFileDialog::getOpenFileName(this, "Open File", start);
+    if (!file.isEmpty())
+        openFileInRepo(file);
+}
+
+void MainWindow::openFileInRepo(const QString &path)
+{
+    const QFileInfo info(path);
+    if (!info.isFile()) {
+        statusBar()->showMessage(QString("Not a file: %1").arg(path), 5000);
+        return;
+    }
+    const QString filePath = info.canonicalFilePath();
+    bool switched = false;
+    if (m_rootPath.isEmpty() || !fileops::isInside(filePath, m_rootPath)) {
+        const QString root = fileops::findRepoRoot(filePath);
+        if (!root.isEmpty() && root != m_rootPath) {
+            openFolder(root);
+            switched = true;
+        }
+    }
+    openFile(filePath);
+    if (switched)
+        statusBar()->showMessage(QString("Opened repository %1").arg(m_rootPath), 8000);
 }
 
 void MainWindow::openFolder(const QString &path)

@@ -202,6 +202,45 @@ private slots:
         QCOMPARE(retarget("/q/y.txt", "/p/old", "/p/new"), QString("/q/y.txt"));
     }
 
+    void findsRepoRoot()
+    {
+        QTemporaryDir dir;
+        const QString root = QFileInfo(dir.path()).canonicalFilePath();
+        QVERIFY(QDir(root).mkpath("repo/.git"));
+        QVERIFY(QDir(root).mkpath("repo/src/deep"));
+        QVERIFY(createFile(root + "/repo/src/deep", "x.cpp").ok());
+        QVERIFY(createFile(root, "loose.txt").ok());
+
+        const QString repo = root + "/repo";
+        QCOMPARE(findRepoRoot(root + "/repo/src/deep/x.cpp"), repo); // a file
+        QCOMPARE(findRepoRoot(root + "/repo/src/deep"), repo);       // a folder
+        QCOMPARE(findRepoRoot(repo), repo);                          // the root itself
+        QCOMPARE(findRepoRoot(root + "/loose.txt"), findRepoRoot(root)); // same answer as its folder
+    }
+
+    void repoRootIsNearestAndAcceptsGitFile()
+    {
+        QTemporaryDir dir;
+        const QString root = QFileInfo(dir.path()).canonicalFilePath();
+        QVERIFY(QDir(root).mkpath("outer/.git"));
+        QVERIFY(QDir(root).mkpath("outer/sub"));
+        QVERIFY(createFile(root + "/outer/sub", ".git").ok()); // submodule / worktree: .git is a file
+        QVERIFY(createFile(root + "/outer/sub", "f.txt").ok());
+        QCOMPARE(findRepoRoot(root + "/outer/sub/f.txt"), root + "/outer/sub");
+    }
+
+    void noRepoGivesEmpty()
+    {
+        QTemporaryDir dir;
+        const QString root = QFileInfo(dir.path()).canonicalFilePath();
+        // Stop the search from finding a repository above the temp directory.
+        if (!findRepoRoot(root).isEmpty())
+            QSKIP("the temp directory is inside a git repository");
+        QVERIFY(createFile(root, "a.txt").ok());
+        QVERIFY(findRepoRoot(root + "/a.txt").isEmpty());
+        QVERIFY(findRepoRoot(root + "/missing/file.txt").isEmpty());
+    }
+
 private:
     QTemporaryDir m_data;
 };

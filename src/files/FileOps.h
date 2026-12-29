@@ -33,4 +33,9 @@ QString retarget(const QString &path, const QString &from, const QString &to);
 // True when `path` is `base` or lies inside it.
 bool isInside(const QString &path, const QString &base);
 
+// The top folder of the git repository that holds `path` (a file or a folder):
+// the nearest folder up the tree with a `.git` entry (a folder, or a file in
+// worktrees and submodules). Empty when there is none. Reads no git output.
+QString findRepoRoot(const QString &path);
+
 } // namespace fileops

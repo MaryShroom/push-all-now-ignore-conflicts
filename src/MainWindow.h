@@ -35,6 +35,9 @@ public:
     explicit MainWindow(QWidget *parent = nullptr);
 
     void openFolder(const QString &path);
+    // Opens a file in a tab. When it is outside the opened folder but inside a
+    // git repository, the repository's top folder is opened first.
+    void openFileInRepo(const QString &path);
     void openFile(const QString &path);
 
 protected:
@@ -42,6 +45,7 @@ protected:
 
 private:
     void chooseFolder();
+    void chooseFile();
     void createEditorTabs();
     void createFileTree();
     void createGitPanel();

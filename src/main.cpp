@@ -1,4 +1,5 @@
 #include <QApplication>
+#include <QFileInfo>
 #include <QIcon>
 #include <QtGlobal>
 
@@ -42,8 +43,13 @@ int main(int argc, char *argv[])
     window.show();
 
     const QStringList args = app.arguments();
-    if (args.size() > 1)
-        window.openFolder(args.at(1));
+    if (args.size() > 1) {
+        // A file opens in a tab, inside its repository when it has one.
+        if (QFileInfo(args.at(1)).isFile())
+            window.openFileInRepo(args.at(1));
+        else
+            window.openFolder(args.at(1));
+    }
 
     return app.exec();
 }

@@ -108,4 +108,20 @@ QString retarget(const QString &path, const QString &from, const QString &to)
     return to + path.mid(from.size());
 }
 
+QString findRepoRoot(const QString &path)
+{
+    const QFileInfo start(path);
+    QDir dir = start.isDir() ? QDir(start.absoluteFilePath()) : start.dir();
+    const QString canonical = dir.canonicalPath();
+    if (canonical.isEmpty())
+        return {};
+    dir = QDir(canonical);
+    while (true) {
+        if (QFileInfo::exists(dir.filePath(QStringLiteral(".git"))))
+            return dir.absolutePath();
+        if (!dir.cdUp())
+            return {};
+    }
+}
+
 } // namespace fileops
