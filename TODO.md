@@ -30,6 +30,7 @@ Optional track, not decided yet. Does not block Stages 2 to 6. Weigh it against:
 - [x] Huge files, very long lines (files to 128 MB; lines of tens of MB; colors/folds up to 16 MB, change marks up to 32 MB; wrap up to 256 MB and 2M-cell lines)
 - [x] Later polish: Home/End go to the ends of the visual row on a wrapped line (the first row keeps the first-non-blank toggle; End on a row that goes on stops before its last character, since a caret cannot tell the end of one row from the start of the next). Wrapped rows are indented like their line (up to half a row), and a long word right after the indentation no longer leaves the blanks alone on a row. The scroll width of a line over 64 KB is the byte count right after an edit and becomes exact on a background thread once typing pauses (it can shrink again)
 - [x] Swap the old `QPlainTextEdit` editor for the custom widget (`ViewEditor`), and delete the old one (`CodeEditor`, `PlainTextEditor`)
+- [x] Right-click menu in the editor: Undo, Redo, Cut, Copy, Paste, Delete, Select All (also from the menu key). A right-click outside the selection moves the caret first. Not done: Paste Selection, and a Copy / Select All menu in the diff and conflict views
 
 ## Stage 2: Repo status
 - [x] Detect a git repo from the opened folder

@@ -2,7 +2,10 @@
 
 #include <QApplication>
 #include <QClipboard>
+#include <QAction>
+#include <QContextMenuEvent>
 #include <QImage>
+#include <QMenu>
 #include <QMimeData>
 #include <QScrollBar>
 #include <QSignalSpy>
@@ -731,6 +734,115 @@ private slots:
         compose(*view, kana()); // at the end: four cells on
         const QRect end = view->inputMethodQuery(Qt::ImCursorRectangle).toRect();
         QCOMPARE(end.x() - before.x(), qRound(4 * view->cellWidth()));
+    }
+
+    static QAction *menuAction(QMenu *menu, const char *name)
+    {
+        return menu->findChild<QAction *>(name);
+    }
+
+    void theContextMenuEnablesWhatApplies()
+    {
+        auto view = make("hello world");
+        QApplication::clipboard()->setText("clip");
+        {
+            std::unique_ptr<QMenu> menu(view->createContextMenu());
+            QVERIFY(!menuAction(menu.get(), "cutAction")->isEnabled());  // nothing selected
+            QVERIFY(!menuAction(menu.get(), "copyAction")->isEnabled());
+            QVERIFY(!menuAction(menu.get(), "deleteAction")->isEnabled());
+            QVERIFY(menuAction(menu.get(), "pasteAction")->isEnabled());
+            QVERIFY(menuAction(menu.get(), "selectAllAction")->isEnabled());
+            QVERIFY(!menuAction(menu.get(), "undoAction")->isEnabled()); // nothing to undo
+            QVERIFY(!menuAction(menu.get(), "redoAction")->isEnabled());
+        }
+        view->session().selectAll();
+        type(*view, "x"); // now there is something to undo
+        view->undo();
+        view->session().selectAll();
+        {
+            std::unique_ptr<QMenu> menu(view->createContextMenu());
+            QVERIFY(menuAction(menu.get(), "cutAction")->isEnabled());
+            QVERIFY(menuAction(menu.get(), "copyAction")->isEnabled());
+            QVERIFY(menuAction(menu.get(), "deleteAction")->isEnabled());
+            QVERIFY(menuAction(menu.get(), "undoAction")->isEnabled() == false);
+            QVERIFY(menuAction(menu.get(), "redoAction")->isEnabled());
+        }
+        view->setReadOnly(true);
+        {
+            std::unique_ptr<QMenu> menu(view->createContextMenu());
+            QVERIFY(menuAction(menu.get(), "copyAction")->isEnabled());
+            QVERIFY(menuAction(menu.get(), "selectAllAction")->isEnabled());
+            for (const char *name : {"cutAction", "pasteAction", "deleteAction", "undoAction", "redoAction"})
+                QVERIFY2(!menuAction(menu.get(), name)->isEnabled(), name);
+        }
+    }
+
+    void theContextMenuActionsDoTheirJob()
+    {
+        auto view = make("hello world");
+        view->session().selectAll();
+        std::unique_ptr<QMenu> menu(view->createContextMenu());
+        menuAction(menu.get(), "copyAction")->trigger();
+        QCOMPARE(QApplication::clipboard()->text(), QString("hello world"));
+        menuAction(menu.get(), "cutAction")->trigger();
+        QCOMPARE(view->toPlainText(), QString());
+        QApplication::clipboard()->setText("abc");
+        menu.reset(view->createContextMenu());
+        menuAction(menu.get(), "pasteAction")->trigger();
+        QCOMPARE(view->toPlainText(), QString("abc"));
+        menu.reset(view->createContextMenu());
+        menuAction(menu.get(), "selectAllAction")->trigger();
+        QCOMPARE(view->selectedText(), QString("abc"));
+        menu.reset(view->createContextMenu());
+        menuAction(menu.get(), "deleteAction")->trigger();
+        QCOMPARE(view->toPlainText(), QString());
+        menu.reset(view->createContextMenu());
+        menuAction(menu.get(), "undoAction")->trigger();
+        QCOMPARE(view->toPlainText(), QString("abc"));
+        menu.reset(view->createContextMenu());
+        menuAction(menu.get(), "redoAction")->trigger();
+        QCOMPARE(view->toPlainText(), QString());
+    }
+
+    void rightClickPlacesTheCaretUnlessItIsInTheSelection()
+    {
+        auto view = make("hello world");
+        const QPoint at = view->pointForCell(0, 8) + QPoint(2, view->lineHeight() / 2);
+        QContextMenuEvent outside(QContextMenuEvent::Mouse, at, view->viewport()->mapToGlobal(at));
+        QApplication::sendEvent(view->viewport(), &outside);
+        QCOMPARE(view->session().selections().primary().head, size_t(8));
+        QVERIFY(QApplication::activePopupWidget() || view->findChild<QMenu *>());
+        for (QMenu *menu : view->findChildren<QMenu *>())
+            menu->close();
+
+        // Inside a selection the selection stays, so Cut and Copy act on it.
+        view->setSelections(SelectionSet(Selection{6, 11, std::nullopt}));
+        QContextMenuEvent inside(QContextMenuEvent::Mouse, at, view->viewport()->mapToGlobal(at));
+        QApplication::sendEvent(view->viewport(), &inside);
+        QCOMPARE(view->selectedText(), QString("world"));
+        for (QMenu *menu : view->findChildren<QMenu *>())
+            menu->close();
+
+        // Outside it, the selection goes.
+        const QPoint start = view->pointForCell(0, 1) + QPoint(2, view->lineHeight() / 2);
+        QContextMenuEvent elsewhere(QContextMenuEvent::Mouse, start, view->viewport()->mapToGlobal(start));
+        QApplication::sendEvent(view->viewport(), &elsewhere);
+        QCOMPARE(view->selectedText(), QString());
+        QCOMPARE(view->session().selections().primary().head, size_t(1));
+        for (QMenu *menu : view->findChildren<QMenu *>())
+            menu->close();
+    }
+
+    void theMenuKeyOpensTheMenuAndKeepsTheCaret()
+    {
+        auto view = make("hello");
+        view->setCursorPosition({0, 3});
+        QContextMenuEvent event(QContextMenuEvent::Keyboard, QPoint(), QPoint());
+        QApplication::sendEvent(view->viewport(), &event);
+        QCOMPARE(view->session().selections().primary().head, size_t(3));
+        QVERIFY(!view->findChildren<QMenu *>().isEmpty());
+        for (QMenu *menu : view->findChildren<QMenu *>())
+            menu->close();
     }
 
     void theScrollWidthOfAVeryLongLineBecomesExactAfterTheEdit()

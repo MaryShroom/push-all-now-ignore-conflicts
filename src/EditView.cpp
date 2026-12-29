@@ -12,7 +12,9 @@
 #include <QFocusEvent>
 #include <QGuiApplication>
 #include <QInputMethod>
+#include <QContextMenuEvent>
 #include <QKeyEvent>
+#include <QMenu>
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QScrollBar>
@@ -660,6 +662,85 @@ void EditView::mousePressEvent(QMouseEvent *event)
         return;
     }
     TextView::mousePressEvent(event);
+}
+
+bool EditView::hasSelection() const
+{
+    const SelectionSet &set = m_session.selections();
+    for (size_t i = 0; i < set.size(); ++i) {
+        if (!set[i].empty())
+            return true;
+    }
+    return false;
+}
+
+// The label shows the key the platform uses, without making it a shortcut: the
+// keys themselves are handled in keyPressEvent, and an action with a shortcut
+// could clash with the main window's.
+static QString withKey(const QString &text, QKeySequence::StandardKey key)
+{
+    const QKeySequence sequence = QKeySequence(key);
+    return sequence.isEmpty() ? text : text + QLatin1Char('\t') + sequence.toString(QKeySequence::NativeText);
+}
+
+QMenu *EditView::createContextMenu()
+{
+    auto *menu = new QMenu(this);
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+    const bool writable = !m_readOnly;
+    const bool selected = hasSelection();
+    const QMimeData *mime = QApplication::clipboard()->mimeData();
+    const bool canPaste = writable && mime && mime->hasText();
+
+    auto add = [&](const QString &text, bool enabled, auto &&run) {
+        QAction *action = menu->addAction(text);
+        action->setEnabled(enabled);
+        connect(action, &QAction::triggered, this, run);
+        return action;
+    };
+    add(withKey(QStringLiteral("&Undo"), QKeySequence::Undo), writable && m_session.buffer().canUndo(), [this] { undo(); })
+        ->setObjectName("undoAction");
+    add(withKey(QStringLiteral("&Redo"), QKeySequence::Redo), writable && m_session.buffer().canRedo(), [this] { redo(); })
+        ->setObjectName("redoAction");
+    menu->addSeparator();
+    add(withKey(QStringLiteral("Cu&t"), QKeySequence::Cut), writable && selected, [this] { cut(); })
+        ->setObjectName("cutAction");
+    add(withKey(QStringLiteral("&Copy"), QKeySequence::Copy), selected, [this] { copy(); })->setObjectName("copyAction");
+    add(withKey(QStringLiteral("&Paste"), QKeySequence::Paste), canPaste, [this] { paste(); })->setObjectName("pasteAction");
+    add(QStringLiteral("&Delete"), writable && selected, [this] { edit([this] { return m_session.deleteForward(); }); })
+        ->setObjectName("deleteAction");
+    menu->addSeparator();
+    add(withKey(QStringLiteral("Select &All"), QKeySequence::SelectAll), m_session.rope().size() > 0, [this] {
+        m_session.selectAll();
+        afterCommand(false);
+    })->setObjectName("selectAllAction");
+    return menu;
+}
+
+void EditView::contextMenuEvent(QContextMenuEvent *event)
+{
+    commitPreedit();
+    setFocus(Qt::MouseFocusReason);
+    QPoint at = event->globalPos();
+    if (event->reason() == QContextMenuEvent::Mouse) {
+        // Right-clicking outside the selection puts the caret there first, as other
+        // editors do, so that Paste and Select All act where the click was.
+        const size_t offset = offsetAt(event->pos()); // viewport coordinates
+        bool inside = false;
+        const SelectionSet &set = m_session.selections();
+        for (size_t i = 0; i < set.size() && !inside; ++i)
+            inside = !set[i].empty() && offset >= set[i].start() && offset <= set[i].end();
+        if (!inside) {
+            m_session.setSelections(SelectionSet(Selection{offset, offset, std::nullopt}));
+            afterCommand(false);
+        }
+    } else {
+        // From the keyboard: next to the caret.
+        const QRect caret = inputMethodQuery(Qt::ImCursorRectangle).toRect();
+        at = viewport()->mapToGlobal(caret.bottomLeft());
+    }
+    createContextMenu()->popup(at);
+    event->accept();
 }
 
 void EditView::keyPressEvent(QKeyEvent *event)

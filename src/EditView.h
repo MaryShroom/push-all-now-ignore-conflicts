@@ -43,6 +43,7 @@
 //   until it is committed; a commit is typed at every caret. A click, a cursor
 //   key or any other change commits what is being composed first.
 namespace highlight {
+class QMenu;
 class SyntaxHighlighter;
 }
 
@@ -100,6 +101,10 @@ public:
     void cut();
     void copy() const override;
     void paste();
+    // Whether anything is selected (not just carets).
+    bool hasSelection() const;
+    // The menu of the right mouse button (or the menu key). Public for tests.
+    QMenu *createContextMenu();
 
     QVariant inputMethodQuery(Qt::InputMethodQuery query) const override;
     Q_INVOKABLE QVariant inputMethodQuery(Qt::InputMethodQuery query, QVariant argument) const;
@@ -113,6 +118,7 @@ protected:
     void keyPressEvent(QKeyEvent *event) override;
     void inputMethodEvent(QInputMethodEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
+    void contextMenuEvent(QContextMenuEvent *event) override;
     void focusInEvent(QFocusEvent *event) override;
     void focusOutEvent(QFocusEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
