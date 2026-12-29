@@ -778,6 +778,88 @@ private slots:
         }
     }
 
+    // "abcdefgh" shown as two rows: "abcd" and, drawn two cells in, "efgh".
+    static void showTwoIndentedRows(EditSession &s)
+    {
+        s.setRowFinder([](size_t offset, long rows, bool *moved) {
+            const long current = offset >= 4 ? 1 : 0;
+            const long target = std::clamp(current + rows, 0L, 1L);
+            if (moved)
+                *moved = target != current;
+            return target == 0 ? EditSession::Row{0, 3, 0, 0} : EditSession::Row{4, 8, 4, 2};
+        });
+    }
+
+    void upAndDownKeepTheColumnOnScreenOfIndentedRows()
+    {
+        EditSession s;
+        load(s, "abcdefgh|");
+        showTwoIndentedRows(s);
+        s.move(EditSession::Move::DocumentStart, false);
+        s.move(EditSession::Move::Right, false); // on screen column 1
+        s.move(EditSession::Move::Down, false);
+        QCOMPARE(s.selections().primary().head, size_t(4)); // left of the indent: the row's start
+        s.move(EditSession::Move::DocumentStart, false);
+        for (int i = 0; i < 3; ++i)
+            s.move(EditSession::Move::Right, false); // column 3
+        s.move(EditSession::Move::Down, false);
+        QCOMPARE(s.selections().primary().head, size_t(5)); // 3 - 2 = one cell into "efgh"
+        s.move(EditSession::Move::DocumentStart, false);
+        for (int i = 0; i < 5; ++i)
+            s.move(EditSession::Move::Right, false); // offset 5, with no goal column yet
+        s.move(EditSession::Move::Up, false);        // screen column 3
+        QCOMPARE(s.selections().primary().head, size_t(3));
+        s.move(EditSession::Move::Down, false); // the goal column of 3 is kept: back to offset 5
+        QCOMPARE(s.selections().primary().head, size_t(5));
+    }
+
+    void homeAndEndGoToTheEndsOfTheRow()
+    {
+        EditSession s;
+        load(s, "abcdefghij|");
+        // Rows of 4 cells: abcd | efgh | ij
+        s.setRowFinder([&s](size_t offset, long rows, bool *moved) {
+            const std::vector<EditSession::Row> all{{0, 3, 0}, {4, 7, 4}, {8, 10, 8}};
+            size_t current = 0;
+            for (size_t i = 0; i < all.size(); ++i)
+                if (all[i].start <= offset)
+                    current = i;
+            const long target = std::clamp(long(current) + rows, 0L, 2L);
+            if (moved)
+                *moved = size_t(target) != current;
+            return all[size_t(target)];
+        });
+        auto at = [&](size_t offset) {
+            s.selectAll();
+            s.move(EditSession::Move::DocumentStart, false);
+            for (size_t i = 0; i < offset; ++i)
+                s.move(EditSession::Move::Right, false);
+        };
+        at(6);
+        s.move(EditSession::Move::LineStart, false);
+        QCOMPARE(s.selections().primary().head, size_t(4));
+        s.move(EditSession::Move::LineStart, false); // stays: it is the start of the row
+        QCOMPARE(s.selections().primary().head, size_t(4));
+        at(5);
+        s.move(EditSession::Move::LineEnd, false);
+        QCOMPARE(s.selections().primary().head, size_t(7));
+        at(9);
+        s.move(EditSession::Move::LineEnd, false); // the last row ends where the line does
+        QCOMPARE(s.selections().primary().head, size_t(10));
+        at(9);
+        s.move(EditSession::Move::LineStart, false);
+        QCOMPARE(s.selections().primary().head, size_t(8));
+        // The first row keeps the first-non-blank behavior.
+        at(2);
+        s.move(EditSession::Move::LineStart, false);
+        QCOMPARE(s.selections().primary().head, size_t(0));
+        // With a selection extending.
+        at(5);
+        s.move(EditSession::Move::LineEnd, true);
+        QCOMPARE(s.selections().primary().start(), size_t(5));
+        QCOMPARE(s.selections().primary().end(), size_t(7));
+    }
+
     void wrappedRowsMoveByRow()
     {
         EditSession s;

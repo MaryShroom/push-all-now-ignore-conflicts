@@ -62,7 +62,7 @@ EditView::EditView(QWidget *parent) : TextView(parent)
     setFoldingEnabled(true);
     m_session.setRowFinder([this](size_t offset, long rows, bool *moved) {
         const RowSpan span = rowAround(offset, rows, moved);
-        return EditSession::Row{span.start, span.end, span.startColumn};
+        return EditSession::Row{span.start, span.end, span.startColumn, span.indent};
     });
     submitIndentFolds();
 }
@@ -70,6 +70,7 @@ EditView::EditView(QWidget *parent) : TextView(parent)
 EditView::~EditView()
 {
     m_changeWorker.reset();
+    m_widthWorker.reset();
     m_foldWorker.reset();
     // Stops the thread, so nothing can post to us after this.
     m_highlighter.reset();
@@ -256,6 +257,36 @@ void EditView::indentFoldsReady()
     setFoldRanges(std::move(result->ranges));
 }
 
+// ---- width of long lines -----------------------------------------------------------
+
+// After an edit in a line too long to measure on every keystroke, the exact width
+// of the text is worked out on a thread of its own. Edits that come faster than it
+// finishes replace each other; the width is set when one finishes with no newer edit.
+void EditView::submitWidth()
+{
+    if (!m_widthWorker) {
+        m_widthWorker = std::make_unique<LatestWorker<WidthInput, WidthResult>>(
+            [](const WidthInput &in) { return WidthResult{in.version, longestLineOf(in.text, in.tabWidth)}; },
+            [this] {
+                if (!m_widthPosted.exchange(true))
+                    QMetaObject::invokeMethod(this, [this] { widthReady(); }, Qt::QueuedConnection);
+            });
+    }
+    m_widthWorker->submit(WidthInput{m_session.rope(), tabWidth(), ++m_widthVersion});
+}
+
+void EditView::widthReady()
+{
+    m_widthPosted = false;
+    if (!m_widthWorker)
+        return;
+    std::optional<WidthResult> result = m_widthWorker->take();
+    if (!result || result->version != m_widthVersion)
+        return; // out of date: a newer one is coming, or the text was replaced
+    m_widthDirty = false;
+    setLongestLine(result->columns);
+}
+
 // ---- git change marks --------------------------------------------------------------
 
 void EditView::setChangeBase(const std::optional<QString> &base)
@@ -397,8 +428,11 @@ void EditView::noteChange(const TextChange &change)
     for (size_t line = first; line <= last; ++line) {
         const size_t bytes = rope.lineEnd(line) - rope.lineStart(line);
         // Measuring a line of megabytes on every keystroke is what makes typing in it
-        // slow. Its length in bytes is close enough for the scroll range, which only grows.
+        // slow. Its length in bytes stands in for the scroll range until the exact
+        // width comes from a thread of its own (submitWidth), once typing pauses.
         m_pendingLongest = std::max(m_pendingLongest, bytes > kLongLineBytes ? bytes : cell::lineColumnsOf(rope, line, tabWidth()));
+        if (bytes > kLongLineBytes)
+            m_widthDirty = true;
     }
 }
 
@@ -423,6 +457,8 @@ void EditView::setPlainText(const QString &text)
     }
 #endif
     m_pendingLongest = 0;
+    m_widthDirty = false;
+    ++m_widthVersion; // a width measured for the old text is not wanted
     m_lastModified = false;
     m_runs.clear();
     m_deletions.clear();
@@ -503,6 +539,8 @@ void EditView::afterCommand(bool changed)
     if (changed) {
         setRopeAfterEdit(m_session.rope(), m_pendingLongest);
         m_pendingLongest = 0;
+        if (m_widthDirty)
+            submitWidth();
         submitChanges();
         if (!m_highlighter)
             submitIndentFolds();

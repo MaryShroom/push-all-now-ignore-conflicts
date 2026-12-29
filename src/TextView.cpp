@@ -239,16 +239,30 @@ void TextView::setTabWidth(int tabWidth)
     viewport()->update();
 }
 
-// One pass over the text to find how wide it is, for the horizontal scroll bar.
 void TextView::computeLongestLine()
+{
+    m_longestLine = longestLineOf(m_rope, m_tabWidth);
+}
+
+void TextView::setLongestLine(size_t columns)
+{
+    if (columns == m_longestLine)
+        return;
+    m_longestLine = columns;
+    updateScrollBars();
+    viewport()->update();
+}
+
+// One pass over the text to find how wide it is, for the horizontal scroll bar.
+size_t TextView::longestLineOf(const Rope &rope, int tabWidth)
 {
     size_t longest = 0;
     size_t column = 0;
-    m_rope.forEachChunk(0, m_rope.size(), [&](std::string_view chunk) {
+    rope.forEachChunk(0, rope.size(), [&](std::string_view chunk) {
         while (!chunk.empty()) {
             const size_t newline = chunk.find('\n');
             const std::string_view piece = chunk.substr(0, newline);
-            column = cell::lineColumns(piece, m_tabWidth, column);
+            column = cell::lineColumns(piece, tabWidth, column);
             if (newline == std::string_view::npos)
                 break;
             longest = std::max(longest, column);
@@ -256,7 +270,7 @@ void TextView::computeLongestLine()
             chunk.remove_prefix(newline + 1);
         }
     });
-    m_longestLine = std::max(longest, column);
+    return std::max(longest, column);
 }
 
 int TextView::gutterWidth() const
@@ -353,7 +367,8 @@ QPoint TextView::pointForCell(size_t line, size_t column) const
     qreal startColumn = 0;
     if (m_wrap) {
         sub = subRowOfColumn(line, column);
-        startColumn = sub == 0 ? 0 : double(breaksFor(line)[sub - 1].column);
+        if (sub > 0)
+            startColumn = double(breaksFor(line)[sub - 1].column) - double(indentFor(line));
     }
     const int x = int(textOriginX()) + qRound((double(column) - startColumn) * m_cellWidth) - horizontalScrollBar()->value();
     const int y = (int(rowOfLine(line) + sub) - verticalScrollBar()->value()) * m_lineHeight;
@@ -375,9 +390,10 @@ size_t TextView::offsetAt(const QPoint &point) const
         const RowSeg seg = segmentOf(line, sub);
         const size_t segStart = start + seg.byteStart;
         const size_t segEnd = start + seg.byteEnd;
-        if (x <= 0)
+        const double rowX = x - double(seg.indent) * m_cellWidth; // from where the text begins
+        if (rowX <= 0)
             return segStart;
-        const size_t column = seg.colStart + static_cast<size_t>(std::floor(x / m_cellWidth + 0.5));
+        const size_t column = seg.colStart + static_cast<size_t>(std::floor(rowX / m_cellWidth + 0.5));
         const std::string text = m_rope.substr(segStart, segEnd - segStart);
         size_t at = segStart + cell::byteOfColumn(text, column, m_tabWidth, seg.colStart);
         // The end of a row that goes on is the start of the next one; stay on this row.
@@ -433,7 +449,8 @@ void TextView::paintLine(QPainter &painter, size_t line, const RowSeg &seg, int 
     const int gutter = gutterWidth();
     const int scrollX = horizontalScrollBar()->value();
     // With wrap a row starts at `seg.colStart`, drawn at the left edge of the text.
-    const qreal originX = double(textOriginX()) - scrollX - (m_wrap ? double(seg.colStart) * m_cellWidth : 0.0);
+    const qreal originX = double(textOriginX()) - scrollX
+                          - (m_wrap ? double(seg.colStart) * m_cellWidth - double(seg.indent) * m_cellWidth : 0.0);
     const size_t firstColumn = m_wrap ? seg.colStart : static_cast<size_t>(std::max(0.0, std::floor(scrollX / m_cellWidth)));
     const size_t lastColumn = firstColumn + static_cast<size_t>((viewportWidth) / m_cellWidth) + 3;
 
@@ -915,11 +932,23 @@ const std::vector<wrap::Break> &TextView::breaksFor(size_t line) const
     CachedBreaks &slot = m_breakCache[m_breakCacheNext];
     m_breakCacheNext = (m_breakCacheNext + 1) % m_breakCache.size();
     const size_t start = m_rope.lineStart(line);
-    slot.breaks = wrap::breaksOf(m_rope.substr(start, m_rope.lineEnd(line) - start), m_wrapColumns, m_tabWidth);
+    const std::string text = m_rope.substr(start, m_rope.lineEnd(line) - start);
+    slot.breaks = wrap::breaksOf(text, m_wrapColumns, m_tabWidth);
+    slot.indent = wrap::indentOf(text, m_wrapColumns, m_tabWidth);
     slot.generation = m_wrapGeneration;
     slot.line = line;
     slot.valid = true;
     return slot.breaks;
+}
+
+size_t TextView::indentFor(size_t line) const
+{
+    breaksFor(line); // makes sure the line is in the cache
+    for (const CachedBreaks &entry : m_breakCache) {
+        if (entry.valid && entry.generation == m_wrapGeneration && entry.line == line)
+            return entry.indent;
+    }
+    return 0;
 }
 
 TextView::RowSeg TextView::segmentOf(size_t line, size_t sub) const
@@ -948,6 +977,7 @@ TextView::RowSeg TextView::segmentOf(size_t line, size_t sub) const
     if (sub > 0) {
         seg.byteStart = breaks[sub - 1].byte;
         seg.colStart = breaks[sub - 1].column;
+        seg.indent = indentFor(line);
         seg.first = false;
     }
     if (sub < breaks.size()) {
@@ -1012,6 +1042,7 @@ TextView::RowSpan TextView::rowAround(size_t offset, long rows, bool *moved) con
     RowSpan span;
     span.start = start + seg.byteStart;
     span.startColumn = seg.colStart;
+    span.indent = seg.indent;
     span.end = seg.last ? m_rope.lineEnd(targetLine) : m_rope.prevCharBoundary(start + seg.byteEnd);
     span.end = std::max(span.end, span.start);
     return span;

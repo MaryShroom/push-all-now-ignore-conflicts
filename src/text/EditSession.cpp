@@ -139,10 +139,18 @@ EditSession::Row EditSession::findRow(size_t offset, long rows, bool *moved) con
     return {rope.lineStart(target), rope.lineEnd(target), 0};
 }
 
-// The offset at `column` cells into the row, kept inside it.
+// The column of `offset` as it is on screen, counted from the left edge of its row.
+size_t EditSession::screenColumn(const Row &row, size_t offset) const
+{
+    const size_t column = columnAt(offset);
+    return column - std::min(column, row.startColumn) + row.indent;
+}
+
+// The offset at `column` cells (on screen) into the row, kept inside it.
 size_t EditSession::offsetInRow(const Row &row, size_t column) const
 {
     const size_t line = m_buffer.rope().lineOfOffset(row.start);
+    column = column > row.indent ? column - row.indent : 0;
     const size_t at = offsetAtColumn(line, row.startColumn + column);
     return std::clamp(at, row.start, std::max(row.start, row.end));
 }
@@ -230,7 +238,7 @@ size_t EditSession::headForMove(const Selection &s, Move how, size_t lines, std:
         const bool up = how == Move::Up || how == Move::PageUp;
         const size_t step = how == Move::Up || how == Move::Down ? 1 : std::max<size_t>(1, lines);
         const Row current = findRow(head, 0, nullptr);
-        const size_t column = s.goalColumn ? *s.goalColumn : columnAt(head) - std::min(columnAt(head), current.startColumn);
+        const size_t column = s.goalColumn ? *s.goalColumn : screenColumn(current, head);
         *goal = column;
         bool moved = false;
         const Row target = findRow(head, up ? -long(step) : long(step), &moved);
@@ -243,6 +251,9 @@ size_t EditSession::headForMove(const Selection &s, Move how, size_t lines, std:
     case Move::WordRight:
         return wordBoundary(head, true);
     case Move::LineStart: {
+        const Row row = findRow(head, 0, nullptr);
+        if (row.startColumn > 0) // a continuation row of a wrapped line
+            return row.start;
         const size_t start = rope.lineStart(line);
         const std::string text = m_buffer.linePrefix(line, 4096);
         size_t blank = 0;
@@ -252,7 +263,7 @@ size_t EditSession::headForMove(const Selection &s, Move how, size_t lines, std:
         return head == firstText ? start : firstText;
     }
     case Move::LineEnd:
-        return rope.lineEnd(line);
+        return findRow(head, 0, nullptr).end;
     case Move::DocumentStart:
         return 0;
     case Move::DocumentEnd:
@@ -301,8 +312,7 @@ bool EditSession::addCaret(int lineDelta)
     if (!moved)
         return false;
     const Row current = findRow(from.head, 0, nullptr);
-    const size_t headColumn = columnAt(from.head);
-    const size_t column = from.goalColumn ? *from.goalColumn : headColumn - std::min(headColumn, current.startColumn);
+    const size_t column = from.goalColumn ? *from.goalColumn : screenColumn(current, from.head);
     const size_t at = offsetInRow(target, column);
     SelectionSet next = m_selections;
     next.add({at, at, column}, true);

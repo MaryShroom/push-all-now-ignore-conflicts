@@ -141,6 +141,7 @@ public:
         size_t start = 0;
         size_t end = 0;
         size_t startColumn = 0;
+        size_t indent = 0; // cells a continuation row is drawn in from the left edge
     };
     RowSpan rowAround(size_t offset, long rows, bool *moved = nullptr) const;
 
@@ -235,6 +236,12 @@ protected:
     // again after setRope().
     void setRopeAfterEdit(const Rope &rope, size_t longestLine);
 
+    // The exact width of the widest line of `rope` in columns: one pass over the
+    // text, so not for the UI thread when the text is large.
+    static size_t longestLineOf(const Rope &rope, int tabWidth);
+    // Sets the scroll range to an exact width, wider or narrower than it was.
+    void setLongestLine(size_t columns);
+
     // An edit happened at `line`, and the text got `delta` lines longer (or
     // shorter). Keeps folds on their lines; one that the edit reaches into is
     // unfolded. Call it before setRopeAfterEdit.
@@ -266,11 +273,13 @@ private:
         size_t byteEnd = 0;
         size_t colStart = 0;
         size_t colEnd = 0; // SIZE_MAX on the last row
+        size_t indent = 0; // cells the text is drawn in from the left edge (not the first row)
         bool first = true;
         bool last = true;
     };
     RowSeg segmentOf(size_t line, size_t sub) const;
     const std::vector<wrap::Break> &breaksFor(size_t line) const;
+    size_t indentFor(size_t line) const; // of the continuation rows of a wrapped line
     size_t rowsOfLine(size_t line) const { return m_wrap && line < m_rows.lines() ? m_rows.wrapCount(line) : 1; }
     // Which row of the line has this column (0 without wrap).
     size_t subRowOfColumn(size_t line, size_t column) const;
@@ -350,6 +359,7 @@ private:
         uint64_t generation = 0;
         size_t line = 0;
         bool valid = false;
+        size_t indent = 0; // of the rows after the first
         std::vector<wrap::Break> breaks;
     };
     mutable std::array<CachedBreaks, 6> m_breakCache;

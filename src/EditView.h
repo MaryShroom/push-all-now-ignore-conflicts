@@ -149,6 +149,23 @@ private:
     bool m_syncing = false;       // we are the one changing the view's selections
     bool m_lastModified = false;
     size_t m_pendingLongest = 0;  // widest line touched by edits not yet shown
+
+    // The exact width of the text, when edits touched a line too long to measure.
+    struct WidthInput {
+        Rope text;
+        int tabWidth = 4;
+        uint64_t version = 0;
+    };
+    struct WidthResult {
+        uint64_t version = 0;
+        size_t columns = 0;
+    };
+    void submitWidth();
+    void widthReady();
+    std::unique_ptr<LatestWorker<WidthInput, WidthResult>> m_widthWorker;
+    std::atomic<bool> m_widthPosted{false};
+    bool m_widthDirty = false; // the scroll width is an estimate
+    uint64_t m_widthVersion = 0;
     int m_observer = 0;
 
     struct TokenStyle {

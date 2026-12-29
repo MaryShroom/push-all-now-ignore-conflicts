@@ -46,6 +46,44 @@ private slots:
         QCOMPARE(rowsOf("aaa bbbb cc", 8), (Rows{"aaa ", "bbbb cc"}));
     }
 
+    void indentIsTheLeadingBlanksButAtMostHalfARow()
+    {
+        QCOMPARE(wrap::indentOf("abc", 20, 4), size_t(0));
+        QCOMPARE(wrap::indentOf("    abc", 20, 4), size_t(4));
+        QCOMPARE(wrap::indentOf("\t\tabc", 40, 4), size_t(8));
+        QCOMPARE(wrap::indentOf("  \t x", 40, 4), size_t(5)); // the tab goes to the next stop
+        QCOMPARE(wrap::indentOf("          x", 12, 4), size_t(6));
+        QCOMPARE(wrap::indentOf("      ", 40, 4), size_t(6)); // nothing but blanks
+        QCOMPARE(wrap::indentOf("    abc", 1, 4), size_t(0));
+        QCOMPARE(wrap::indentOf("", 10, 4), size_t(0));
+    }
+
+    void continuationRowsAreIndentedLikeTheLine()
+    {
+        // The first row has 12 cells, the others 8 (12 - the indent of 4).
+        QCOMPARE(rowsOf("    aaaa bbbb cccc dddd", 12), (Rows{"    aaaa ", "bbbb ", "cccc ", "dddd"}));
+        QCOMPARE(wrap::rowCount("    aaaa bbbb cccc dddd", 12, 4), size_t(4));
+        // The same words with no indent fill whole rows.
+        QCOMPARE(rowsOf("aaaa bbbb cccc dddd", 12), (Rows{"aaaa bbbb ", "cccc dddd"}));
+        // Break columns still count from the start of the line.
+        const auto breaks = wrap::breaksOf("    aaaa bbbb cccc dddd", 12, 4);
+        QCOMPARE(breaks.size(), size_t(3));
+        QCOMPARE(breaks[0].column, size_t(9));
+        QCOMPARE(breaks[1].column, size_t(14));
+    }
+
+    void leadingBlanksAreNotAPlaceToBreak()
+    {
+        // The long word starts on the first row, right after the indentation.
+        QCOMPARE(rowsOf("    abcdefghij", 8), (Rows{"    abcd", "efgh", "ij"}));
+    }
+
+    void indentNeverLeavesLessThanHalfARow()
+    {
+        // 20 blanks in a row of 8: the indent is 4, so every other row holds 4.
+        QCOMPARE(rowsOf(std::string(20, ' ') + "abcdefghij", 8), (Rows{"        ", "    ", "    ", "    ", "abcd", "efgh", "ij"}));
+    }
+
     void breaksAfterAHyphen()
     {
         QCOMPARE(rowsOf("abc-defgh", 6), (Rows{"abc-", "defgh"}));

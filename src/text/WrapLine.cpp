@@ -2,6 +2,8 @@
 
 #include "CellLayout.h"
 
+#include <algorithm>
+
 namespace wrap {
 namespace {
 
@@ -15,6 +17,8 @@ size_t scan(std::string_view line, size_t columns, int tabWidth, std::vector<Bre
 {
     if (columns == 0)
         columns = 1;
+    const size_t indent = indentOf(line, columns, tabWidth);
+    size_t capacity = columns; // cells on the row being filled
     size_t rows = 1;
     size_t rowStartByte = 0;
     size_t rowStartColumn = 0;
@@ -29,9 +33,13 @@ size_t scan(std::string_view line, size_t columns, int tabWidth, std::vector<Bre
         ++rows;
         rowStartByte = byte;
         rowStartColumn = col;
+        capacity = columns - indent;
         haveCandidate = false;
     };
 
+    // The blanks a line starts with are not a place to break: a long word after
+    // them would otherwise be left to a row of its own, below the indentation.
+    bool leading = true;
     size_t i = 0;
     while (i < line.size()) {
         const cell::Decoded d = cell::decode(line, i);
@@ -40,7 +48,7 @@ size_t scan(std::string_view line, size_t columns, int tabWidth, std::vector<Bre
             i += d.length;
             continue;
         }
-        if (column + cells - rowStartColumn > columns) {
+        if (column + cells - rowStartColumn > capacity) {
             if (haveCandidate && candidateByte > rowStartByte) {
                 const size_t byte = candidateByte;
                 const size_t col = candidateColumn;
@@ -57,7 +65,9 @@ size_t scan(std::string_view line, size_t columns, int tabWidth, std::vector<Bre
         }
         i += d.length;
         column += cells;
-        if (breakAllowedAfter(d.codePoint, int(cells))) {
+        if (d.codePoint != ' ' && d.codePoint != '\t')
+            leading = false;
+        if (!leading && breakAllowedAfter(d.codePoint, int(cells))) {
             haveCandidate = true;
             candidateByte = i;
             candidateColumn = column;
@@ -67,6 +77,18 @@ size_t scan(std::string_view line, size_t columns, int tabWidth, std::vector<Bre
 }
 
 } // namespace
+
+size_t indentOf(std::string_view line, size_t columns, int tabWidth)
+{
+    const size_t most = columns / 2;
+    size_t column = 0;
+    for (size_t i = 0; i < line.size() && column < most; ++i) {
+        if (line[i] != ' ' && line[i] != '\t')
+            break;
+        column += cell::advance(char32_t(line[i]), column, tabWidth);
+    }
+    return std::min(column, most);
+}
 
 std::vector<Break> breaksOf(std::string_view line, size_t columns, int tabWidth)
 {

@@ -57,6 +57,10 @@ public:
         size_t start = 0;
         size_t end = 0;
         size_t startColumn = 0;
+        // Cells the row's text is drawn in from the left edge: a wrapped line's
+        // continuation rows are indented like the line itself. Up and Down keep
+        // the column as it is on screen, so they count this in.
+        size_t indent = 0;
     };
     using RowFinder = std::function<Row(size_t offset, long rows, bool *moved)>;
     void setRowFinder(RowFinder finder) { m_rowFinder = std::move(finder); }
@@ -69,8 +73,9 @@ public:
         Down,
         WordLeft,
         WordRight,
-        LineStart, // first press: first non-blank; again: column 0
-        LineEnd,
+        LineStart, // first press: first non-blank; again: column 0. On a wrapped
+                   // line's continuation row: the start of that row
+        LineEnd,   // the end of the row (of the line, without wrap or on its last row)
         DocumentStart,
         DocumentEnd,
         PageUp,   // `lines` lines up
@@ -132,6 +137,7 @@ private:
     size_t headForMove(const Selection &s, Move how, size_t lines, std::optional<size_t> *goal) const;
     Row findRow(size_t offset, long rows, bool *moved) const;
     size_t offsetInRow(const Row &row, size_t column) const;
+    size_t screenColumn(const Row &row, size_t offset) const;
     size_t columnAt(size_t offset) const;
     size_t offsetAtColumn(size_t line, size_t column) const;
     void finishMove(std::vector<Selection> items);

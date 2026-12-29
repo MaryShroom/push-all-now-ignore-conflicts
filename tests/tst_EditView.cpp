@@ -733,6 +733,30 @@ private slots:
         QCOMPARE(end.x() - before.x(), qRound(4 * view->cellWidth()));
     }
 
+    void theScrollWidthOfAVeryLongLineBecomesExactAfterTheEdit()
+    {
+        // 30000 wide characters: 90000 bytes but 60000 columns. Right after an
+        // edit the byte count stands in for the width; then the exact one arrives.
+        auto view = make(QString(30000, QChar(0x6F22)) + "\nshort");
+        const int exact = view->horizontalScrollBar()->maximum();
+        QTest::keyClick(view.get(), Qt::Key_X);
+        const int estimate = view->horizontalScrollBar()->maximum();
+        QVERIFY(estimate > exact); // the estimate overshoots
+        // The typed character adds one column (a few pixels) to the exact width.
+        QTRY_VERIFY_WITH_TIMEOUT(qAbs(view->horizontalScrollBar()->maximum() - exact) < 40, 5000);
+        QVERIFY(view->horizontalScrollBar()->maximum() < estimate);
+    }
+
+    void aLineOfTabsGetsItsRealWidthAfterTheEdit()
+    {
+        // 70000 tabs are 70000 bytes but 280000 columns: the estimate is too small.
+        auto view = make(QString(70000, QLatin1Char('\t')) + "\nshort");
+        const int exact = view->horizontalScrollBar()->maximum();
+        QTest::keyClick(view.get(), Qt::Key_X);
+        QTRY_VERIFY_WITH_TIMEOUT(qAbs(view->horizontalScrollBar()->maximum() - exact) < 40, 5000);
+        QVERIFY(exact > 100000);
+    }
+
     void aVeryLongLineIsOnlyReportedNearTheCaret()
     {
         auto view = make(QString(100000, 'x') + "\nshort");

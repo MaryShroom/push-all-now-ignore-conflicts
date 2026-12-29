@@ -28,7 +28,7 @@ Optional track, not decided yet. Does not block Stages 2 to 6. Weigh it against:
 - [x] Folding: arrows in the gutter, "…" label, C/C++ by syntax, other text by indentation (Ctrl+Shift+[ and ])
 - [x] Soft wrap (View > Word Wrap, Alt+Z; remembered; words stay whole; Up/Down and clicks work by row; off above 16 MB)
 - [x] Huge files, very long lines (files to 128 MB; lines of tens of MB; colors/folds up to 16 MB, change marks up to 32 MB; wrap up to 256 MB and 2M-cell lines)
-- [ ] Later polish: Home/End by visual row, wrap indentation, exact per-keystroke cost in multi-MB lines
+- [x] Later polish: Home/End go to the ends of the visual row on a wrapped line (the first row keeps the first-non-blank toggle; End on a row that goes on stops before its last character, since a caret cannot tell the end of one row from the start of the next). Wrapped rows are indented like their line (up to half a row), and a long word right after the indentation no longer leaves the blanks alone on a row. The scroll width of a line over 64 KB is the byte count right after an edit and becomes exact on a background thread once typing pauses (it can shrink again)
 - [x] Swap `CodeEditor` for the custom widget (`ViewEditor`; `PANIC_EDITOR=plain` brings the old one back until it is deleted)
 
 ## Stage 2: Repo status

@@ -675,6 +675,41 @@ private slots:
         QVERIFY(end >= size_t(2 + cols - 2));
     }
 
+    void continuationRowsAreIndentedLikeTheLine()
+    {
+        auto view = make("x");
+        view->setWordWrap(true);
+        const size_t cols = view->wrapColumns();
+        const size_t room = cols - 4; // what a continuation row holds
+        view->setText(QString(4, ' ') + longLine(room * 2 + 1));
+        // The first row has 4 blanks and `room` letters; two more rows follow.
+        QCOMPARE(view->displayRowCount(), size_t(3));
+        // The first character of the second row sits 4 cells in, where the line's own text starts.
+        const QPoint second = view->pointForCell(0, cols);
+        QCOMPARE(second.y(), view->lineHeight());
+        QCOMPARE(second.x(), view->pointForCell(0, 4).x());
+        // Clicking there, or left of it, lands at the start of that row.
+        QCOMPARE(view->offsetAt(second + QPoint(1, view->lineHeight() / 2)), cols);
+        QCOMPARE(view->offsetAt(QPoint(view->gutterWidth() + 1, view->lineHeight() + 2)), cols);
+        // One cell further right is one character further.
+        const int cell = view->pointForCell(0, 5).x() - view->pointForCell(0, 4).x();
+        QCOMPARE(view->offsetAt(second + QPoint(cell + 1, view->lineHeight() / 2)), cols + 1);
+        // The text is painted there too: nothing in the indent, ink right after it.
+        const QImage image = view->viewport()->grab().toImage();
+        const int lh = view->lineHeight();
+        const QColor bg = image.pixelColor(image.width() - 1, lh + lh / 2);
+        int inIndent = 0;
+        int afterIndent = 0;
+        for (int y = lh; y < 2 * lh; ++y) {
+            for (int x = view->pointForCell(0, 0).x(); x < second.x() - 1; ++x)
+                inIndent += image.pixelColor(x, y) != bg ? 1 : 0;
+            for (int x = second.x(); x < second.x() + 4 * cell; ++x)
+                afterIndent += image.pixelColor(x, y) != bg ? 1 : 0;
+        }
+        QCOMPARE(inIndent, 0);
+        QVERIFY(afterIndent > 10);
+    }
+
     void gutterNumbersAreOnTheFirstRowOnly()
     {
         auto view = make("x");
