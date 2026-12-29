@@ -25,6 +25,20 @@ cmake --build build
 ./build/panic
 ``` 
 
+# Install
+
+Install per-user
+
+``` bash
+cmake --install build --prefix ~/.local
+```
+
+Or install system-wide
+
+``` bash
+sudo cmake --install build
+```
+
 ### Version
 
 `panic --version` prints it, and Help > About shows it. It reads `0.1.0+3b01ec`: the version from `project()` in `CMakeLists.txt`, then the first 6 characters of the commit it was built from, with `-dirty` added when tracked files have uncommitted changes. Built without git, it is just `0.1.0`. Bump the number in `CMakeLists.txt` for a release.
