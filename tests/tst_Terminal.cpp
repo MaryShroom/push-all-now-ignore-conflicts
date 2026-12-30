@@ -104,7 +104,7 @@ private slots:
     void parseShellsSkipsNonShells()
     {
         const QString text = "# comment\n/bin/sh\n/bin/bash\n/usr/bin/bash\nrelative\n/usr/sbin/nologin\n/bin/false\n"
-                             "/usr/bin/tmux\n\n/usr/bin/fish\n/missing/zsh\n";
+                             "/usr/bin/tmux\n/usr/bin/systemd-home-fallback-shell\n\n/usr/bin/fish\n/missing/zsh\n";
         const auto shells = term::parseShells(
             text, [](const QString &p) { return !p.contains("missing"); }, canon);
         QStringList names;

@@ -9,7 +9,7 @@
 namespace term {
 
 namespace {
-const QStringList kNotShells = {"nologin", "false", "true", "tmux", "screen", "git-shell"};
+const QStringList kNotShells = {"nologin", "false", "true", "tmux", "screen", "git-shell", "systemd-home-fallback-shell", "sulogin"};
 
 QString baseName(const QString &path)
 {
