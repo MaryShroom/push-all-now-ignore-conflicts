@@ -27,6 +27,7 @@ class QLabel;
 class QMenu;
 class QTabWidget;
 class FindBar;
+class TerminalPanel;
 class QTreeView;
 class RepoSession;
 
@@ -105,6 +106,7 @@ private:
     void abortRebase();
     bool confirmDiscard(const QString &what, const QString &detail);
     void createTabActions();
+    void createTerminalDock();
     void showFind(bool replace);
 
     // The Files dock as a small file manager.
@@ -150,6 +152,8 @@ private:
     QMenu *m_viewMenu = nullptr;
     QTabWidget *m_tabs = nullptr;
     FindBar *m_findBar = nullptr;
+    TerminalPanel *m_terminal = nullptr;
+    QDockWidget *m_terminalDock = nullptr;
     QTreeView *m_tree = nullptr;
     QAction *m_treeRename = nullptr;
     QAction *m_treeTrash = nullptr;

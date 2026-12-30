@@ -10,6 +10,7 @@
 #include "FindBar.h"
 #include "GitPanel.h"
 #include "HistoryPanel.h"
+#include "TerminalPanel.h"
 #include "RebaseDialog.h"
 #include "RemoteDialogs.h"
 #include "WindowLayout.h"
@@ -18,6 +19,7 @@
 #include "git/GitCli.h"
 #include "git/RepoSession.h"
 
+#include <QTimer>
 #include <QAction>
 #include <QSettings>
 #include <QCheckBox>
@@ -138,6 +140,7 @@ MainWindow::MainWindow(QWidget *parent)
     createFileTree();
     createGitPanel();
     createHistoryDock();
+    createTerminalDock();
     createTabActions();
 
     QMenu *helpMenu = menuBar()->addMenu("&Help");
@@ -215,6 +218,8 @@ void MainWindow::openFolder(const QString &path)
     }
 
     m_rootPath = info.canonicalFilePath();
+    if (m_terminal)
+        m_terminal->setWorkingDirectory(m_rootPath);
     m_tree->setRootIndex(m_fsModel->setRootPath(m_rootPath));
 
     const QString name = QFileInfo(m_rootPath).fileName();
@@ -1771,6 +1776,42 @@ void MainWindow::showTreeMenu(const QPoint &pos)
     menu.addAction(m_treeRename);
     menu.addAction(m_treeTrash);
     menu.exec(m_tree->viewport()->mapToGlobal(pos));
+}
+
+void MainWindow::createTerminalDock()
+{
+    m_terminal = new TerminalPanel(this);
+    m_terminalDock = new QDockWidget("Terminal", this);
+    m_terminalDock->setObjectName("terminalDock");
+    m_terminalDock->setWidget(m_terminal);
+    addDockWidget(Qt::BottomDockWidgetArea, m_terminalDock);
+    tabifyDockWidget(m_historyDock, m_terminalDock);
+    m_terminalDock->hide(); // no shell is started until it is shown
+
+    const QKeySequence toggleKey(Qt::CTRL | Qt::Key_QuoteLeft);
+    const QKeySequence newKey(Qt::CTRL | Qt::SHIFT | Qt::Key_T);
+    QAction *toggle = m_terminalDock->toggleViewAction();
+    toggle->setShortcut(toggleKey);
+    m_viewMenu->addAction(toggle);
+    auto *newTerm = m_viewMenu->addAction(QStringLiteral("New Terminal"));
+    newTerm->setObjectName("newTerminalAction");
+    newTerm->setShortcut(newKey);
+    connect(newTerm, &QAction::triggered, this, [this] {
+        m_terminalDock->show();
+        m_terminalDock->raise();
+        m_terminal->newTerminal();
+    });
+    m_terminal->setPassThroughShortcuts({toggleKey, newKey});
+
+    connect(m_terminalDock, &QDockWidget::visibilityChanged, this, [this](bool visible) {
+        if (!visible)
+            return;
+        if (m_terminal->count() == 0)
+            m_terminal->newTerminal();
+        QTimer::singleShot(0, m_terminal, [this] { m_terminal->focusCurrent(); });
+    });
+    connect(m_terminal, &TerminalPanel::allClosed, m_terminalDock, &QDockWidget::hide);
+    m_terminal->setWorkingDirectory(m_rootPath);
 }
 
 void MainWindow::createHistoryDock()

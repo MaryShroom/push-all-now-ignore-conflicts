@@ -90,3 +90,14 @@ panic_add_test(tst_EditSession)
 panic_add_test(tst_EditView)
 target_link_libraries(tst_EditView PRIVATE panic_editor)
 set_tests_properties(tst_EditView PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+# Terminal emulator
+panic_add_test(tst_TermScreen)
+target_link_libraries(tst_TermScreen PRIVATE panic_term)
+
+panic_add_test(tst_Pty)
+target_link_libraries(tst_Pty PRIVATE panic_term)
+
+panic_add_test(tst_Terminal)
+target_link_libraries(tst_Terminal PRIVATE panic_gitui)
+set_tests_properties(tst_Terminal PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

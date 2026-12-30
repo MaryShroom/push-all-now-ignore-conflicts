@@ -87,6 +87,17 @@ else()
 endif()
 
 # Everything that talks to git. No widgets, so tests can use it too.
+add_library(panic_term STATIC
+    src/term/Screen.cpp
+    src/term/Screen.h
+    src/term/Pty.cpp
+    src/term/Pty.h
+    src/term/Shells.cpp
+    src/term/Shells.h
+)
+target_include_directories(panic_term PUBLIC src/term)
+target_link_libraries(panic_term PUBLIC Qt6::Core)
+
 add_library(panic_search STATIC
     src/search/Search.cpp
     src/search/Search.h
@@ -154,6 +165,10 @@ target_link_libraries(panic-askpass PRIVATE panic_askpass)
 
 # The git panel and the diff view: widgets that show what git reports.
 add_library(panic_gitui STATIC
+    src/TerminalPanel.cpp
+    src/TerminalPanel.h
+    src/TerminalView.cpp
+    src/TerminalView.h
     src/FindBar.cpp
     src/FindBar.h
     src/WindowLayout.cpp
@@ -178,7 +193,7 @@ add_library(panic_gitui STATIC
     src/RemoteDialogs.h
 )
 target_include_directories(panic_gitui PUBLIC src)
-target_link_libraries(panic_gitui PUBLIC panic_editor panic_git panic_files Qt6::Widgets)
+target_link_libraries(panic_gitui PUBLIC panic_editor panic_git panic_files panic_term Qt6::Widgets)
 
 add_executable(panic
     src/main.cpp
@@ -235,6 +250,7 @@ else()
     target_compile_options(panic_text PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_options(panic_git PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_options(panic_search PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_options(panic_term PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_options(panic_gitui PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_options(panic PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_options(panic_askpass PRIVATE -Wall -Wextra -Wpedantic)
