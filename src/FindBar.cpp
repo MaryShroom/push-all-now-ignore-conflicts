@@ -213,6 +213,23 @@ void FindBar::open(const QString &seed, bool replace)
 void FindBar::openFind(const QString &seed) { open(seed, false); }
 void FindBar::openReplace(const QString &seed) { open(seed, true); }
 
+void FindBar::showMatch(const QString &pattern, Editor::FindOptions o)
+{
+    {
+        const QSignalBlocker a(m_pattern), b(m_case), c(m_word), d(m_regex);
+        m_pattern->setText(pattern);
+        m_case->setChecked(o.matchCase);
+        m_word->setChecked(o.wholeWord);
+        m_regex->setChecked(o.regex);
+    }
+    m_notice.clear();
+    show();
+    applyQuery();
+    if (m_editor && !pattern.isEmpty())
+        m_editor->findNext(true);
+    updateStatus();
+}
+
 void FindBar::closeBar()
 {
     if (m_editor) {

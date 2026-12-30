@@ -5,6 +5,7 @@
 #include <QPointer>
 #include <QString>
 
+#include "Editor.h"
 #include "git/GitJobRunner.h"
 #include "git/GitTypes.h"
 
@@ -28,6 +29,7 @@ class QMenu;
 class QTabWidget;
 class FindBar;
 class TerminalPanel;
+class FindInFilesPanel;
 class QTreeView;
 class RepoSession;
 
@@ -109,6 +111,10 @@ private:
     bool confirmDiscard(const QString &what, const QString &detail);
     void createTabActions();
     void createTerminalDock();
+    void createSearchDock();
+    void showFindInFiles();
+    void openMatch(const QString &path, int line, int column, const QString &pattern, Editor::FindOptions options);
+    void reloadFiles(const QStringList &paths);
     void showFind(bool replace);
 
     // The Files dock as a small file manager.
@@ -164,6 +170,8 @@ private:
     QDockWidget *m_gitDock = nullptr;
     GitPanel *m_gitPanel = nullptr;
     QDockWidget *m_historyDock = nullptr;
+    FindInFilesPanel *m_findInFiles = nullptr;
+    QDockWidget *m_searchDock = nullptr;
     HistoryPanel *m_history = nullptr;
     bool m_historyStale = false;
     CommitPanel *m_commitPanel = nullptr;

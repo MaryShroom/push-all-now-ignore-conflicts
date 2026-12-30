@@ -552,6 +552,21 @@ private slots:
         QTRY_COMPARE(f->status->text(), QString("1 of 2"));
     }
 
+    void showMatchSelectsTheMatchAtTheCaretWithTheGivenOptions()
+    {
+        auto f = make("Foo foo FOO\nfoo");
+        f->editor->setCursorPosition({0, 4});
+        f->bar->showMatch("foo", Editor::FindOptions{true, false, false}); // match case
+        QVERIFY(f->bar->isVisible());
+        QCOMPARE(f->pattern->text(), QString("foo"));
+        QTRY_COMPARE(f->status->text(), QString("1 of 2"));
+        QCOMPARE(f->editor->selectedText(), QString("foo"));
+        QCOMPARE(f->editor->cursorPosition().column, 7); // the selection ends after the match at column 4
+        QVERIFY(f->bar->options().matchCase);
+        QVERIFY(!f->bar->options().regex);
+        QTRY_VERIFY(!f->pattern->hasFocus());
+    }
+
     void enterGoesToNextAndShiftEnterToPrevious()
     {
         auto f = make("a a a");

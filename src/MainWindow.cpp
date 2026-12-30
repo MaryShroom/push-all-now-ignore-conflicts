@@ -8,6 +8,7 @@
 #include "ConflictView.h"
 #include "DiffView.h"
 #include "FindBar.h"
+#include "FindInFilesPanel.h"
 #include "GitPanel.h"
 #include "HistoryPanel.h"
 #include "TerminalPanel.h"
@@ -134,6 +135,12 @@ MainWindow::MainWindow(QWidget *parent)
     addEditAction("Find &Next", "findNextAction", QKeySequence::FindNext, [this] { m_findBar->findNext(); });
     addEditAction("Find &Previous", "findPreviousAction", QKeySequence::FindPrevious, [this] { m_findBar->findPrevious(); });
     addEditAction("&Replace...", "replaceAction", QKeySequence::Replace, [this] { showFind(true); });
+    {
+        QAction *inFiles = editMenu->addAction("Find in &Files...");
+        inFiles->setObjectName("findInFilesAction");
+        inFiles->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_F));
+        connect(inFiles, &QAction::triggered, this, [this] { showFindInFiles(); });
+    }
 
     m_viewMenu = menuBar()->addMenu("&View");
 
@@ -142,6 +149,7 @@ MainWindow::MainWindow(QWidget *parent)
     createGitPanel();
     createHistoryDock();
     createTerminalDock();
+    createSearchDock();
     createTabActions();
 
     QMenu *helpMenu = menuBar()->addMenu("&Help");
@@ -236,6 +244,8 @@ void MainWindow::openFolder(const QString &path)
     m_rootPath = info.canonicalFilePath();
     if (m_terminal)
         m_terminal->setWorkingDirectory(m_rootPath);
+    if (m_findInFiles)
+        m_findInFiles->setRoot(m_rootPath);
     m_tree->setRootIndex(m_fsModel->setRootPath(m_rootPath));
 
     const QString name = QFileInfo(m_rootPath).fileName();
@@ -1804,6 +1814,96 @@ void MainWindow::showTreeMenu(const QPoint &pos)
     menu.addAction(m_treeRename);
     menu.addAction(m_treeTrash);
     menu.exec(m_tree->viewport()->mapToGlobal(pos));
+}
+
+void MainWindow::createSearchDock()
+{
+    m_findInFiles = new FindInFilesPanel(this);
+    m_searchDock = new QDockWidget("Search", this);
+    m_searchDock->setObjectName("searchDock");
+    m_searchDock->setWidget(m_findInFiles);
+    addDockWidget(Qt::BottomDockWidgetArea, m_searchDock);
+    tabifyDockWidget(m_historyDock, m_searchDock);
+    m_searchDock->hide();
+    m_viewMenu->addAction(m_searchDock->toggleViewAction());
+
+    m_findInFiles->setRoot(m_rootPath);
+    m_findInFiles->setUnsavedProvider([this] {
+        QHash<QString, QString> unsaved;
+        for (int i = 0; i < m_tabs->count(); ++i) {
+            Editor *editor = editorAt(i);
+            if (editor && editor->isModified())
+                unsaved.insert(m_files.value(editor).path, editor->text());
+        }
+        return unsaved;
+    });
+    connect(m_findInFiles, &FindInFilesPanel::openRequested, this, &MainWindow::openMatch);
+    connect(m_findInFiles, &FindInFilesPanel::filesReplaced, this, &MainWindow::reloadFiles);
+    connect(m_findInFiles, &FindInFilesPanel::message, this, [this](const QString &text) { statusBar()->showMessage(text, 10000); });
+}
+
+void MainWindow::showFindInFiles()
+{
+    if (m_rootPath.isEmpty()) {
+        statusBar()->showMessage("Open a folder to search in it", 5000);
+        return;
+    }
+    const Editor *editor = currentEditor();
+    const QString seed = editor ? editor->selectedText() : QString();
+    m_searchDock->show();
+    m_searchDock->raise();
+    m_findInFiles->openSearch(seed);
+}
+
+void MainWindow::openMatch(const QString &path, int line, int column, const QString &pattern, Editor::FindOptions options)
+{
+    openFile(path);
+    const int index = tabIndexForPath(QFileInfo(path).canonicalFilePath());
+    if (index < 0)
+        return;
+    m_tabs->setCurrentIndex(index);
+    Editor *editor = editorAt(index);
+    m_findBar->setEditor(editor);
+    editor->setCursorPosition({line, column});
+    m_findBar->showMatch(pattern, options);
+    editor->widget()->setFocus();
+}
+
+void MainWindow::reloadFiles(const QStringList &paths)
+{
+    QStringList kept;
+    for (const QString &path : paths) {
+        const int index = tabIndexForPath(QFileInfo(path).canonicalFilePath());
+        if (index < 0)
+            continue;
+        Editor *editor = editorAt(index);
+        if (!editor || editor->isModified()) {
+            kept << QFileInfo(path).fileName();
+            continue;
+        }
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly))
+            continue;
+        QByteArray bytes = file.readAll();
+        const bool hasBom = bytes.startsWith(kUtf8Bom);
+        if (hasBom)
+            bytes.remove(0, kUtf8Bom.size());
+        QStringDecoder decoder(QStringConverter::Utf8);
+        const QString text = decoder(bytes);
+        if (decoder.hasError())
+            continue;
+        bool mixed = false;
+        const QString eol = detectEol(text, &mixed);
+        const Editor::CursorPosition position = editor->cursorPosition();
+        editor->setText(normalizeEol(text));
+        editor->setModified(false);
+        editor->setCursorPosition(position);
+        m_files.insert(editor, OpenFile{m_files.value(editor).path, eol, hasBom, QFileInfo(path).lastModified().toMSecsSinceEpoch()});
+        refreshChangeBase(editor);
+        updateTabTitle(editor);
+    }
+    if (!kept.isEmpty())
+        statusBar()->showMessage(QString("Changed on disk, but open with unsaved edits: %1").arg(kept.join(", ")), 10000);
 }
 
 void MainWindow::createTerminalDock()

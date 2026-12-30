@@ -104,3 +104,10 @@ set_tests_properties(tst_Terminal PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscr
 
 panic_add_test(tst_Session)
 target_link_libraries(tst_Session PRIVATE panic_gitui)
+
+panic_add_test(tst_FileSearch)
+target_link_libraries(tst_FileSearch PRIVATE panic_search)
+
+panic_add_test(tst_FindInFiles)
+target_link_libraries(tst_FindInFiles PRIVATE panic_gitui)
+set_tests_properties(tst_FindInFiles PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

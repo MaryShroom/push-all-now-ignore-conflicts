@@ -34,6 +34,9 @@ public:
     void openFind(const QString &seed = {});
     void openReplace(const QString &seed = {});
     void closeBar();
+    // Shows the bar with this pattern and options (without moving the focus) and
+    // selects the match at the caret. For a match picked in Find in Files.
+    void showMatch(const QString &pattern, Editor::FindOptions options);
 
     // F3 and Shift+F3: with the bar closed too, using the last pattern.
     void findNext();

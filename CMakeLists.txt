@@ -99,6 +99,8 @@ target_include_directories(panic_term PUBLIC src/term)
 target_link_libraries(panic_term PUBLIC Qt6::Core)
 
 add_library(panic_search STATIC
+    src/search/FileSearch.cpp
+    src/search/FileSearch.h
     src/search/Search.cpp
     src/search/Search.h
 )
@@ -165,6 +167,8 @@ target_link_libraries(panic-askpass PRIVATE panic_askpass)
 
 # The git panel and the diff view: widgets that show what git reports.
 add_library(panic_gitui STATIC
+    src/FindInFilesPanel.cpp
+    src/FindInFilesPanel.h
     src/TerminalPanel.cpp
     src/TerminalPanel.h
     src/TerminalView.cpp
