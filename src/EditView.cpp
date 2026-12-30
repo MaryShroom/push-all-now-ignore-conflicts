@@ -1,5 +1,7 @@
 #include "EditView.h"
 
+#include <QTimer>
+
 #include "CellLayout.h"
 #include "RopeCells.h"
 #include "Languages.h"
@@ -72,6 +74,8 @@ EditView::EditView(QWidget *parent) : TextView(parent)
 
 EditView::~EditView()
 {
+    m_searchWorker.reset();
+    m_replaceWorker.reset();
     m_changeWorker.reset();
     m_widthWorker.reset();
     m_foldWorker.reset();
@@ -469,6 +473,7 @@ void EditView::setPlainText(const QString &text)
     submitChanges();
     if (!m_highlighter)
         submitIndentFolds();
+    scheduleSearch();
     emit textChanged();
     emit modifiedChanged(false);
     emit cursorPositionChanged();
@@ -547,6 +552,7 @@ void EditView::afterCommand(bool changed)
         submitChanges();
         if (!m_highlighter)
             submitIndentFolds();
+        scheduleSearch();
     }
     setSelections(m_session.selections());
     m_syncing = false;
@@ -560,6 +566,7 @@ void EditView::afterCommand(bool changed)
         m_lastModified = modified;
         emit modifiedChanged(modified);
     }
+    refreshFindMarks();
     emit cursorPositionChanged();
 }
 
@@ -574,6 +581,7 @@ void EditView::viewChangedSelection()
         setSelections(m_session.selections());
         m_syncing = false;
     }
+    refreshFindMarks();
     emit cursorPositionChanged();
 }
 
@@ -1046,4 +1054,238 @@ void EditView::inputMethodEvent(QInputMethodEvent *event)
     // The input method is told where the caret is, to place its window.
     QGuiApplication::inputMethod()->update(Qt::ImCursorRectangle | Qt::ImCursorPosition | Qt::ImSurroundingText |
                                            Qt::ImAnchorPosition | Qt::ImCurrentSelection);
+}
+
+
+// ---- find and replace -----------------------------------------------------------
+
+namespace {
+constexpr size_t kMaxMatches = 100000;
+
+std::vector<ByteRange>::const_iterator firstStartingAtOrAfter(const std::vector<ByteRange> &list, size_t offset)
+{
+    return std::lower_bound(list.begin(), list.end(), offset,
+                            [](const ByteRange &r, size_t value) { return r.start < value; });
+}
+} // namespace
+
+void EditView::setFindQuery(const QString &pattern, Editor::FindOptions options)
+{
+    m_findPattern = pattern;
+    m_findOptions = options;
+    m_query = search::Query(pattern, search::Options{options.matchCase, options.wholeWord, options.regex});
+    m_matches.reset();
+    m_matchesLimited = false;
+    ++m_searchVersion; // an answer for the old pattern is not wanted
+    setMarkedRanges(nullptr);
+    if (!m_query.isValid()) {
+        m_searchPending = false;
+        emit findStatusChanged();
+        return;
+    }
+    submitSearch();
+}
+
+void EditView::scheduleSearch()
+{
+    if (!m_query.isValid())
+        return;
+    m_matches.reset();
+    m_searchPending = true;
+    setMarkedRanges(nullptr);
+    if (m_searchScheduled)
+        return;
+    m_searchScheduled = true;
+    QTimer::singleShot(0, this, [this] {
+        m_searchScheduled = false;
+        if (m_query.isValid())
+            submitSearch();
+    });
+}
+
+void EditView::submitSearch()
+{
+    if (!m_searchWorker) {
+        m_searchWorker = std::make_unique<LatestWorker<SearchInput, SearchResult>>(
+            [](const SearchInput &in) {
+                const search::Query query(in.pattern,
+                                          search::Options{in.options.matchCase, in.options.wholeWord, in.options.regex});
+                SearchResult out;
+                out.version = in.version;
+                bool limited = false;
+                out.matches = std::make_shared<const std::vector<ByteRange>>(
+                    search::findAll(in.text, query, kMaxMatches, {}, &limited));
+                out.limited = limited;
+                return out;
+            },
+            [this] {
+                if (!m_searchPosted.exchange(true))
+                    QMetaObject::invokeMethod(this, [this] { searchReady(); }, Qt::QueuedConnection);
+            });
+    }
+    m_searchPending = true;
+    m_searchWorker->submit(SearchInput{m_session.rope(), m_findPattern, m_findOptions, ++m_searchVersion});
+    emit findStatusChanged();
+}
+
+void EditView::searchReady()
+{
+    m_searchPosted = false;
+    if (!m_searchWorker)
+        return;
+    std::optional<SearchResult> result = m_searchWorker->take();
+    if (!result || result->version != m_searchVersion)
+        return; // for an older pattern or text; a newer answer is on its way
+    m_matches = result->matches;
+    m_matchesLimited = result->limited;
+    m_searchPending = false;
+    refreshFindMarks();
+    emit findStatusChanged();
+}
+
+int EditView::currentMatchNumber() const
+{
+    if (!m_matches)
+        return 0;
+    const Selection &sel = m_session.selections().primary();
+    const auto it = firstStartingAtOrAfter(*m_matches, sel.start());
+    if (it == m_matches->end() || it->start != sel.start() || it->end != sel.end())
+        return 0;
+    return int(it - m_matches->begin()) + 1;
+}
+
+void EditView::refreshFindMarks()
+{
+    if (!m_matches)
+        return;
+    setMarkedRanges(m_matches, long(currentMatchNumber()) - 1);
+    emit findStatusChanged();
+}
+
+Editor::FindStatus EditView::findStatus() const
+{
+    Editor::FindStatus status;
+    status.hasQuery = !m_findPattern.isEmpty();
+    status.valid = m_query.isValid() || !status.hasQuery;
+    status.error = m_query.error();
+    status.total = m_matches ? m_matches->size() : 0;
+    status.limited = m_matchesLimited;
+    status.current = currentMatchNumber();
+    status.searching = m_query.isValid() && !searchFresh();
+    return status;
+}
+
+void EditView::selectMatch(const ByteRange &match)
+{
+    m_session.setSelections(SelectionSet(Selection{match.start, match.end, std::nullopt}));
+    afterCommand(false);
+}
+
+bool EditView::findNext(bool includeCurrent)
+{
+    if (!m_query.isValid())
+        return false;
+    const Selection &sel = m_session.selections().primary();
+    const size_t from = includeCurrent ? sel.start() : sel.end();
+    std::optional<ByteRange> found;
+    if (searchFresh()) {
+        if (m_matches->empty())
+            return false;
+        const auto it = firstStartingAtOrAfter(*m_matches, from);
+        found = it != m_matches->end() ? *it : m_matches->front();
+    } else {
+        found = search::findNext(m_session.rope(), m_query, from);
+    }
+    if (!found)
+        return false;
+    selectMatch(*found);
+    return true;
+}
+
+bool EditView::findPrevious()
+{
+    if (!m_query.isValid())
+        return false;
+    const size_t before = m_session.selections().primary().start();
+    std::optional<ByteRange> found;
+    if (searchFresh()) {
+        if (m_matches->empty())
+            return false;
+        const auto it = firstStartingAtOrAfter(*m_matches, before);
+        found = it != m_matches->begin() ? *(it - 1) : m_matches->back();
+    } else {
+        found = search::findPrevious(m_session.rope(), m_query, before);
+    }
+    if (!found)
+        return false;
+    selectMatch(*found);
+    return true;
+}
+
+bool EditView::replaceCurrent(const QString &replacement)
+{
+    if (m_readOnly || !m_query.isValid())
+        return false;
+    const Selection sel = m_session.selections().primary();
+    if (!sel.empty()) {
+        // Only a selection that is exactly a match is replaced.
+        const Rope &rope = m_session.rope();
+        const std::optional<ByteRange> match = search::findNext(rope, m_query, sel.start());
+        if (match && match->start == sel.start() && match->end == sel.end()) {
+            const QString text = search::replacementFor(rope, m_query, *match, replacement);
+            m_session.replaceRanges({EditSession::RangeEdit{sel.start(), sel.end() - sel.start(), text.toUtf8().toStdString()}});
+            afterCommand(true);
+            findNext(false);
+            return true;
+        }
+    }
+    return findNext(true);
+}
+
+void EditView::replaceAll(const QString &replacement)
+{
+    if (m_readOnly || !m_query.isValid() || m_replaceRevision != 0) {
+        emit replaceFinished(-1);
+        return;
+    }
+    if (!m_replaceWorker) {
+        m_replaceWorker = std::make_unique<LatestWorker<ReplaceInput, ReplaceResult>>(
+            [](const ReplaceInput &in) {
+                const search::Query query(in.pattern,
+                                          search::Options{in.options.matchCase, in.options.wholeWord, in.options.regex});
+                ReplaceResult out;
+                out.revision = in.revision;
+                for (search::Replacement &r : search::replaceAll(in.text, query, in.replacement))
+                    out.edits.push_back(EditSession::RangeEdit{r.start, r.length, std::move(r.text)});
+                return out;
+            },
+            [this] {
+                if (!m_replacePosted.exchange(true))
+                    QMetaObject::invokeMethod(this, [this] { replaceReady(); }, Qt::QueuedConnection);
+            });
+    }
+    const uint64_t revision = m_session.buffer().revision();
+    m_replaceRevision = revision + 1;
+    m_replaceWorker->submit(ReplaceInput{m_session.rope(), m_findPattern, m_findOptions, replacement, revision});
+}
+
+void EditView::replaceReady()
+{
+    m_replacePosted = false;
+    if (!m_replaceWorker)
+        return;
+    std::optional<ReplaceResult> result = m_replaceWorker->take();
+    if (!result || m_replaceRevision == 0)
+        return;
+    m_replaceRevision = 0;
+    // The text changed while the replacements were being worked out: they no
+    // longer fit, and applying them could damage it.
+    if (m_readOnly || m_session.buffer().revision() != result->revision) {
+        emit replaceFinished(-1);
+        return;
+    }
+    const int count = int(result->edits.size());
+    if (m_session.replaceRanges(result->edits))
+        afterCommand(true);
+    emit replaceFinished(count);
 }

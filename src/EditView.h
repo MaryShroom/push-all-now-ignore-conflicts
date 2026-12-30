@@ -3,6 +3,8 @@
 #include "EditSession.h"
 #include "HighlightMap.h"
 #include "LatestWorker.h"
+#include "Search.h"
+#include "Editor.h"
 #include "LineDiff.h"
 #include "TextView.h"
 
@@ -106,6 +108,15 @@ public:
     // The menu of the right mouse button (or the menu key). Public for tests.
     QMenu *createContextMenu();
 
+    // ---- find and replace (see Editor for what each does) ----
+    // Every match is marked in the text, found on a thread of its own.
+    void setFindQuery(const QString &pattern, Editor::FindOptions options);
+    Editor::FindStatus findStatus() const;
+    bool findNext(bool includeCurrent = false);
+    bool findPrevious();
+    bool replaceCurrent(const QString &replacement);
+    void replaceAll(const QString &replacement);
+
     QVariant inputMethodQuery(Qt::InputMethodQuery query) const override;
     Q_INVOKABLE QVariant inputMethodQuery(Qt::InputMethodQuery query, QVariant argument) const;
 
@@ -113,6 +124,8 @@ signals:
     void textChanged();
     void modifiedChanged(bool modified);
     void cursorPositionChanged();
+    void findStatusChanged();
+    void replaceFinished(int count);
 
 protected:
     void keyPressEvent(QKeyEvent *event) override;
@@ -149,6 +162,51 @@ private:
         int anchor = 0;
     };
     Surrounding surrounding() const;
+
+    // Find and replace.
+    struct SearchInput {
+        Rope text;
+        QString pattern;
+        Editor::FindOptions options;
+        uint64_t version = 0;
+    };
+    struct SearchResult {
+        uint64_t version = 0;
+        std::shared_ptr<const std::vector<ByteRange>> matches;
+        bool limited = false;
+    };
+    struct ReplaceInput {
+        Rope text;
+        QString pattern;
+        Editor::FindOptions options;
+        QString replacement;
+        uint64_t revision = 0; // the buffer's revision the replacements are for
+    };
+    struct ReplaceResult {
+        uint64_t revision = 0;
+        std::vector<EditSession::RangeEdit> edits;
+    };
+    void scheduleSearch();
+    void submitSearch();
+    void searchReady();
+    void replaceReady();
+    void selectMatch(const ByteRange &match);
+    bool searchFresh() const { return m_matches && !m_searchPending; }
+    void refreshFindMarks();
+    int currentMatchNumber() const;
+    QString m_findPattern;
+    search::Query m_query;
+    Editor::FindOptions m_findOptions;
+    std::unique_ptr<LatestWorker<SearchInput, SearchResult>> m_searchWorker;
+    std::unique_ptr<LatestWorker<ReplaceInput, ReplaceResult>> m_replaceWorker;
+    std::atomic<bool> m_searchPosted{false};
+    std::atomic<bool> m_replacePosted{false};
+    bool m_searchScheduled = false;
+    bool m_searchPending = false; // a search for the current text is running
+    uint64_t m_searchVersion = 0;
+    uint64_t m_replaceRevision = 0; // 1 + the revision a running replace-all was asked for; 0: none running
+    std::shared_ptr<const std::vector<ByteRange>> m_matches;
+    bool m_matchesLimited = false;
 
     EditSession m_session;
     bool m_readOnly = false;

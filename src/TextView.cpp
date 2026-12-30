@@ -442,6 +442,13 @@ void TextView::paintEvent(QPaintEvent *event)
     }
 }
 
+void TextView::setMarkedRanges(MarkList ranges, long current)
+{
+    m_marks = std::move(ranges);
+    m_currentMark = current;
+    viewport()->update();
+}
+
 void TextView::paintLine(QPainter &painter, size_t line, const RowSeg &seg, int y, int viewportWidth) const
 {
     const QPalette &pal = palette();
@@ -508,6 +515,25 @@ void TextView::paintLine(QPainter &painter, size_t line, const RowSeg &seg, int 
         return cell::columnOfByte(text, inLine, m_tabWidth, seg.colStart);
     };
     const size_t firstSelection = m_selections.firstEndingAtOrAfter(lineStart);
+
+    // Search matches, under the selections
+    if (m_marks && !m_marks->empty()) {
+        const auto &marks = *m_marks;
+        auto it = std::upper_bound(marks.begin(), marks.end(), lineStart,
+                                   [](size_t value, const ByteRange &r) { return value < r.end; });
+        for (; it != marks.end() && it->start < lineEnd; ++it) {
+            const size_t startColumn = it->start <= lineStart ? seg.colStart : columnOf(it->start);
+            const size_t endColumn = it->end >= lineEnd ? columnOf(lineEnd) : columnOf(it->end);
+            if (endColumn <= startColumn)
+                continue;
+            const double left = originX + double(startColumn) * m_cellWidth;
+            const double right = endColumn > lastColumn + 8 ? double(viewportWidth)
+                                                            : originX + double(endColumn) * m_cellWidth;
+            const bool current = long(it - marks.begin()) == m_currentMark;
+            QColor color = current ? QColor(255, 140, 0, 150) : QColor(255, 200, 0, 80);
+            painter.fillRect(QRectF(left, y, right - left, m_lineHeight), color);
+        }
+    }
 
     // Selections
     for (size_t index = firstSelection; index < m_selections.size(); ++index) {

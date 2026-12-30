@@ -9,6 +9,8 @@ ViewEditor::ViewEditor()
 
     connect(m_view, &EditView::modifiedChanged, this, &Editor::modifiedChanged);
     connect(m_view, &EditView::cursorPositionChanged, this, &Editor::cursorPositionChanged);
+    connect(m_view, &EditView::findStatusChanged, this, &Editor::findStatusChanged);
+    connect(m_view, &EditView::replaceFinished, this, &Editor::replaceFinished);
 }
 
 QWidget *ViewEditor::widget() const
@@ -70,6 +72,41 @@ Editor::CursorPosition ViewEditor::cursorPosition() const
 void ViewEditor::setCursorPosition(CursorPosition position)
 {
     m_view->setCursorPosition({position.line, position.column});
+}
+
+QString ViewEditor::selectedText() const
+{
+    return m_view->selectedText();
+}
+
+void ViewEditor::setFindQuery(const QString &pattern, FindOptions options)
+{
+    m_view->setFindQuery(pattern, options);
+}
+
+Editor::FindStatus ViewEditor::findStatus() const
+{
+    return m_view->findStatus();
+}
+
+bool ViewEditor::findNext(bool includeCurrent)
+{
+    return m_view->findNext(includeCurrent);
+}
+
+bool ViewEditor::findPrevious()
+{
+    return m_view->findPrevious();
+}
+
+bool ViewEditor::replaceCurrent(const QString &replacement)
+{
+    return m_view->replaceCurrent(replacement);
+}
+
+void ViewEditor::replaceAll(const QString &replacement)
+{
+    m_view->replaceAll(replacement);
 }
 
 Editor *createEditor()

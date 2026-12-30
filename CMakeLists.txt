@@ -87,6 +87,13 @@ else()
 endif()
 
 # Everything that talks to git. No widgets, so tests can use it too.
+add_library(panic_search STATIC
+    src/search/Search.cpp
+    src/search/Search.h
+)
+target_include_directories(panic_search PUBLIC src/search)
+target_link_libraries(panic_search PUBLIC panic_text Qt6::Core)
+
 add_library(panic_files STATIC
     src/files/FileOps.cpp
     src/files/FileOps.h
@@ -131,7 +138,7 @@ add_library(panic_editor STATIC
     src/TextView.h
 )
 target_include_directories(panic_editor PUBLIC src)
-target_link_libraries(panic_editor PUBLIC Qt6::Widgets panic_text panic_highlight)
+target_link_libraries(panic_editor PUBLIC Qt6::Widgets panic_text panic_highlight panic_search)
 
 # How git asks for passwords without a terminal: a server in the IDE, and the
 # small program git runs to reach it.
@@ -147,6 +154,8 @@ target_link_libraries(panic-askpass PRIVATE panic_askpass)
 
 # The git panel and the diff view: widgets that show what git reports.
 add_library(panic_gitui STATIC
+    src/FindBar.cpp
+    src/FindBar.h
     src/WindowLayout.cpp
     src/WindowLayout.h
     src/BranchDialog.cpp
@@ -225,6 +234,7 @@ else()
     target_compile_options(panic_editor PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_options(panic_text PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_options(panic_git PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_options(panic_search PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_options(panic_gitui PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_options(panic PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_options(panic_askpass PRIVATE -Wall -Wextra -Wpedantic)

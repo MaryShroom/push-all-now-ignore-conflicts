@@ -7,6 +7,7 @@
 #include "CommitPanel.h"
 #include "ConflictView.h"
 #include "DiffView.h"
+#include "FindBar.h"
 #include "GitPanel.h"
 #include "HistoryPanel.h"
 #include "RebaseDialog.h"
@@ -118,6 +119,18 @@ MainWindow::MainWindow(QWidget *parent)
     connect(openFileAction, &QAction::triggered, this, &MainWindow::chooseFile);
     openFolderAction->setShortcut(QKeySequence::Open);
     connect(openFolderAction, &QAction::triggered, this, &MainWindow::chooseFolder);
+
+    QMenu *editMenu = menuBar()->addMenu("&Edit");
+    auto addEditAction = [&](const QString &text, const QString &name, QKeySequence::StandardKey key, auto slot) {
+        QAction *action = editMenu->addAction(text);
+        action->setObjectName(name);
+        action->setShortcut(key);
+        connect(action, &QAction::triggered, this, slot);
+    };
+    addEditAction("&Find...", "findAction", QKeySequence::Find, [this] { showFind(false); });
+    addEditAction("Find &Next", "findNextAction", QKeySequence::FindNext, [this] { m_findBar->findNext(); });
+    addEditAction("Find &Previous", "findPreviousAction", QKeySequence::FindPrevious, [this] { m_findBar->findPrevious(); });
+    addEditAction("&Replace...", "replaceAction", QKeySequence::Replace, [this] { showFind(true); });
 
     m_viewMenu = menuBar()->addMenu("&View");
 
@@ -293,7 +306,15 @@ void MainWindow::createEditorTabs()
         updateCursorLabel();
     });
 
-    setCentralWidget(m_tabs);
+    m_findBar = new FindBar(this);
+    connect(m_tabs, &QTabWidget::currentChanged, this, [this](int index) { m_findBar->setEditor(editorAt(index)); });
+    auto *center = new QWidget(this);
+    auto *centerLayout = new QVBoxLayout(center);
+    centerLayout->setContentsMargins(0, 0, 0, 0);
+    centerLayout->setSpacing(0);
+    centerLayout->addWidget(m_tabs, 1);
+    centerLayout->addWidget(m_findBar);
+    setCentralWidget(center);
 }
 
 Editor *MainWindow::editorAt(int index) const
@@ -331,6 +352,21 @@ void MainWindow::updateCursorLabel()
     }
     const Editor::CursorPosition position = editor->cursorPosition();
     m_cursorLabel->setText(QStringLiteral("Ln %1, Col %2").arg(position.line + 1).arg(position.column + 1));
+}
+
+void MainWindow::showFind(bool replace)
+{
+    Editor *editor = currentEditor();
+    if (!editor) {
+        statusBar()->showMessage("Open a file to search in it", 5000);
+        return;
+    }
+    m_findBar->setEditor(editor);
+    const QString seed = editor->selectedText();
+    if (replace)
+        m_findBar->openReplace(seed);
+    else
+        m_findBar->openFind(seed);
 }
 
 void MainWindow::createTabActions()

@@ -101,6 +101,17 @@ public:
     bool indent();  // Tab
     bool outdent(); // Shift+Tab
 
+    // Replaces several places at once: `start` and `length` are in the text as
+    // it is now, the ranges are in ascending order and do not overlap. All of it
+    // is one undo step (find and replace all). The selection becomes a caret
+    // after the last replacement. False when `edits` is empty.
+    struct RangeEdit {
+        size_t start = 0;
+        size_t length = 0;
+        std::string text;
+    };
+    bool replaceRanges(const std::vector<RangeEdit> &edits);
+
     // ---- clipboard ----
     struct ClipboardText {
         std::string text;

@@ -117,6 +117,25 @@ void EditSession::commit(const std::vector<Intent> &intents, SelectionSet after)
     }
 }
 
+bool EditSession::replaceRanges(const std::vector<RangeEdit> &edits)
+{
+    if (edits.empty())
+        return false;
+    std::vector<Intent> intents;
+    intents.reserve(edits.size());
+    long delta = 0; // how much earlier edits moved the text
+    size_t caret = 0;
+    for (const RangeEdit &e : edits) {
+        intents.push_back(Intent{e.start, e.length, e.text});
+        caret = size_t(long(e.start) + delta) + e.text.size();
+        delta += long(e.text.size()) - long(e.length);
+    }
+    m_buffer.breakUndoCoalescing();
+    commit(intents, SelectionSet(Selection{caret, caret, std::nullopt}));
+    m_buffer.breakUndoCoalescing();
+    return true;
+}
+
 // ---- moving -------------------------------------------------------------------
 
 size_t EditSession::columnAt(size_t offset) const

@@ -28,6 +28,23 @@ public:
         bool operator==(const CursorPosition &) const = default;
     };
 
+    // Find and replace. An editor that cannot search ignores all of this.
+    struct FindOptions {
+        bool matchCase = false;
+        bool wholeWord = false;
+        bool regex = false;
+        bool operator==(const FindOptions &) const = default;
+    };
+    struct FindStatus {
+        bool hasQuery = false;   // a pattern is set
+        bool valid = true;       // false: a regular expression that does not compile
+        QString error;           // why, when it does not
+        size_t total = 0;        // matches found so far (see limited)
+        bool limited = false;    // there are more than `total`
+        int current = 0;         // 1-based number of the match that is selected, 0 if none
+        bool searching = false;  // the count is still being worked out
+    };
+
     ~Editor() override;
 
     virtual QWidget *widget() const = 0;
@@ -66,12 +83,34 @@ public:
     // Moves the cursor and scrolls it into view. Out-of-range values are clamped.
     virtual void setCursorPosition(CursorPosition position) = 0;
 
+    // The selected text (several selections joined with a line break).
+    virtual QString selectedText() const { return {}; }
+
+    // Sets what to look for and starts marking every match in the text. An
+    // empty pattern clears the marks. Counting happens on a thread of its own;
+    // findStatusChanged() says when there is news.
+    virtual void setFindQuery(const QString &pattern, FindOptions options) { Q_UNUSED(pattern); Q_UNUSED(options); }
+    virtual FindStatus findStatus() const { return {}; }
+    // Selects the next / previous match, going round at the end. With
+    // `includeCurrent` a match that is already selected counts, so typing more of
+    // a pattern keeps the match. False when nothing matches.
+    virtual bool findNext(bool includeCurrent = false) { Q_UNUSED(includeCurrent); return false; }
+    virtual bool findPrevious() { return false; }
+    // Replaces the selected match (if the selection is one) and selects the next.
+    virtual bool replaceCurrent(const QString &replacement) { Q_UNUSED(replacement); return false; }
+    // Replaces every match as one undo step. Works on a thread of its own;
+    // replaceFinished() gives the count, or -1 when it could not be done (the
+    // text changed meanwhile, the pattern is not valid, or the editor is read-only).
+    virtual void replaceAll(const QString &replacement) { Q_UNUSED(replacement); emit replaceFinished(-1); }
+
     // The Editor that owns this widget, or null.
     static Editor *fromWidget(QWidget *widget);
 
 signals:
     void modifiedChanged(bool modified);
     void cursorPositionChanged();
+    void findStatusChanged();
+    void replaceFinished(int count);
 
 protected:
     Editor() = default;

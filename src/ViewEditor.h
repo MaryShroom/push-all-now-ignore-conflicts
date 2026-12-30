@@ -25,6 +25,13 @@ public:
     void setReadOnly(bool readOnly) override;
     CursorPosition cursorPosition() const override;
     void setCursorPosition(CursorPosition position) override;
+    QString selectedText() const override;
+    void setFindQuery(const QString &pattern, FindOptions options) override;
+    FindStatus findStatus() const override;
+    bool findNext(bool includeCurrent) override;
+    bool findPrevious() override;
+    bool replaceCurrent(const QString &replacement) override;
+    void replaceAll(const QString &replacement) override;
 
 private:
     EditView *m_view = nullptr;

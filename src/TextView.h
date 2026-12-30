@@ -1,8 +1,12 @@
 #pragma once
 
+#include <memory>
+#include <vector>
+
 #include "FoldMap.h"
 #include "Rope.h"
 #include "RowIndex.h"
+#include "ByteRange.h"
 #include "SelectionSet.h"
 #include "WrapLine.h"
 
@@ -150,6 +154,12 @@ public:
     void setRope(const Rope &rope);
     const Rope &rope() const { return m_rope; }
     void setText(const QString &text);
+
+    // Places drawn with a background behind the text (search matches), in
+    // ascending order. `current` is the index of the one drawn stronger, or -1.
+    // The view keeps the list, so a long one is not copied.
+    using MarkList = std::shared_ptr<const std::vector<ByteRange>>;
+    void setMarkedRanges(MarkList ranges, long current = -1);
 
     // Tints the line of the primary caret and draws its number in the text color.
     // Off by default; a diff viewer has no caret.
@@ -322,6 +332,8 @@ private:
     size_t m_longestLine = 0; // in columns
 
     SelectionSet m_selections;
+    MarkList m_marks;
+    long m_currentMark = -1;
     SelectionSet m_baseSelections; // the selections an Alt+drag adds to
     bool m_additive = false;
     bool m_multiCursorMouse = false;
