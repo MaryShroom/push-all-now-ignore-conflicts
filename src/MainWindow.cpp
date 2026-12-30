@@ -13,6 +13,7 @@
 #include "TerminalPanel.h"
 #include "RebaseDialog.h"
 #include "RemoteDialogs.h"
+#include "SessionState.h"
 #include "WindowLayout.h"
 #include "FileOps.h"
 #include "git/PushToRemotes.h"
@@ -207,6 +208,21 @@ void MainWindow::openFileInRepo(const QString &path)
     openFile(filePath);
     if (switched)
         statusBar()->showMessage(QString("Opened repository %1").arg(m_rootPath), 8000);
+}
+
+void MainWindow::restoreSession()
+{
+    QSettings settings(QStringLiteral("PANIC"), QStringLiteral("panic"));
+    const session::State state = session::load(settings);
+    if (!state.folder.isEmpty())
+        openFolder(state.folder);
+    for (const QString &path : state.files)
+        openFile(path);
+    if (state.current >= 0) {
+        const int index = tabIndexForPath(state.files.at(state.current));
+        if (index >= 0)
+            m_tabs->setCurrentIndex(index);
+    }
 }
 
 void MainWindow::openFolder(const QString &path)
@@ -1552,6 +1568,18 @@ void MainWindow::closeEvent(QCloseEvent *event)
     }
     QSettings settings(QStringLiteral("PANIC"), QStringLiteral("panic"));
     windowlayout::save(this, settings);
+
+    session::State state;
+    state.folder = m_rootPath;
+    for (int i = 0; i < m_tabs->count(); ++i) {
+        const QString path = m_files.value(editorAt(i)).path;
+        if (path.isEmpty())
+            continue; // a diff, a conflict or a new file with no name
+        if (i == m_tabs->currentIndex())
+            state.current = int(state.files.size());
+        state.files.append(path);
+    }
+    session::save(settings, state);
     event->accept();
 }
 

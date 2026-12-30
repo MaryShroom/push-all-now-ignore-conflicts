@@ -40,6 +40,8 @@ public:
     // Opens a file in a tab. When it is outside the opened folder but inside a
     // git repository, the repository's top folder is opened first.
     void openFileInRepo(const QString &path);
+    // Reopens the folder and the tabs that were open when PANIC last closed.
+    void restoreSession();
     void openFile(const QString &path);
 
 protected:

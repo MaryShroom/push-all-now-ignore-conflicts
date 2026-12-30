@@ -49,6 +49,8 @@ int main(int argc, char *argv[])
             window.openFileInRepo(args.at(1));
         else
             window.openFolder(args.at(1));
+    } else {
+        window.restoreSession();
     }
 
     return app.exec();

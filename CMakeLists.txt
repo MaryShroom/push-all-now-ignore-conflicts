@@ -171,6 +171,8 @@ add_library(panic_gitui STATIC
     src/TerminalView.h
     src/FindBar.cpp
     src/FindBar.h
+    src/SessionState.cpp
+    src/SessionState.h
     src/WindowLayout.cpp
     src/WindowLayout.h
     src/BranchDialog.cpp
