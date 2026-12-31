@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Shells.h"
+#include "TerminalView.h" // complete type: a signal takes TerminalView*, and moc's metatype check needs it
 
 #include <QKeySequence>
 #include <QList>
@@ -9,7 +10,7 @@
 class QTabWidget;
 class QToolButton;
 class QMenu;
-class TerminalView;
+class QUrl;
 
 // The terminals of the window: tabs, each a shell of its own, and a "+" button
 // that opens another (a menu on it picks which of the installed shells).
@@ -25,6 +26,14 @@ public:
     // A new terminal in a new tab; `shell` is a path from installedShells(), or
     // empty for the default one. Null (with a message shown) when it did not start.
     TerminalView *newTerminal(const QString &shell = {});
+    // A terminal that is in no tab yet (null, with a message shown, when it did
+    // not start). Put it in one with adopt(), or in another window area.
+    TerminalView *createTerminal(const QString &shell = {});
+    void adopt(TerminalView *view);
+    // Takes a terminal out of the tabs without closing it; the caller owns it.
+    bool release(TerminalView *view);
+    // The tab text of a terminal: its shell, and the title the program set.
+    static QString label(const TerminalView *view);
     int count() const;
     TerminalView *terminalAt(int index) const;
     TerminalView *current() const;
@@ -38,6 +47,11 @@ public:
 
 signals:
     void allClosed();
+    // Asked for in the tab's context menu.
+    void moveToEditorRequested(TerminalView *view);
+    // Ctrl+click in a terminal, passed on.
+    void urlRequested(const QUrl &url);
+    void fileRequested(const QString &path, int line, int column);
 
 private:
     void refreshMenu();

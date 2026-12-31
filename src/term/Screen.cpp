@@ -95,6 +95,8 @@ void appendUtf8(std::string &out, char32_t cp)
 constexpr int kMaxParam = 65535;
 constexpr size_t kMaxParams = 32;
 constexpr size_t kMaxOsc = 4096;
+constexpr size_t kMaxLinkLength = 2048;
+constexpr size_t kMaxLinks = 4096; // distinct addresses kept per screen
 constexpr int kMaxDimension = 2000;
 } // namespace
 
@@ -454,6 +456,12 @@ void Screen::csiByte(unsigned char c)
     m_state = State::CsiIgnore;
 }
 
+const std::string &Screen::linkTarget(uint32_t id) const
+{
+    static const std::string none;
+    return id >= 1 && id <= m_links.size() ? m_links[id - 1] : none;
+}
+
 void Screen::dispatchOsc()
 {
     // "<number>;<text>"
@@ -463,7 +471,27 @@ void Screen::dispatchOsc()
         return;
     }
     const std::string number = m_osc.substr(0, semi);
-    if (number == "0" || number == "2") {
+    if (number == "8") {
+        // "8;params;address": an empty address ends the link
+        const size_t second = m_osc.find(';', semi + 1);
+        std::string address = second == std::string::npos ? std::string() : m_osc.substr(second + 1);
+        if (address.size() > kMaxLinkLength ||
+            std::any_of(address.begin(), address.end(), [](unsigned char ch) { return ch < 0x20 || ch == 0x7F; }))
+            address.clear(); // not worth following
+        if (address.empty()) {
+            m_link = 0;
+        } else {
+            auto it = std::find(m_links.begin(), m_links.end(), address);
+            if (it != m_links.end()) {
+                m_link = uint32_t(it - m_links.begin()) + 1;
+            } else if (m_links.size() < kMaxLinks) {
+                m_links.push_back(address);
+                m_link = uint32_t(m_links.size());
+            } else {
+                m_link = 0;
+            }
+        }
+    } else if (number == "0" || number == "2") {
         std::string title = m_osc.substr(semi + 1);
         // control characters have no place in a title
         title.erase(std::remove_if(title.begin(), title.end(), [](unsigned char ch) { return ch < 0x20 || ch == 0x7F; }),
@@ -897,11 +925,13 @@ void Screen::put(char32_t cp)
     Cell &c = l.cells[size_t(m_cursor.col)];
     c.ch = cp;
     c.attr = m_attr;
+    c.link = m_link;
     c.width = uint8_t(w);
     if (w == 2 && m_cursor.col + 1 < m_cols) {
         Cell &right = l.cells[size_t(m_cursor.col + 1)];
         right.ch = U' ';
         right.attr = m_attr;
+        right.link = m_link;
         right.width = 0;
     }
     m_lastChar = cp;
@@ -1163,6 +1193,7 @@ void Screen::reset()
     if (m_alt)
         leaveAlt(false);
     m_attr = Attr{};
+    m_link = 0;
     for (int r = 0; r < m_rows; ++r)
         gridLine(r) = blankLine();
     m_cursor = Cursor{};

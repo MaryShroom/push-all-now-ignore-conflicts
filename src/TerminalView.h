@@ -9,6 +9,7 @@
 #include <memory>
 
 class QTimer;
+class QUrl;
 namespace term {
 class Pty;
 }
@@ -17,7 +18,13 @@ class Pty;
 //
 // Nothing runs while the program is quiet: output comes from the pty's socket
 // notifier, a repaint is asked for only when the screen changed, and the cursor
-// does not blink.
+// stops blinking about ten seconds after the last key or output, so an idle
+// terminal costs no CPU.
+//
+// Ctrl+click opens what is under the mouse: an address (http, https, ftp, mailto),
+// a link a program wrote (OSC 8), or the name of a file that exists, with an
+// optional ":line:column" after it. The view only reports it (urlRequested,
+// fileRequested); the window decides what opening means.
 class TerminalView : public QAbstractScrollArea
 {
     Q_OBJECT
@@ -64,6 +71,36 @@ public:
     static QByteArray encodeMouse(int button, bool release, bool motion, Qt::KeyboardModifiers modifiers, int col,
                                   int row, bool sgr);
 
+    // Something to open.
+    struct Link {
+        bool valid = false;
+        size_t startLine = 0; // the cells it covers, both ends included
+        int startCol = 0;
+        size_t endLine = 0;
+        int endCol = 0;
+        QString target;    // the address, or the absolute path of a file
+        bool isFile = false;
+        int line = 0;      // for a file: from 0, or 0 when none was given
+        int column = 0;
+        bool operator==(const Link &o) const {
+            return valid == o.valid && startLine == o.startLine && startCol == o.startCol && target == o.target;
+        }
+    };
+    // The link at a cell (line as in Screen::line), or an invalid one.
+    Link linkAt(size_t line, int col) const;
+    // The folder relative file names in the output are taken from: where the
+    // shell is now, or where it started.
+    QString currentDirectory() const;
+
+    // The cursor blinks while the view has focus (a setting, shared by all
+    // views, read again whenever one gets focus); it stops after `toggles` changes
+    // without a key or output.
+    bool cursorBlink() const { return m_blink; }
+    void setCursorBlink(bool on);
+    bool isBlinking() const;                // the timer is running
+    bool cursorShown() const { return m_blinkOn || !hasFocus(); }
+    void setBlinkTiming(int intervalMs, int toggles);
+
     QSize cellSize() const { return QSize(m_cellW, m_cellH); }
     // The top-left of a cell of the grid shown, in viewport coordinates (-1 rows: scrolled away).
     QPoint pointForCell(int row, int col) const;
@@ -73,6 +110,9 @@ signals:
     // The program ended; the view stays, with a note, until Enter closes it.
     void finished(int exitCode);
     void closeRequested();
+    // Ctrl+click on an address / on a file (line and column from 0, 0 when not given).
+    void urlRequested(const QUrl &url);
+    void fileRequested(const QString &path, int line, int column);
 
 protected:
     void paintEvent(QPaintEvent *event) override;
@@ -91,6 +131,8 @@ protected:
     bool event(QEvent *event) override;
     bool focusNextPrevChild(bool) override { return false; } // Tab belongs to the program
     void changeEvent(QEvent *event) override;
+    void keyReleaseEvent(QKeyEvent *event) override;
+    bool viewportEvent(QEvent *event) override;
 
 private:
     struct Style {
@@ -105,7 +147,14 @@ private:
     void syncScrollBar();
     int firstVisibleLine() const { return verticalScrollBar()->value(); }
     QColor resolve(const term::Color &c, bool foreground) const;
-    Style styleOf(const term::Cell &cell, bool selected) const;
+    Style styleOf(const term::Cell &cell, bool selected, bool hovered = false) const;
+    bool inHover(size_t line, int col) const;
+    void updateHover(const QPoint &pos, Qt::KeyboardModifiers modifiers);
+    void clearHover();
+    void activateLink(const Link &link);
+    void restartBlink();
+    void blinkTick();
+    void loadBlinkSetting();
     bool selected(size_t line, int col) const;
     void cellAt(const QPoint &p, size_t *line, int *col) const;
     void report(const QMouseEvent *event, bool release, bool motion);
@@ -143,4 +192,14 @@ private:
     int m_buttonHeld = -1; // for mouse reports of motion
     int m_lastReportedCol = -1;
     int m_lastReportedRow = -1;
+
+    Link m_hover;       // under the mouse with Ctrl held
+    Link m_pressedLink; // Ctrl+pressed on, opened on release
+    QString m_startDirectory;
+
+    QTimer *m_blinkTimer = nullptr;
+    bool m_blink = true;
+    bool m_blinkOn = true;
+    int m_blinkBudget = 0;
+    int m_blinkToggles = 20;
 };

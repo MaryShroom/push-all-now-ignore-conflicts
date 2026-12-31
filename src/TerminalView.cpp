@@ -5,6 +5,13 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QContextMenuEvent>
+#include <QCursor>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QRegularExpression>
+#include <QSettings>
+#include <QUrl>
 #include <QFontDatabase>
 #include <QFontMetricsF>
 #include <QInputMethodEvent>
@@ -79,7 +86,14 @@ TerminalView::TerminalView(QWidget *parent) : QAbstractScrollArea(parent), m_scr
             m_pty->write(QByteArray::fromStdString(reply));
     };
 
-    connect(verticalScrollBar(), &QScrollBar::valueChanged, this, [this] { viewport()->update(); });
+    connect(verticalScrollBar(), &QScrollBar::valueChanged, this, [this] {
+        clearHover();
+        viewport()->update();
+    });
+    m_blinkTimer = new QTimer(this);
+    m_blinkTimer->setInterval(530);
+    connect(m_blinkTimer, &QTimer::timeout, this, &TerminalView::blinkTick);
+    loadBlinkSetting();
     m_dragTimer = new QTimer(this);
     m_dragTimer->setInterval(40);
     connect(m_dragTimer, &QTimer::timeout, this, &TerminalView::dragScroll);
@@ -90,6 +104,7 @@ TerminalView::~TerminalView() = default;
 
 bool TerminalView::start(const QString &program, const QString &workingDirectory, QString *error)
 {
+    m_startDirectory = workingDirectory;
     delete m_pty;
     m_pty = new term::Pty(this);
     connect(m_pty, &term::Pty::dataReceived, this, &TerminalView::feed);
@@ -194,8 +209,10 @@ void TerminalView::afterOutput()
     if (m_seenGeneration == m_screen.generation())
         return;
     m_seenGeneration = m_screen.generation();
+    clearHover();
     syncScrollBar();
     viewport()->update();
+    restartBlink();
 }
 
 // ---- drawing ------------------------------------------------------------------
@@ -213,7 +230,7 @@ QColor TerminalView::resolve(const Color &c, bool foreground) const
     return foreground ? palette().color(QPalette::Text) : palette().color(QPalette::Base);
 }
 
-TerminalView::Style TerminalView::styleOf(const Cell &cell, bool isSelected) const
+TerminalView::Style TerminalView::styleOf(const Cell &cell, bool isSelected, bool hovered) const
 {
     QColor fg = resolve(cell.attr.fg, true);
     QColor bg = resolve(cell.attr.bg, false);
@@ -226,7 +243,15 @@ TerminalView::Style TerminalView::styleOf(const Cell &cell, bool isSelected) con
         bg = palette().color(QPalette::Highlight);
         fg = palette().color(QPalette::HighlightedText);
     }
-    return Style{fg, bg, uint16_t(cell.attr.flags & (term::Bold | term::Italic | term::Underline | term::Strike | term::Hidden))};
+    uint16_t flags = uint16_t(cell.attr.flags & (term::Bold | term::Italic | term::Underline | term::Strike | term::Hidden));
+    if (cell.link)
+        flags |= term::Underline; // a link a program wrote
+    if (hovered) {
+        flags |= term::Underline;
+        if (!isSelected)
+            fg = palette().color(QPalette::Link);
+    }
+    return Style{fg, bg, flags};
 }
 
 bool TerminalView::selected(size_t line, int col) const
@@ -282,7 +307,7 @@ void TerminalView::paintEvent(QPaintEvent *)
         int col = 0;
         while (col < m_cols) {
             const Cell &cell = cellAtCol(col);
-            const Style style = styleOf(cell, selected(lineIndex, col));
+            const Style style = styleOf(cell, selected(lineIndex, col), inHover(lineIndex, col));
             const bool wide = cell.width == 2;
             int end = col + 1;
             if (wide) {
@@ -290,7 +315,7 @@ void TerminalView::paintEvent(QPaintEvent *)
             } else {
                 while (end < m_cols) {
                     const Cell &next = cellAtCol(end);
-                    if (next.width == 2 || styleOf(next, selected(lineIndex, end)) != style)
+                    if (next.width == 2 || styleOf(next, selected(lineIndex, end), inHover(lineIndex, end)) != style)
                         break;
                     ++end;
                 }
@@ -331,7 +356,7 @@ void TerminalView::paintEvent(QPaintEvent *)
     }
 
     // The cursor: only while the live screen is in view.
-    if (m_screen.cursorVisible() && firstVisibleLine() >= verticalScrollBar()->maximum()) {
+    if (m_screen.cursorVisible() && cursorShown() && firstVisibleLine() >= verticalScrollBar()->maximum()) {
         const int row = m_screen.cursorRow();
         const int col = m_screen.cursorCol();
         const QRect cell(col * m_cellW, row * m_cellH, m_cellW, m_cellH);
@@ -525,6 +550,10 @@ void TerminalView::keyPressEvent(QKeyEvent *event)
     const int key = event->key();
     const bool ctrlShift = (m & Qt::ControlModifier) && (m & Qt::ShiftModifier);
 
+    restartBlink();
+    if (key == Qt::Key_Control)
+        updateHover(viewport()->mapFromGlobal(QCursor::pos()), m);
+
     if (m_finished && (key == Qt::Key_Return || key == Qt::Key_Enter)) {
         emit closeRequested();
         return;
@@ -598,6 +627,8 @@ void TerminalView::focusInEvent(QFocusEvent *event)
     QAbstractScrollArea::focusInEvent(event);
     if (m_pty && m_screen.focusEvents())
         m_pty->write(QByteArray("\x1b[I"));
+    loadBlinkSetting();
+    restartBlink();
     viewport()->update();
 }
 
@@ -606,6 +637,8 @@ void TerminalView::focusOutEvent(QFocusEvent *event)
     QAbstractScrollArea::focusOutEvent(event);
     if (m_pty && m_screen.focusEvents())
         m_pty->write(QByteArray("\x1b[O"));
+    restartBlink(); // stops: an unfocused cursor is an outline that does not blink
+    clearHover();
     viewport()->update();
 }
 
@@ -687,6 +720,16 @@ void TerminalView::mousePressEvent(QMouseEvent *event)
         report(event, false, false);
         return;
     }
+    if (event->button() == Qt::LeftButton && (event->modifiers() & Qt::ControlModifier)) {
+        size_t line;
+        int col;
+        cellAt(event->position().toPoint(), &line, &col);
+        const Link link = linkAt(line, col);
+        if (link.valid) {
+            m_pressedLink = link; // opened on release, when the mouse is still on it
+            return;
+        }
+    }
     if (event->button() == Qt::MiddleButton) {
         const QString text = QApplication::clipboard()->text(QClipboard::Selection);
         sendText(text, true);
@@ -728,6 +771,7 @@ void TerminalView::mouseDoubleClickEvent(QMouseEvent *event)
 
 void TerminalView::mouseMoveEvent(QMouseEvent *event)
 {
+    updateHover(event->position().toPoint(), event->modifiers());
     if (mouseReporting(event->modifiers())) {
         const auto mode = m_screen.mouseMode();
         if (mode == term::MouseMode::Motion || (mode == term::MouseMode::Drag && m_buttonHeld >= 0))
@@ -766,6 +810,16 @@ void TerminalView::dragScroll()
 
 void TerminalView::mouseReleaseEvent(QMouseEvent *event)
 {
+    if (m_pressedLink.valid && event->button() == Qt::LeftButton) {
+        const Link pressed = m_pressedLink;
+        m_pressedLink = {};
+        size_t line;
+        int col;
+        cellAt(event->position().toPoint(), &line, &col);
+        if (linkAt(line, col) == pressed)
+            activateLink(pressed);
+        return;
+    }
     if (mouseReporting(event->modifiers()) || m_buttonHeld >= 0) {
         if (m_screen.mouseMode() != term::MouseMode::None)
             report(event, true, false);
@@ -953,5 +1007,290 @@ void TerminalView::contextMenuEvent(QContextMenuEvent *event)
     QAction *clearAction = menu.addAction(QIcon::fromTheme("edit-clear"), "Clear Scrollback");
     clearAction->setObjectName("clearScrollbackAction");
     connect(clearAction, &QAction::triggered, this, &TerminalView::clearScrollback);
+    menu.addSeparator();
+    QAction *blinkAction = menu.addAction("Blinking Cursor");
+    blinkAction->setObjectName("blinkAction");
+    blinkAction->setCheckable(true);
+    blinkAction->setChecked(m_blink);
+    connect(blinkAction, &QAction::toggled, this, &TerminalView::setCursorBlink);
     menu.exec(event->globalPos());
+}
+
+// ---- cursor blink ---------------------------------------------------------------
+
+void TerminalView::loadBlinkSetting()
+{
+    m_blink = QSettings(QStringLiteral("PANIC"), QStringLiteral("panic")).value(QStringLiteral("terminal/cursorBlink"), true).toBool();
+}
+
+void TerminalView::setCursorBlink(bool on)
+{
+    QSettings(QStringLiteral("PANIC"), QStringLiteral("panic")).setValue(QStringLiteral("terminal/cursorBlink"), on);
+    m_blink = on;
+    restartBlink();
+}
+
+bool TerminalView::isBlinking() const
+{
+    return m_blinkTimer->isActive();
+}
+
+void TerminalView::setBlinkTiming(int intervalMs, int toggles)
+{
+    m_blinkTimer->setInterval(intervalMs);
+    m_blinkToggles = toggles;
+}
+
+// The cursor is solid again, and blinks for a while longer if it may.
+void TerminalView::restartBlink()
+{
+    const bool wasOff = !m_blinkOn;
+    m_blinkOn = true;
+    if (!m_blink || !hasFocus() || !m_screen.cursorVisible()) {
+        m_blinkTimer->stop();
+    } else {
+        m_blinkBudget = m_blinkToggles;
+        if (!m_blinkTimer->isActive())
+            m_blinkTimer->start();
+    }
+    if (wasOff)
+        viewport()->update();
+}
+
+void TerminalView::blinkTick()
+{
+    const QRect cursor(m_screen.cursorCol() * m_cellW, m_screen.cursorRow() * m_cellH, m_cellW, m_cellH);
+    if (!m_blink || !hasFocus() || !m_screen.cursorVisible() || --m_blinkBudget < 0) {
+        m_blinkTimer->stop();
+        m_blinkOn = true; // ends solid
+        viewport()->update(cursor);
+        return;
+    }
+    m_blinkOn = !m_blinkOn;
+    viewport()->update(cursor);
+}
+
+// ---- links ----------------------------------------------------------------------
+
+namespace {
+
+constexpr int kMaxLogicalLines = 20;
+
+bool openable(const QUrl &url)
+{
+    static const QStringList schemes{"http", "https", "ftp", "mailto", "file"};
+    return url.isValid() && schemes.contains(url.scheme().toLower());
+}
+
+} // namespace
+
+QString TerminalView::currentDirectory() const
+{
+    if (m_pty && m_pty->processId() > 0) {
+        const QString cwd = QFile::symLinkTarget(QStringLiteral("/proc/%1/cwd").arg(m_pty->processId()));
+        if (!cwd.isEmpty())
+            return cwd;
+    }
+    return m_startDirectory;
+}
+
+TerminalView::Link TerminalView::linkAt(size_t line, int col) const
+{
+    if (line >= m_screen.lineCount() || col < 0)
+        return {};
+    const term::Line &here = m_screen.line(line);
+    if (size_t(col) >= here.cells.size())
+        return {};
+    int hoverCol = col;
+    if (here.cells[size_t(hoverCol)].width == 0 && hoverCol > 0)
+        --hoverCol; // the right half of a wide character
+
+    // The text of the logical line (rows joined where the program's line wrapped),
+    // with where each UTF-16 unit of it sits.
+    size_t first = line;
+    for (int guard = 0; first > 0 && m_screen.line(first - 1).wrapped && guard < kMaxLogicalLines; ++guard)
+        --first;
+    size_t last = line;
+    for (int guard = 0; last + 1 < m_screen.lineCount() && m_screen.line(last).wrapped && guard < kMaxLogicalLines; ++guard)
+        ++last;
+    struct Where {
+        size_t line;
+        int col;
+    };
+    QString text;
+    std::vector<Where> where;
+    qsizetype hover = -1;
+    for (size_t l = first; l <= last; ++l) {
+        const term::Line &ln = m_screen.line(l);
+        for (size_t i = 0; i < ln.cells.size(); ++i) {
+            const Cell &cc = ln.cells[i];
+            if (cc.width == 0)
+                continue;
+            const char32_t ch = cc.ch ? cc.ch : U' ';
+            const QString piece = QString::fromUcs4(&ch, 1);
+            if (l == line && int(i) == hoverCol)
+                hover = text.size();
+            text += piece;
+            for (qsizetype k = 0; k < piece.size(); ++k)
+                where.push_back({l, int(i)});
+        }
+    }
+    if (hover < 0)
+        return {};
+
+    auto make = [&](qsizetype from, qsizetype to, const QString &target) { // [from, to) of the text
+        Link link;
+        link.valid = true;
+        link.startLine = where[size_t(from)].line;
+        link.startCol = where[size_t(from)].col;
+        const Where &end = where[size_t(to - 1)];
+        link.endLine = end.line;
+        link.endCol = end.col;
+        if (m_screen.line(end.line).cells[size_t(end.col)].width == 2)
+            ++link.endCol;
+        link.target = target;
+        return link;
+    };
+    auto linkIdOf = [&](qsizetype i) { return m_screen.line(where[size_t(i)].line).cells[size_t(where[size_t(i)].col)].link; };
+
+    // A link a program wrote.
+    const uint32_t id = linkIdOf(hover);
+    if (id) {
+        qsizetype lo = hover, hi = hover;
+        while (lo > 0 && linkIdOf(lo - 1) == id)
+            --lo;
+        while (hi + 1 < qsizetype(where.size()) && linkIdOf(hi + 1) == id)
+            ++hi;
+        const QUrl url(QString::fromStdString(m_screen.linkTarget(id)));
+        if (!openable(url))
+            return {};
+        if (url.isLocalFile()) {
+            const QFileInfo info(url.toLocalFile());
+            if (!info.isFile())
+                return {};
+            Link link = make(lo, hi + 1, info.absoluteFilePath());
+            link.isFile = true;
+            return link;
+        }
+        return make(lo, hi + 1, url.toString());
+    }
+
+    // An address.
+    static const QRegularExpression urlRe(QStringLiteral(R"((?:https?|ftp)://[^\s<>"'`]+|mailto:[^\s<>"'`]+)"));
+    for (auto it = urlRe.globalMatch(text); it.hasNext();) {
+        const QRegularExpressionMatch m = it.next();
+        qsizetype from = m.capturedStart();
+        qsizetype to = m.capturedEnd();
+        // Punctuation that ends a sentence, and a closing bracket nothing opened, is not part of it.
+        while (to > from) {
+            const QChar c = text.at(to - 1);
+            const QString body = text.mid(from, to - from);
+            bool drop = QStringLiteral(".,;:!?'\"").contains(c);
+            if (!drop && c == QLatin1Char(')'))
+                drop = body.count(QLatin1Char(')')) > body.count(QLatin1Char('('));
+            if (!drop && c == QLatin1Char(']'))
+                drop = body.count(QLatin1Char(']')) > body.count(QLatin1Char('['));
+            if (!drop && (c == QLatin1Char('}') || c == QLatin1Char('>')))
+                drop = true;
+            if (!drop)
+                break;
+            --to;
+        }
+        if (hover < from || hover >= to)
+            continue;
+        const QUrl url(text.mid(from, to - from));
+        if (!openable(url))
+            return {};
+        return make(from, to, url.toString());
+    }
+
+    // A file that exists, with ":line" and ":column" after it when the output has them.
+    static const QRegularExpression fileRe(
+        QStringLiteral(R"((?<![\w./~@+-])((?:~/|\.{1,2}/|/)?(?:[\w.@+-]+/)*[\w.@+-]+)(?::(\d+))?(?::(\d+))?)"));
+    for (auto it = fileRe.globalMatch(text); it.hasNext();) {
+        const QRegularExpressionMatch m = it.next();
+        const qsizetype from = m.capturedStart(1);
+        const qsizetype to = m.capturedEnd(3) >= 0 ? m.capturedEnd(3) : (m.capturedEnd(2) >= 0 ? m.capturedEnd(2) : m.capturedEnd(1));
+        if (hover < from || hover >= to)
+            continue;
+        QString path = m.captured(1);
+        if (path.startsWith(QLatin1String("~/")))
+            path = QDir::homePath() + path.mid(1);
+        else if (!path.startsWith(QLatin1Char('/')))
+            path = QDir(currentDirectory()).filePath(path);
+        const QFileInfo info(path);
+        if (!info.isFile())
+            return {};
+        Link link = make(from, to, QDir::cleanPath(info.absoluteFilePath()));
+        link.isFile = true;
+        link.line = m.captured(2).isEmpty() ? 0 : std::max(0, m.captured(2).toInt() - 1);
+        link.column = m.captured(3).isEmpty() ? 0 : std::max(0, m.captured(3).toInt() - 1);
+        return link;
+    }
+    return {};
+}
+
+bool TerminalView::inHover(size_t line, int col) const
+{
+    if (!m_hover.valid)
+        return false;
+    if (line < m_hover.startLine || line > m_hover.endLine)
+        return false;
+    if (line == m_hover.startLine && col < m_hover.startCol)
+        return false;
+    if (line == m_hover.endLine && col > m_hover.endCol)
+        return false;
+    return true;
+}
+
+void TerminalView::updateHover(const QPoint &pos, Qt::KeyboardModifiers modifiers)
+{
+    Link next;
+    if ((modifiers & Qt::ControlModifier) && !mouseReporting(modifiers) && !m_selecting &&
+        viewport()->rect().contains(pos) && m_screen.lineCount() > 0) {
+        size_t line;
+        int col;
+        cellAt(pos, &line, &col);
+        next = linkAt(line, col);
+    }
+    if (next == m_hover)
+        return;
+    m_hover = next;
+    viewport()->setCursor(next.valid ? Qt::PointingHandCursor : Qt::IBeamCursor);
+    viewport()->setToolTip(next.valid ? (next.isFile ? QStringLiteral("Ctrl+click to open %1").arg(next.target)
+                                                     : QStringLiteral("Ctrl+click to open %1").arg(next.target))
+                                      : QString());
+    viewport()->update();
+}
+
+void TerminalView::clearHover()
+{
+    if (!m_hover.valid)
+        return;
+    m_hover = {};
+    viewport()->setCursor(Qt::IBeamCursor);
+    viewport()->setToolTip(QString());
+    viewport()->update();
+}
+
+void TerminalView::keyReleaseEvent(QKeyEvent *event)
+{
+    if (event->key() == Qt::Key_Control)
+        updateHover(viewport()->mapFromGlobal(QCursor::pos()), event->modifiers());
+    QAbstractScrollArea::keyReleaseEvent(event);
+}
+
+bool TerminalView::viewportEvent(QEvent *event)
+{
+    if (event->type() == QEvent::Leave)
+        clearHover();
+    return QAbstractScrollArea::viewportEvent(event);
+}
+
+void TerminalView::activateLink(const Link &link)
+{
+    if (link.isFile)
+        emit fileRequested(link.target, link.line, link.column);
+    else
+        emit urlRequested(QUrl(link.target));
 }

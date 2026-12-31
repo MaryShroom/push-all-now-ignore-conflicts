@@ -11,6 +11,7 @@
 #include <QTabBar>
 #include <QTabWidget>
 #include <QToolButton>
+#include <QUrl>
 #include <QVBoxLayout>
 
 namespace {
@@ -46,6 +47,20 @@ TerminalPanel::TerminalPanel(QWidget *parent) : QWidget(parent)
     connect(m_menu, &QMenu::aboutToShow, this, &TerminalPanel::refreshMenu);
     connect(m_tabs, &QTabWidget::tabCloseRequested, this, &TerminalPanel::closeTerminal);
     connect(m_tabs, &QTabWidget::currentChanged, this, [this](int) { focusCurrent(); });
+    m_tabs->tabBar()->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_tabs->tabBar(), &QWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
+        const int index = m_tabs->tabBar()->tabAt(pos);
+        TerminalView *view = terminalAt(index);
+        if (!view)
+            return;
+        QMenu menu(this);
+        QAction *move = menu.addAction("Move to Editor Area");
+        move->setObjectName("moveToEditorAction");
+        connect(move, &QAction::triggered, this, [this, view] { emit moveToEditorRequested(view); });
+        QAction *close = menu.addAction("Close");
+        connect(close, &QAction::triggered, this, [this, view] { closeTerminal(m_tabs->indexOf(view)); });
+        menu.exec(m_tabs->tabBar()->mapToGlobal(pos));
+    });
 
     m_shells = term::installedShells();
     m_newButton->setToolTip(QString("New terminal (%1)").arg(shellName(defaultShell())));
@@ -98,10 +113,10 @@ void TerminalPanel::refreshMenu()
     }
 }
 
-TerminalView *TerminalPanel::newTerminal(const QString &shell)
+TerminalView *TerminalPanel::createTerminal(const QString &shell)
 {
     const QString path = shell.isEmpty() ? defaultShell() : shell;
-    auto *view = new TerminalView(m_tabs);
+    auto *view = new TerminalView;
     view->setPassThroughShortcuts(m_passThrough);
     const QString dir = QFileInfo(m_workingDirectory).isDir() ? m_workingDirectory : QDir::homePath();
     QString error;
@@ -113,13 +128,51 @@ TerminalView *TerminalPanel::newTerminal(const QString &shell)
     view->setProperty("shellName", shellName(path));
     view->setProperty("shellPath", path);
     view->setProperty("number", ++m_started);
+    return view;
+}
+
+TerminalView *TerminalPanel::newTerminal(const QString &shell)
+{
+    TerminalView *view = createTerminal(shell);
+    if (view)
+        adopt(view);
+    return view;
+}
+
+void TerminalPanel::adopt(TerminalView *view)
+{
+    view->setPassThroughShortcuts(m_passThrough);
     const int index = m_tabs->addTab(view, QString());
     updateTab(view);
     m_tabs->setCurrentIndex(index);
     connect(view, &TerminalView::titleChanged, this, [this, view] { updateTab(view); });
     connect(view, &TerminalView::closeRequested, this, [this, view] { closeTerminal(m_tabs->indexOf(view)); });
+    connect(view, &TerminalView::urlRequested, this, &TerminalPanel::urlRequested);
+    connect(view, &TerminalView::fileRequested, this, &TerminalPanel::fileRequested);
     view->setFocus();
-    return view;
+}
+
+bool TerminalPanel::release(TerminalView *view)
+{
+    const int index = m_tabs->indexOf(view);
+    if (index < 0)
+        return false;
+    disconnect(view, nullptr, this, nullptr);
+    m_tabs->removeTab(index);
+    if (m_tabs->count() == 0)
+        emit allClosed();
+    return true;
+}
+
+QString TerminalPanel::label(const TerminalView *view)
+{
+    const QString name = view->property("shellName").toString();
+    QString title = view->title().trimmed();
+    if (title.isEmpty())
+        return name;
+    if (title.size() > 28)
+        title = title.left(27) + QStringLiteral("\u2026");
+    return QString("%1: %2").arg(name, title);
 }
 
 void TerminalPanel::updateTab(TerminalView *view)
@@ -127,15 +180,7 @@ void TerminalPanel::updateTab(TerminalView *view)
     const int index = m_tabs->indexOf(view);
     if (index < 0)
         return;
-    const QString name = view->property("shellName").toString();
-    QString label = name;
-    QString title = view->title().trimmed();
-    if (!title.isEmpty()) {
-        if (title.size() > 28)
-            title = title.left(27) + QStringLiteral("\u2026");
-        label = QString("%1: %2").arg(name, title);
-    }
-    m_tabs->setTabText(index, label);
+    m_tabs->setTabText(index, label(view));
     m_tabs->setTabToolTip(index, view->title().isEmpty() ? view->property("shellPath").toString() : view->title());
 }
 

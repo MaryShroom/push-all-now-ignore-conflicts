@@ -12,6 +12,7 @@
 #include "GitPanel.h"
 #include "HistoryPanel.h"
 #include "TerminalPanel.h"
+#include "TerminalView.h"
 #include "RebaseDialog.h"
 #include "RemoteDialogs.h"
 #include "SessionState.h"
@@ -41,7 +42,10 @@
 #include <QKeySequence>
 #include <QLabel>
 #include <QLineEdit>
+#include <QDesktopServices>
 #include <QMenu>
+#include <QTabBar>
+#include <QUrl>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPointer>
@@ -328,6 +332,22 @@ void MainWindow::createEditorTabs()
     m_encodingLabel = new QLabel(this);
     statusBar()->addPermanentWidget(m_encodingLabel);
 
+    m_tabs->tabBar()->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_tabs->tabBar(), &QWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
+        auto *view = qobject_cast<TerminalView *>(m_tabs->widget(m_tabs->tabBar()->tabAt(pos)));
+        if (!view)
+            return;
+        QMenu menu(this);
+        QAction *move = menu.addAction("Move to Terminal Panel");
+        connect(move, &QAction::triggered, this, [this, view] { moveTerminalToPanel(view); });
+        QAction *close = menu.addAction("Close");
+        connect(close, &QAction::triggered, this, [this, view] { closeTab(m_tabs->indexOf(view)); });
+        menu.exec(m_tabs->tabBar()->mapToGlobal(pos));
+    });
+    connect(m_tabs, &QTabWidget::currentChanged, this, [this](int index) {
+        if (auto *terminal = qobject_cast<TerminalView *>(m_tabs->widget(index)))
+            QTimer::singleShot(0, terminal, [terminal] { terminal->setFocus(); });
+    });
     connect(m_tabs, &QTabWidget::currentChanged, this, [this](int index) {
         if (const Editor *editor = editorAt(index))
             statusBar()->showMessage(m_files.value(editor).path);
@@ -1540,6 +1560,11 @@ bool MainWindow::closeTab(int index)
         closeDiffTab();
         return true;
     }
+    if (auto *terminal = qobject_cast<TerminalView *>(m_tabs->widget(index))) {
+        m_tabs->removeTab(index);
+        terminal->deleteLater(); // hangs up its shell
+        return true;
+    }
     if (auto *conflictView = qobject_cast<ConflictView *>(m_tabs->widget(index))) {
         m_tabs->removeTab(index);
         delete conflictView;
@@ -1816,6 +1841,47 @@ void MainWindow::showTreeMenu(const QPoint &pos)
     menu.exec(m_tree->viewport()->mapToGlobal(pos));
 }
 
+void MainWindow::addTerminalTab(TerminalView *view)
+{
+    view->setPassThroughShortcuts(m_terminalKeys);
+    const int index = m_tabs->addTab(view, TerminalPanel::label(view));
+    m_tabs->setTabIcon(index, QIcon::fromTheme("utilities-terminal"));
+    connect(view, &TerminalView::titleChanged, this, [this, view] {
+        const int i = m_tabs->indexOf(view);
+        if (i >= 0)
+            m_tabs->setTabText(i, TerminalPanel::label(view));
+    });
+    connect(view, &TerminalView::closeRequested, this, [this, view] { closeTab(m_tabs->indexOf(view)); });
+    connect(view, &TerminalView::urlRequested, this, [](const QUrl &url) { QDesktopServices::openUrl(url); });
+    connect(view, &TerminalView::fileRequested, this, &MainWindow::openFromTerminal);
+    m_tabs->setCurrentIndex(index);
+    view->setFocus();
+}
+
+void MainWindow::moveTerminalToPanel(TerminalView *view)
+{
+    const int index = m_tabs->indexOf(view);
+    if (index < 0)
+        return;
+    disconnect(view, nullptr, this, nullptr);
+    m_tabs->removeTab(index);
+    m_terminalDock->show();
+    m_terminalDock->raise();
+    m_terminal->adopt(view);
+}
+
+void MainWindow::openFromTerminal(const QString &path, int line, int column)
+{
+    openFile(path);
+    const int index = tabIndexForPath(QFileInfo(path).canonicalFilePath());
+    if (index < 0)
+        return;
+    m_tabs->setCurrentIndex(index);
+    Editor *editor = editorAt(index);
+    editor->setCursorPosition({line, column});
+    editor->widget()->setFocus();
+}
+
 void MainWindow::createSearchDock()
 {
     m_findInFiles = new FindInFilesPanel(this);
@@ -1929,7 +1995,20 @@ void MainWindow::createTerminalDock()
         m_terminalDock->raise();
         m_terminal->newTerminal();
     });
-    m_terminal->setPassThroughShortcuts({toggleKey, newKey});
+    m_terminalKeys = {toggleKey, newKey};
+    m_terminal->setPassThroughShortcuts(m_terminalKeys);
+    auto *newEditorTerm = m_viewMenu->addAction(QStringLiteral("New Terminal in Editor Area"));
+    newEditorTerm->setObjectName("newEditorTerminalAction");
+    connect(newEditorTerm, &QAction::triggered, this, [this] {
+        if (TerminalView *view = m_terminal->createTerminal())
+            addTerminalTab(view);
+    });
+    connect(m_terminal, &TerminalPanel::moveToEditorRequested, this, [this](TerminalView *view) {
+        if (m_terminal->release(view))
+            addTerminalTab(view);
+    });
+    connect(m_terminal, &TerminalPanel::urlRequested, this, [](const QUrl &url) { QDesktopServices::openUrl(url); });
+    connect(m_terminal, &TerminalPanel::fileRequested, this, &MainWindow::openFromTerminal);
 
     connect(m_terminalDock, &QDockWidget::visibilityChanged, this, [this](bool visible) {
         if (!visible)

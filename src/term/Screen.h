@@ -46,6 +46,7 @@ struct Cell {
     char32_t ch = U' ';
     Attr attr;
     uint8_t width = 1; // 2: the left half of a wide character; 0: its right half
+    uint32_t link = 0; // OSC 8 hyperlink: 0 none, else linkTarget(link)
     bool operator==(const Cell &) const = default;
 };
 
@@ -99,6 +100,8 @@ public:
     bool altScreen() const { return m_alt; }
 
     const std::string &title() const { return m_title; }
+    // The address of a hyperlink a program wrote (OSC 8); empty for 0 or unknown.
+    const std::string &linkTarget(uint32_t id) const;
     // Bumped by every change to what is shown; a view repaints when it moves.
     uint64_t generation() const { return m_generation; }
 
@@ -187,6 +190,8 @@ private:
     Cursor m_cursor;
     bool m_wrapNext = false;
     Attr m_attr;
+    uint32_t m_link = 0;                    // the OSC 8 link new text belongs to
+    std::vector<std::string> m_links;       // id - 1 -> address
     int m_top = 0;
     int m_bottom = 0;
     std::vector<bool> m_tabs;

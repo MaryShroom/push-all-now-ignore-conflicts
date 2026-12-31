@@ -274,6 +274,49 @@ private slots:
         s.feed("\x1bPq#0;2;0;0;0\x1b\\" "x\x1b_hidden\x1b\\y");
         QCOMPARE(rowText(s, 0), std::string("xy"));
     }
+    void hyperlinks()
+    {
+        Screen s(20, 2);
+        s.feed("\x1b]8;;https://example.com/a\x07link\x1b]8;;\x07 x\x1b]8;id=1;https://example.com/a\x1b\\y\x1b]8;;\x1b\\");
+        QVERIFY(s.cell(0, 0).link != 0);
+        QCOMPARE(s.cell(0, 3).link, s.cell(0, 0).link);
+        QCOMPARE(s.cell(0, 4).link, uint32_t(0)); // ended by the empty address
+        QCOMPARE(s.cell(0, 5).link, uint32_t(0));
+        QCOMPARE(s.linkTarget(s.cell(0, 0).link), std::string("https://example.com/a"));
+        QCOMPARE(s.cell(0, 6).link, s.cell(0, 0).link); // the same address is the same link
+        QCOMPARE(s.cell(0, 7).link, uint32_t(0));
+        QCOMPARE(s.linkTarget(0), std::string());
+        QCOMPARE(s.linkTarget(999), std::string());
+    }
+    void hyperlinkDoesNotSurviveErase()
+    {
+        Screen s(10, 1);
+        s.feed("\x1b]8;;http://x.org\x07" "abc\x1b]8;;\x07\x1b[2K");
+        QCOMPARE(s.cell(0, 1).link, uint32_t(0));
+    }
+    void hyperlinkOnWideCharacterCoversBothHalves()
+    {
+        Screen s(6, 1);
+        s.feed("\x1b]8;;http://x.org\x07\xe4\xb8\xad\x1b]8;;\x07");
+        QCOMPARE(s.cell(0, 0).link, s.cell(0, 1).link);
+        QVERIFY(s.cell(0, 0).link != 0);
+    }
+    void badHyperlinksAreIgnored()
+    {
+        Screen s(10, 1);
+        s.feed("\x1b]8;;http://x.org/\x01evil\x07" "a");
+        QCOMPARE(s.cell(0, 0).link, uint32_t(0)); // a control character in the address
+        s.feed(std::string("\x1b]8;;http://x.org/") + std::string(3000, 'a') + "\x07" "b");
+        QCOMPARE(s.cell(0, 1).link, uint32_t(0)); // far too long
+        s.feed("\x1b]8;nonsense\x07" "c");
+        QCOMPARE(s.cell(0, 2).link, uint32_t(0));
+    }
+    void resetEndsTheLink()
+    {
+        Screen s(10, 1);
+        s.feed("\x1b]8;;http://x.org\x07\x1b" "ca");
+        QCOMPARE(s.cell(0, 0).link, uint32_t(0));
+    }
     void lineDrawing()
     {
         Screen s(4, 1);

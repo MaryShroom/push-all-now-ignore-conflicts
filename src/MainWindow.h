@@ -6,6 +6,8 @@
 #include <QString>
 
 #include "Editor.h"
+#include <QKeySequence>
+#include <QList>
 #include "git/GitJobRunner.h"
 #include "git/GitTypes.h"
 
@@ -30,6 +32,7 @@ class QTabWidget;
 class FindBar;
 class TerminalPanel;
 class FindInFilesPanel;
+class TerminalView;
 class QTreeView;
 class RepoSession;
 
@@ -112,6 +115,9 @@ private:
     void createTabActions();
     void createTerminalDock();
     void createSearchDock();
+    void addTerminalTab(TerminalView *view); // a terminal in the editor tabs
+    void moveTerminalToPanel(TerminalView *view);
+    void openFromTerminal(const QString &path, int line, int column);
     void showFindInFiles();
     void openMatch(const QString &path, int line, int column, const QString &pattern, Editor::FindOptions options);
     void reloadFiles(const QStringList &paths);
@@ -162,6 +168,7 @@ private:
     FindBar *m_findBar = nullptr;
     TerminalPanel *m_terminal = nullptr;
     QDockWidget *m_terminalDock = nullptr;
+    QList<QKeySequence> m_terminalKeys; // the shortcuts a terminal leaves to the window
     QTreeView *m_tree = nullptr;
     QAction *m_treeRename = nullptr;
     QAction *m_treeTrash = nullptr;

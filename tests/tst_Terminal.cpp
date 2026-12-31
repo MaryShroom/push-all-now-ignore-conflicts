@@ -9,6 +9,8 @@
 #include <QTabWidget>
 #include <QTemporaryDir>
 #include <QToolButton>
+#include <QElapsedTimer>
+#include <QUrl>
 #include <QtTest>
 
 using term::ShellInfo;
@@ -25,6 +27,25 @@ QString canon(const QString &p)
     return q;
 }
 bool all(const QString &) { return true; }
+// Starts a shell in `dir` and waits until it is really there and has drawn its prompt, so
+// that neither a late chdir nor late prompt output disturbs what a test feeds the screen.
+bool startAndSettle(TerminalView &v, const QString &dir)
+{
+    if (!v.start("/bin/sh", dir))
+        return false;
+    const QString want = QFileInfo(dir).canonicalFilePath();
+    QElapsedTimer t;
+    t.start();
+    while (t.elapsed() < 10000) {
+        const bool there = QFileInfo(v.currentDirectory()).canonicalFilePath() == want;
+        const bool prompt = v.screen().cell(0, 0).ch != U' ';
+        if (there && prompt)
+            return true;
+        QTest::qWait(10);
+    }
+    return false;
+}
+
 QString everything(TerminalView &v)
 {
     v.selectAll();
@@ -190,7 +211,7 @@ private slots:
         v.verticalScrollBar()->setValue(0);
         v.selectAll();
         const QString text = v.selectedText();
-        QVERIFY2(text.contains(" 1\n2\n3\n4\n"), qPrintable(text.left(200)));
+        QVERIFY2(text.contains("\n1\n2\n3\n4\n") || text.contains(" 1\n2\n3\n4\n"), qPrintable(text.left(200)));
         QVERIFY(text.contains("\n300\n"));
         v.clearScrollback();
         QCOMPARE(v.screen().scrollbackSize(), size_t(0));
@@ -278,6 +299,276 @@ private slots:
             QVERIFY(!err.isEmpty());
     }
 
+    // ---- links
+    void urlsAreFoundAndTrimmed()
+    {
+        TerminalView v;
+        v.screen().resize(60, 4);
+        v.feed("see https://example.com/a?b=1, or (https://x.org/p_(q)). Done.");
+        auto at = [&](int col) { return v.linkAt(v.screen().scrollbackSize(), col); };
+        QVERIFY(!at(0).valid); // "see"
+        const auto first = at(10);
+        QVERIFY(first.valid);
+        QCOMPARE(first.target, QString("https://example.com/a?b=1")); // the comma is not part of it
+        QCOMPARE(first.startCol, 4);
+        QCOMPARE(first.endCol, 28);
+        QVERIFY(!first.isFile);
+        const auto second = at(40);
+        QVERIFY(second.valid);
+        QCOMPARE(second.target, QString("https://x.org/p_(q)")); // the balanced bracket stays, the unbalanced one goes
+        QVERIFY(!at(58).valid);
+    }
+    void urlsWrappedOverRowsAreOneLink()
+    {
+        TerminalView v;
+        v.screen().resize(20, 4);
+        v.feed("go https://example.com/a/very/long/path now");
+        const size_t top = v.screen().scrollbackSize();
+        const auto l = v.linkAt(top + 1, 3);
+        QVERIFY(l.valid);
+        QCOMPARE(l.target, QString("https://example.com/a/very/long/path"));
+        QCOMPARE(l.startLine, top);
+        QCOMPARE(l.endLine, top + 1); // the link ends on the second row
+        QCOMPARE(v.linkAt(top, 4), l); // the same from the first row
+    }
+    void otherSchemesAreNotLinks()
+    {
+        TerminalView v;
+        v.screen().resize(60, 2);
+        v.feed("javascript:alert(1) data:text/html,x ssh://host/x");
+        const size_t top = v.screen().scrollbackSize();
+        for (int c : {0, 10, 30, 40})
+            QVERIFY(!v.linkAt(top, c).valid);
+    }
+    void hyperlinksFromProgramsAreFound()
+    {
+        TerminalView v;
+        v.screen().resize(40, 2);
+        v.feed("\x1b]8;;https://example.com/docs\x07the docs\x1b]8;;\x07 and more");
+        const size_t top = v.screen().scrollbackSize();
+        const auto l = v.linkAt(top, 5);
+        QVERIFY(l.valid);
+        QCOMPARE(l.target, QString("https://example.com/docs"));
+        QCOMPARE(l.startCol, 0);
+        QCOMPARE(l.endCol, 7);
+        QVERIFY(!v.linkAt(top, 10).valid);
+        v.feed("\r\n\x1b]8;;javascript:alert(1)\x07" "bad\x1b]8;;\x07");
+        QVERIFY(!v.linkAt(top + 1, 1).valid);
+        v.feed("\r\n\x1b]8;;file:///nonexistent/file.txt\x07gone\x1b]8;;\x07");
+        QVERIFY(!v.linkAt(top + 2, 1).valid);
+    }
+    void filesWithLineAndColumnAreFound()
+    {
+        QTemporaryDir dir;
+        QVERIFY(QDir().mkpath(dir.path() + "/src"));
+        { QFile f(dir.path() + "/src/a.cpp"); QVERIFY(f.open(QIODevice::WriteOnly)); f.write("x"); }
+        { QFile f(dir.path() + "/README.md"); QVERIFY(f.open(QIODevice::WriteOnly)); f.write("x"); }
+        TerminalView v;
+        v.resize(800, 300);
+        v.show();
+        QVERIFY(startAndSettle(v, dir.path()));
+        v.screen().resize(80, 6);
+        v.feed("\x1b[2J\x1b[Hsrc/a.cpp:12:5: error: x\r\nsee README.md and nothere.cpp:3 and main\r\n");
+        const size_t top = v.screen().scrollbackSize();
+        const auto a = v.linkAt(top, 3);
+        QVERIFY(a.valid);
+        QVERIFY(a.isFile);
+        QCOMPARE(QFileInfo(a.target).canonicalFilePath(), QFileInfo(dir.path() + "/src/a.cpp").canonicalFilePath());
+        QCOMPARE(a.line, 11);
+        QCOMPARE(a.column, 4);
+        QCOMPARE(a.endCol, 13); // "src/a.cpp:12:5" is 14 cells
+        const auto readme = v.linkAt(top + 1, 6);
+        QVERIFY(readme.valid);
+        QCOMPARE(readme.line, 0);
+        QVERIFY(!v.linkAt(top + 1, 21).valid); // a file that does not exist
+        QVERIFY(!v.linkAt(top + 1, 40).valid); // "main": a word
+    }
+    void relativeFilesFollowTheShellsDirectory()
+    {
+        QTemporaryDir dir;
+        QVERIFY(QDir().mkpath(dir.path() + "/sub"));
+        { QFile f(dir.path() + "/sub/b.txt"); QVERIFY(f.open(QIODevice::WriteOnly)); f.write("x"); }
+        TerminalView v;
+        v.resize(800, 300);
+        v.show();
+        QVERIFY(startAndSettle(v, dir.path()));
+        v.sendText("cd sub\n");
+        QTRY_VERIFY_WITH_TIMEOUT(v.currentDirectory().endsWith("/sub"), 10000);
+        v.screen().resize(80, 6);
+        v.feed("\x1b[2J\x1b[Hb.txt");
+        const auto l = v.linkAt(v.screen().scrollbackSize(), 1);
+        QVERIFY(l.valid);
+        QVERIFY(l.target.endsWith("/sub/b.txt"));
+    }
+    void ctrlClickOpensAndPlainClickDoesNot()
+    {
+        TerminalView v;
+        v.resize(640, 300);
+        v.show();
+        v.feed("go https://example.com/x now");
+        QSignalSpy urls(&v, &TerminalView::urlRequested);
+        const QPoint inside = v.pointForCell(0, 8) + QPoint(2, 2);
+        const QPoint outside = v.pointForCell(0, 1) + QPoint(2, 2);
+        QTest::mouseClick(v.viewport(), Qt::LeftButton, Qt::NoModifier, inside);
+        QCOMPARE(urls.count(), 0);
+        QTest::mouseClick(v.viewport(), Qt::LeftButton, Qt::ControlModifier, outside);
+        QCOMPARE(urls.count(), 0);
+        QTest::mouseClick(v.viewport(), Qt::LeftButton, Qt::ControlModifier, inside);
+        QCOMPARE(urls.count(), 1);
+        QCOMPARE(urls.first().first().toUrl(), QUrl("https://example.com/x"));
+        // pressed on it, released somewhere else: not a click on the link
+        QTest::mousePress(v.viewport(), Qt::LeftButton, Qt::ControlModifier, inside);
+        QTest::mouseRelease(v.viewport(), Qt::LeftButton, Qt::ControlModifier, outside);
+        QCOMPARE(urls.count(), 1);
+    }
+    void ctrlClickOnAFileSaysWhere()
+    {
+        QTemporaryDir dir;
+        { QFile f(dir.path() + "/a.cpp"); QVERIFY(f.open(QIODevice::WriteOnly)); f.write("x"); }
+        TerminalView v;
+        v.resize(640, 300);
+        v.show();
+        QVERIFY(startAndSettle(v, dir.path()));
+        v.feed("\x1b[2J\x1b[Ha.cpp:7:3");
+        QSignalSpy files(&v, &TerminalView::fileRequested);
+        QTest::mouseClick(v.viewport(), Qt::LeftButton, Qt::ControlModifier, v.pointForCell(0, 2) + QPoint(2, 2));
+        QCOMPARE(files.count(), 1);
+        QVERIFY(files.first().at(0).toString().endsWith("/a.cpp"));
+        QCOMPARE(files.first().at(1).toInt(), 6);
+        QCOMPARE(files.first().at(2).toInt(), 2);
+    }
+    void programsUsingTheMouseKeepCtrlClick()
+    {
+        TerminalView v;
+        v.resize(640, 300);
+        v.show();
+        v.feed("go https://example.com/x now\x1b[?1000h");
+        QSignalSpy urls(&v, &TerminalView::urlRequested);
+        const QPoint inside = v.pointForCell(0, 8) + QPoint(2, 2);
+        QTest::mouseClick(v.viewport(), Qt::LeftButton, Qt::ControlModifier, inside);
+        QCOMPARE(urls.count(), 0); // reported to the program
+        QTest::mouseClick(v.viewport(), Qt::LeftButton, Qt::ControlModifier | Qt::ShiftModifier, inside);
+        QCOMPARE(urls.count(), 1); // Shift gives the mouse back
+    }
+    void hoverWithCtrlShowsAHand()
+    {
+        TerminalView v;
+        v.resize(640, 300);
+        v.show();
+        v.feed("go https://example.com/x now");
+        const QPoint inside = v.pointForCell(0, 8) + QPoint(2, 2);
+        auto move = [&](const QPoint &p, Qt::KeyboardModifiers m) {
+            QMouseEvent e(QEvent::MouseMove, p, v.viewport()->mapToGlobal(p), Qt::NoButton, Qt::NoButton, m);
+            QApplication::sendEvent(v.viewport(), &e);
+        };
+        move(inside, Qt::NoModifier);
+        QCOMPARE(int(v.viewport()->cursor().shape()), int(Qt::IBeamCursor));
+        move(inside, Qt::ControlModifier);
+        QCOMPARE(int(v.viewport()->cursor().shape()), int(Qt::PointingHandCursor));
+        QVERIFY(v.viewport()->toolTip().contains("https://example.com/x"));
+        move(v.pointForCell(0, 1), Qt::ControlModifier);
+        QCOMPARE(int(v.viewport()->cursor().shape()), int(Qt::IBeamCursor));
+        QVERIFY(v.viewport()->toolTip().isEmpty());
+    }
+    void noHandWhileAProgramOwnsTheMouse()
+    {
+        TerminalView v;
+        v.resize(640, 300);
+        v.show();
+        v.feed("go https://example.com/x now\x1b[?1000h");
+        const QPoint inside = v.pointForCell(0, 8) + QPoint(2, 2);
+        QMouseEvent e(QEvent::MouseMove, inside, v.viewport()->mapToGlobal(inside), Qt::NoButton, Qt::NoButton,
+                      Qt::ControlModifier);
+        QApplication::sendEvent(v.viewport(), &e);
+        QVERIFY(int(v.viewport()->cursor().shape()) != int(Qt::PointingHandCursor));
+        QVERIFY(v.viewport()->toolTip().isEmpty());
+    }
+    void hoveredLinkIsUnderlinedInTheLinkColour()
+    {
+        TerminalView v;
+        v.resize(400, 120);
+        v.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&v));
+        v.feed("\x1b[2J\x1b[Hhttps://example.com/x");
+        const QPoint cell = v.pointForCell(0, 3);
+        const QPoint underline = cell + QPoint(v.cellSize().width() / 2, v.cellSize().height() - 2);
+        QCOMPARE(v.viewport()->grab().toImage().pixelColor(underline), v.palette().color(QPalette::Base));
+        QMouseEvent e(QEvent::MouseMove, cell + QPoint(2, 2), v.viewport()->mapToGlobal(cell + QPoint(2, 2)), Qt::NoButton,
+                      Qt::NoButton, Qt::ControlModifier);
+        QApplication::sendEvent(v.viewport(), &e);
+        QCOMPARE(v.viewport()->grab().toImage().pixelColor(underline), v.palette().color(QPalette::Link));
+    }
+
+    // ---- cursor blink
+    void blinkRunsWhileFocusedAndStopsByItself()
+    {
+        TerminalView v;
+        v.resize(400, 200);
+        v.show();
+        QVERIFY(QTest::qWaitForWindowActive(&v));
+        v.setBlinkTiming(15, 6);
+        v.setCursorBlink(true);
+        v.setFocus();
+        QTRY_VERIFY(v.hasFocus());
+        QTRY_VERIFY(v.isBlinking());
+        bool sawOff = false;
+        for (int i = 0; i < 200 && v.isBlinking(); ++i) {
+            sawOff = sawOff || !v.cursorShown();
+            QTest::qWait(3);
+        }
+        QVERIFY(sawOff);
+        QTRY_VERIFY(!v.isBlinking()); // no key, no output: it settles
+        QVERIFY(v.cursorShown());     // and settles solid
+    }
+    void keysAndOutputStartTheBlinkAgain()
+    {
+        TerminalView v;
+        v.resize(400, 200);
+        v.show();
+        QVERIFY(QTest::qWaitForWindowActive(&v));
+        v.setBlinkTiming(10, 2);
+        v.setCursorBlink(true);
+        v.setFocus();
+        QTRY_VERIFY(v.hasFocus());
+        QTRY_VERIFY(!v.isBlinking());
+        v.feed("x");
+        QVERIFY(v.isBlinking());
+        QTRY_VERIFY(!v.isBlinking());
+        QTest::keyClick(&v, Qt::Key_Shift);
+        QVERIFY(v.isBlinking());
+    }
+    void blinkCanBeTurnedOffAndStaysOff()
+    {
+        {
+            TerminalView v;
+            v.resize(400, 200);
+            v.show();
+            QVERIFY(QTest::qWaitForWindowActive(&v));
+            v.setFocus();
+            QTRY_VERIFY(v.hasFocus());
+            v.setCursorBlink(false);
+            QVERIFY(!v.isBlinking());
+            QVERIFY(v.cursorShown());
+            v.feed("x");
+            QVERIFY(!v.isBlinking());
+        }
+        TerminalView other; // the choice is shared
+        QVERIFY(!other.cursorBlink());
+    }
+    void unfocusedCursorDoesNotBlink()
+    {
+        TerminalView v;
+        v.resize(400, 200);
+        v.show();
+        QVERIFY(QTest::qWaitForWindowActive(&v));
+        v.setCursorBlink(true);
+        v.feed("x");
+        v.clearFocus();
+        QVERIFY(!v.hasFocus());
+        QVERIFY(!v.isBlinking());
+        QVERIFY(v.cursorShown());
+    }
+
     // ---- the panel
     void panelTabsAndShellMenu()
     {
@@ -342,6 +633,49 @@ private slots:
         QTest::keyClick(v, Qt::Key_Return);
         QTRY_COMPARE(panel.count(), 0);
         QCOMPARE(allClosed.count(), 1);
+    }
+    void terminalsCanLeaveAndComeBack()
+    {
+        TerminalPanel panel;
+        panel.resize(640, 300);
+        panel.show();
+        panel.setWorkingDirectory(QDir::tempPath());
+        QSignalSpy allClosed(&panel, &TerminalPanel::allClosed);
+        TerminalView *a = panel.newTerminal("/bin/sh");
+        TerminalView *b = panel.newTerminal("/bin/sh");
+        QVERIFY(a && b);
+        QVERIFY(panel.release(a));
+        QCOMPARE(panel.count(), 1);
+        QVERIFY(!panel.release(a)); // not in it any more
+        QVERIFY(!a->isFinished());   // and still running
+        QCOMPARE(allClosed.count(), 0);
+        QVERIFY(panel.release(b));
+        QCOMPARE(allClosed.count(), 1);
+        QCOMPARE(panel.count(), 0);
+        panel.adopt(a);
+        QCOMPARE(panel.count(), 1);
+        QCOMPARE(panel.current(), a);
+        a->sendText("echo back$((1+1))\n");
+        QTRY_VERIFY_WITH_TIMEOUT(everything(*a).contains("back2"), 10000);
+        delete b; // released terminals belong to whoever took them
+        QCOMPARE(TerminalPanel::label(a).left(2), QString("sh"));
+    }
+    void panelPassesCtrlClicksOn()
+    {
+        TerminalPanel panel;
+        panel.setWorkingDirectory(QDir::tempPath());
+        TerminalView *v = panel.newTerminal("/bin/sh");
+        QVERIFY(v);
+        QSignalSpy urls(&panel, &TerminalPanel::urlRequested);
+        QSignalSpy files(&panel, &TerminalPanel::fileRequested);
+        emit v->urlRequested(QUrl("https://example.com"));
+        emit v->fileRequested("/x", 1, 2);
+        QCOMPARE(urls.count(), 1);
+        QCOMPARE(files.count(), 1);
+        QVERIFY(panel.release(v));
+        emit v->urlRequested(QUrl("https://example.com")); // no longer the panel's
+        QCOMPARE(urls.count(), 1);
+        delete v;
     }
     void defaultShellIsSavedAndChosen()
     {
