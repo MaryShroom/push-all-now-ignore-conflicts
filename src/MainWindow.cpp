@@ -230,7 +230,7 @@ void MainWindow::restoreSession()
     if (!state.folder.isEmpty())
         openFolder(state.folder);
     for (const QString &path : state.files)
-        openFile(path);
+        openTextFile(path); // what the session holds were editor tabs
     if (state.current >= 0) {
         const int index = tabIndexForPath(state.files.at(state.current));
         if (index >= 0)
@@ -277,6 +277,7 @@ void MainWindow::startRepoSession()
             cli->setAskpass(helper, m_askpass->socketPath());
     }
     m_session = new RepoSession(std::move(cli), this);
+    updatePatchViews();
     m_history->setRunner(m_session->runner());
     m_historyStale = true; // the first status load reads it
 
@@ -351,6 +352,10 @@ void MainWindow::createEditorTabs()
     connect(m_tabs, &QTabWidget::currentChanged, this, [this](int index) {
         if (auto *terminal = qobject_cast<TerminalView *>(m_tabs->widget(index)))
             QTimer::singleShot(0, terminal, [terminal] { terminal->setFocus(); });
+    });
+    connect(m_tabs, &QTabWidget::currentChanged, this, [this](int index) {
+        if (auto *view = qobject_cast<DiffView *>(m_tabs->widget(index)); view && view->isPatchFile())
+            view->reload(); // the file may have been changed or replaced meanwhile
     });
     connect(m_tabs, &QTabWidget::currentChanged, this, [this](int index) {
         if (const Editor *editor = editorAt(index))
@@ -533,7 +538,20 @@ void MainWindow::refreshChangeBase(Editor *editor)
         });
 }
 
+static bool isPatchPath(const QString &path)
+{
+    return path.endsWith(QLatin1String(".patch"), Qt::CaseInsensitive) || path.endsWith(QLatin1String(".diff"), Qt::CaseInsensitive);
+}
+
 void MainWindow::openFile(const QString &path)
+{
+    if (isPatchPath(path) && QFileInfo(path).isFile())
+        showPatchFile(path);
+    else
+        openTextFile(path);
+}
+
+void MainWindow::openTextFile(const QString &path)
 {
     const QFileInfo info(path);
     const QString filePath = info.canonicalFilePath();
@@ -706,13 +724,16 @@ void MainWindow::showDiff(const GitDiffTarget &target)
 }
 
 void MainWindow::runGit(const QString &failure,
-                        std::function<GitResult<GitOutput>(GitBackend &, std::stop_token)> work)
+                        std::function<GitResult<GitOutput>(GitBackend &, std::stop_token)> work,
+                        std::function<void()> onSuccess)
 {
     if (!m_session || !m_session->runner())
         return;
-    m_session->runner()->submit(std::move(work), this, [this, failure](GitResult<GitOutput> result) {
+    m_session->runner()->submit(std::move(work), this, [this, failure, onSuccess](GitResult<GitOutput> result) {
         if (!result)
             statusBar()->showMessage(QStringLiteral("%1: %2").arg(failure, result.error().message), 8000);
+        else if (onSuccess)
+            onSuccess();
         if (m_session)
             m_session->refresh(); // the file watcher would notice too, but not at once
     });
@@ -742,6 +763,14 @@ void MainWindow::applyPatchFromDiff(int actionValue, const QByteArray &patch, co
             return git.applyToIndex(patch, GitPatchDirection::Reverse, stop);
         });
         break;
+    case DiffView::PatchAction::Apply:
+        runGit(
+            QStringLiteral("Could not apply the %1").arg(what),
+            [patch](GitBackend &git, std::stop_token stop) {
+                return git.applyToWorktree(patch, GitPatchDirection::Apply, stop);
+            },
+            [this, patch] { reloadAfterPatch(patch); });
+        break;
     case DiffView::PatchAction::Discard:
         if (!confirmDiscard(QStringLiteral("Discard %1?").arg(what == QLatin1String("hunk") ? QStringLiteral("this hunk")
                                                                                               : QStringLiteral("the selected %1").arg(what)),
@@ -753,6 +782,111 @@ void MainWindow::applyPatchFromDiff(int actionValue, const QByteArray &patch, co
         });
         break;
     }
+}
+
+void MainWindow::showPatchFile(const QString &path)
+{
+    const QString filePath = QFileInfo(path).canonicalFilePath();
+    if (filePath.isEmpty() || !QFileInfo(filePath).isFile()) {
+        statusBar()->showMessage(QString("Not a file: %1").arg(path), 5000);
+        return;
+    }
+    DiffView *view = m_patchViews.value(filePath);
+    if (!view) {
+        view = new DiffView;
+        m_patchViews.insert(filePath, view);
+        connect(view, &DiffView::patchRequested, this,
+                [this](DiffView::PatchAction action, const QByteArray &patch, const QString &what) {
+                    applyPatchFromDiff(int(action), patch, what);
+                });
+        connect(view, &DiffView::patchTaskRequested, this,
+                [this](DiffView::PatchTask task, const QByteArray &patch, const QString &name) {
+                    applyPatchTask(int(task), patch, name);
+                });
+        connect(view, &DiffView::editAsTextRequested, this, [this](const QString &file) { openTextFile(file); });
+        view->setPatchApplyEnabled(m_session && m_session->runner());
+        view->showPatchFile(filePath);
+        const int index = m_tabs->addTab(view, QStringLiteral("Patch: %1").arg(QFileInfo(filePath).fileName()));
+        m_tabs->setTabToolTip(index, filePath);
+    } else {
+        view->reload(); // it may have changed since it was last looked at
+    }
+    m_tabs->setCurrentIndex(m_tabs->indexOf(view));
+}
+
+void MainWindow::updatePatchViews()
+{
+    const bool enabled = m_session && m_session->runner();
+    for (const QPointer<DiffView> &view : std::as_const(m_patchViews)) {
+        if (view)
+            view->setPatchApplyEnabled(enabled);
+    }
+}
+
+void MainWindow::closePatchTab(int index)
+{
+    auto *view = qobject_cast<DiffView *>(m_tabs->widget(index));
+    if (!view)
+        return;
+    m_tabs->removeTab(index);
+    m_patchViews.remove(view->patchPath());
+    delete view;
+}
+
+// After a patch changed files, tabs that show them read them again (unless they have
+// unsaved edits: those are told apart and left alone, like after Replace All).
+void MainWindow::reloadAfterPatch(const QByteArray &patch)
+{
+    if (!m_session)
+        return;
+    const diff::Parsed parsed = diff::parse(std::string_view(patch.constData(), size_t(patch.size())));
+    QStringList paths;
+    for (const diff::File &file : parsed.files) {
+        for (const std::string &name : {file.newPath, file.oldPath}) {
+            if (!name.empty())
+                paths << m_session->root() + QLatin1Char('/') + QString::fromStdString(name);
+        }
+    }
+    reloadFiles(paths);
+}
+
+void MainWindow::applyPatchTask(int taskValue, const QByteArray &patch, const QString &name)
+{
+    if (!m_session || !m_session->runner()) {
+        statusBar()->showMessage("Open a folder with a git repository to apply a patch", 5000);
+        return;
+    }
+    const auto task = static_cast<DiffView::PatchTask>(taskValue);
+    const bool check = task == DiffView::PatchTask::Check;
+    const GitPatchTarget target = task == DiffView::PatchTask::ApplyAndStage ? GitPatchTarget::Both : GitPatchTarget::Worktree;
+    const GitPatchDirection direction = task == DiffView::PatchTask::Revert ? GitPatchDirection::Reverse : GitPatchDirection::Apply;
+    const QString verb = check ? "check" : task == DiffView::PatchTask::Revert ? "revert" : "apply";
+
+    m_session->runner()->submit(
+        [patch, target, direction, check](GitBackend &git, std::stop_token stop) {
+            return git.applyPatch(patch, target, direction, check, stop);
+        },
+        this,
+        [this, name, task, check, verb, patch](GitResult<GitOutput> result) {
+            if (!result) {
+                // git says which file and line did not fit: too long for the status bar
+                auto *box = new QMessageBox(QMessageBox::Warning, QStringLiteral("Patch"),
+                                            QStringLiteral("Cannot %1 %2.").arg(verb, name), QMessageBox::Ok, this);
+                box->setObjectName("patchErrorBox");
+                box->setDetailedText(result.error().message);
+                box->setAttribute(Qt::WA_DeleteOnClose);
+                box->open();
+                return;
+            }
+            if (check) {
+                statusBar()->showMessage(QStringLiteral("%1 applies cleanly").arg(name), 8000);
+                return;
+            }
+            statusBar()->showMessage(QStringLiteral("%1 %2").arg(task == DiffView::PatchTask::Revert ? "Reverted" : "Applied", name), 8000);
+            reloadAfterPatch(patch);
+            if (m_session)
+                m_session->refresh();
+        });
 }
 
 void MainWindow::updateCommitPanel(const GitStatus &status)
@@ -1569,6 +1703,10 @@ bool MainWindow::closeTab(int index)
         terminal->deleteLater(); // hangs up its shell
         return true;
     }
+    if (auto *view = qobject_cast<DiffView *>(m_tabs->widget(index)); view && view->isPatchFile()) {
+        closePatchTab(index);
+        return true;
+    }
     if (auto *conflictView = qobject_cast<ConflictView *>(m_tabs->widget(index))) {
         m_tabs->removeTab(index);
         delete conflictView;
@@ -1725,7 +1863,7 @@ void MainWindow::newFileIn(const QString &dir)
         return;
     }
     m_tree->expand(m_fsModel->index(dir));
-    openFile(made.path);
+    openTextFile(made.path);
 }
 
 void MainWindow::newFolderIn(const QString &dir)
@@ -1876,7 +2014,7 @@ void MainWindow::moveTerminalToPanel(TerminalView *view)
 
 void MainWindow::openFromTerminal(const QString &path, int line, int column)
 {
-    openFile(path);
+    openTextFile(path); // it names a line, so it is text
     const int index = tabIndexForPath(QFileInfo(path).canonicalFilePath());
     if (index < 0)
         return;
@@ -1927,7 +2065,7 @@ void MainWindow::showFindInFiles()
 
 void MainWindow::openMatch(const QString &path, int line, int column, const QString &pattern, Editor::FindOptions options)
 {
-    openFile(path);
+    openTextFile(path); // a match is a place in the text
     const int index = tabIndexForPath(QFileInfo(path).canonicalFilePath());
     if (index < 0)
         return;

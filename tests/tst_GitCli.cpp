@@ -594,6 +594,64 @@ private slots:
         QVERIFY(git.diff({"a.txt"}, GitDiffSide::Staged).value().isEmpty()); // index untouched
     }
 
+    void applyPatchChecksAppliesAndReverses()
+    {
+        TestRepo repo;
+        repo.write("a.txt", "one\ntwo\n");
+        repo.write("b.txt", "x\n");
+        repo.commitAll("c");
+        repo.write("a.txt", "one\nTWO\n");
+        repo.write("b.txt", "y\n");
+        GitCli git(repo.path());
+        const QByteArray patch = git.diff({}, GitDiffSide::Unstaged).value();
+        repo.git({"checkout", "--", "."});
+
+        // check: says yes and changes nothing
+        QVERIFY(git.applyPatch(patch, GitPatchTarget::Worktree, GitPatchDirection::Apply, true));
+        QCOMPARE(repo.read("a.txt"), QByteArray("one\ntwo\n"));
+        QVERIFY(!git.applyPatch(patch, GitPatchTarget::Worktree, GitPatchDirection::Reverse, true)); // nothing to revert
+
+        // worktree only: the files change, the index does not
+        QVERIFY(git.applyPatch(patch, GitPatchTarget::Worktree, GitPatchDirection::Apply, false));
+        QCOMPARE(repo.read("a.txt"), QByteArray("one\nTWO\n"));
+        QCOMPARE(repo.read("b.txt"), QByteArray("y\n"));
+        QVERIFY(git.diff({}, GitDiffSide::Staged).value().isEmpty());
+        QVERIFY(!git.applyPatch(patch, GitPatchTarget::Worktree, GitPatchDirection::Apply, true)); // already there
+
+        // and back
+        QVERIFY(git.applyPatch(patch, GitPatchTarget::Worktree, GitPatchDirection::Reverse, false));
+        QCOMPARE(repo.read("a.txt"), QByteArray("one\ntwo\n"));
+
+        // index only: staged, the files untouched
+        QVERIFY(git.applyPatch(patch, GitPatchTarget::Index, GitPatchDirection::Apply, false));
+        QCOMPARE(repo.read("a.txt"), QByteArray("one\ntwo\n"));
+        QVERIFY(!git.diff({}, GitDiffSide::Staged).value().isEmpty());
+        QVERIFY(git.applyPatch(patch, GitPatchTarget::Index, GitPatchDirection::Reverse, false));
+        QVERIFY(git.diff({}, GitDiffSide::Staged).value().isEmpty());
+
+        // both at once
+        const auto both = git.applyPatch(patch, GitPatchTarget::Both, GitPatchDirection::Apply, false);
+        QVERIFY2(both, both ? "" : qPrintable(both.error().message));
+        QCOMPARE(repo.read("a.txt"), QByteArray("one\nTWO\n"));
+        QCOMPARE(git.diff({}, GitDiffSide::Staged).value(), patch);
+        QVERIFY(git.diff({}, GitDiffSide::Unstaged).value().isEmpty());
+    }
+    void applyPatchSaysWhatDidNotFit()
+    {
+        TestRepo repo;
+        repo.write("a.txt", "one\ntwo\n");
+        repo.commitAll("c");
+        repo.write("a.txt", "one\nTWO\n");
+        GitCli git(repo.path());
+        const QByteArray patch = git.diff({"a.txt"}, GitDiffSide::Unstaged).value();
+        repo.write("a.txt", "something else entirely\n");
+        const auto result = git.applyPatch(patch, GitPatchTarget::Worktree, GitPatchDirection::Apply, false);
+        QVERIFY(!result);
+        QVERIFY2(result.error().message.contains("a.txt"), qPrintable(result.error().message));
+        QCOMPARE(repo.read("a.txt"), QByteArray("something else entirely\n")); // all or nothing
+        QVERIFY(!git.applyPatch("this is not a patch\n", GitPatchTarget::Worktree, GitPatchDirection::Apply, true));
+    }
+
     void applyPatchToIndexOnly()
     {
         TestRepo repo;

@@ -1,5 +1,7 @@
 #include "DiffView.h"
 
+#include <QFile>
+#include <QFileInfo>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
@@ -92,10 +94,40 @@ DiffView::DiffView(QWidget *parent) : QWidget(parent)
     bar->addStretch(1);
     m_lineBar->hide();
     connect(m_stageLines, &QPushButton::clicked, this, [this] {
-        triggerLineAction(m_shownTarget.side == GitDiffSide::Staged ? PatchAction::Unstage : PatchAction::Stage);
+        if (isPatchFile())
+            triggerLineAction(PatchAction::Apply);
+        else
+            triggerLineAction(m_shownTarget.side == GitDiffSide::Staged ? PatchAction::Unstage : PatchAction::Stage);
     });
-    connect(m_discardLines, &QPushButton::clicked, this, [this] { triggerLineAction(PatchAction::Discard); });
+    connect(m_discardLines, &QPushButton::clicked, this, [this] {
+        triggerLineAction(isPatchFile() ? PatchAction::Stage : PatchAction::Discard);
+    });
     connect(m_text, &TextView::selectionChanged, this, [this] { updateLineButtons(); });
+
+    m_patchBar = new QWidget(this);
+    auto *patchLayout = new QHBoxLayout(m_patchBar);
+    patchLayout->setContentsMargins(4, 0, 4, 2);
+    auto makeTaskButton = [this, patchLayout](const char *name, const QString &text, const QString &tip) {
+        auto *button = new QPushButton(text, m_patchBar);
+        button->setObjectName(name);
+        button->setToolTip(tip);
+        button->setAutoDefault(false);
+        button->setFocusPolicy(Qt::NoFocus);
+        patchLayout->addWidget(button);
+        return button;
+    };
+    m_patchCheck = makeTaskButton("patchCheck", QStringLiteral("Check"), QStringLiteral("See whether the patch applies, without changing anything"));
+    m_patchApply = makeTaskButton("patchApply", QStringLiteral("Apply"), QStringLiteral("Change the files in the working tree"));
+    m_patchApplyStage = makeTaskButton("patchApplyStage", QStringLiteral("Apply and Stage"), QStringLiteral("Change the files and stage the change"));
+    m_patchRevert = makeTaskButton("patchRevert", QStringLiteral("Revert"), QStringLiteral("Take the patch's change out of the files again"));
+    patchLayout->addStretch(1);
+    m_patchEdit = makeTaskButton("patchEdit", QStringLiteral("Edit as Text"), QStringLiteral("Open the patch file in the text editor"));
+    m_patchBar->hide();
+    connect(m_patchCheck, &QPushButton::clicked, this, [this] { triggerTask(PatchTask::Check); });
+    connect(m_patchApply, &QPushButton::clicked, this, [this] { triggerTask(PatchTask::Apply); });
+    connect(m_patchApplyStage, &QPushButton::clicked, this, [this] { triggerTask(PatchTask::ApplyAndStage); });
+    connect(m_patchRevert, &QPushButton::clicked, this, [this] { triggerTask(PatchTask::Revert); });
+    connect(m_patchEdit, &QPushButton::clicked, this, [this] { emit editAsTextRequested(m_patchPath); });
 
     m_stack = new QStackedWidget(this);
     m_stack->addWidget(m_message);
@@ -105,6 +137,7 @@ DiffView::DiffView(QWidget *parent) : QWidget(parent)
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
     layout->addWidget(m_title);
+    layout->addWidget(m_patchBar);
     layout->addWidget(m_lineBar);
     layout->addWidget(m_stack, 1);
 
@@ -122,12 +155,29 @@ void DiffView::showMessage(const QString &text)
     m_message->setText(text);
     m_stack->setCurrentWidget(m_message);
     updateLineButtons();
+    updatePatchBar();
 }
 
 void DiffView::updateTitle()
 {
     if (!m_hasTarget) {
         m_title->clear();
+        return;
+    }
+    if (isPatchFile()) {
+        QString text = QStringLiteral("%1  \u00B7  Patch").arg(m_patchPath);
+        if (m_doc && m_shownTarget == m_target) {
+            const size_t files = m_doc->parsed.files.size();
+            text += QStringLiteral("  \u00B7  %1 %2  \u00B7  +%3 \u2212%4")
+                        .arg(files)
+                        .arg(files == 1 ? QStringLiteral("file") : QStringLiteral("files"))
+                        .arg(m_doc->added())
+                        .arg(m_doc->removed());
+            if (m_doc->truncated)
+                text += QStringLiteral("  \u00B7  cut");
+        }
+        m_title->setText(text);
+        m_title->setToolTip(text);
         return;
     }
     QString name = m_target.origPath.isEmpty()
@@ -162,6 +212,41 @@ void DiffView::load(GitJobRunner *runner, const GitDiffTarget &target)
     request();
 }
 
+void DiffView::showPatchFile(const QString &path)
+{
+    m_runner = nullptr;
+    m_patchPath = path;
+    m_target = GitDiffTarget{path, {}, GitDiffSide::Unstaged, {}};
+    m_hasTarget = true;
+    updateTitle();
+    request();
+}
+
+void DiffView::setPatchApplyEnabled(bool enabled)
+{
+    if (m_patchApplyEnabled == enabled)
+        return;
+    m_patchApplyEnabled = enabled;
+    updateLineButtons();
+    updatePatchBar();
+    if (m_doc && m_text) // the hunk buttons come and go
+        m_text->viewport()->update();
+}
+
+// Reads the file here, not on the git thread: a patch file is read when it is opened
+// and when its tab is shown again, and it is cut at kMaxBytes like any diff.
+void DiffView::readPatchFile()
+{
+    QFile file(m_patchPath);
+    if (!file.open(QIODevice::ReadOnly)) {
+        showMessage(QStringLiteral("Cannot read %1: %2").arg(QFileInfo(m_patchPath).fileName(), file.errorString()));
+        updateTitle();
+        return;
+    }
+    QByteArray raw = file.read(DiffDocument::kMaxBytes + 1);
+    apply(GitResult<std::shared_ptr<const DiffDocument>>(DiffDocument::build(std::move(raw))));
+}
+
 void DiffView::reload()
 {
     if (m_hasTarget)
@@ -173,6 +258,10 @@ void DiffView::request()
     m_job.cancel();
     ++m_serial;
 
+    if (isPatchFile()) {
+        readPatchFile();
+        return;
+    }
     if (m_target.side == GitDiffSide::Untracked && m_target.path.endsWith(QLatin1Char('/'))) {
         showMessage(QStringLiteral("Untracked folder. Open it in the file tree to see its files."));
         return;
@@ -215,6 +304,12 @@ void DiffView::apply(GitResult<std::shared_ptr<const DiffDocument>> result)
     }
 
     std::shared_ptr<const DiffDocument> doc = std::move(result.value());
+    if (isPatchFile() && (doc->raw.isEmpty() || doc->parsed.files.empty())) {
+        showMessage(doc->raw.isEmpty() ? QStringLiteral("The patch file is empty")
+                                       : QStringLiteral("No diff found in this file. \"Edit as Text\" shows what is in it."));
+        updateTitle();
+        return;
+    }
     if (doc->raw.isEmpty()) {
         showMessage(m_target.side == GitDiffSide::Commit ? QStringLiteral("This commit changes no files")
                                                          : QStringLiteral("No changes"));
@@ -242,6 +337,38 @@ void DiffView::apply(GitResult<std::shared_ptr<const DiffDocument>> result)
     m_stack->setCurrentWidget(m_text);
     updateTitle();
     updateLineButtons();
+    updatePatchBar();
+}
+
+// The patch buttons: shown for patch files, and usable when there is a repository to
+// apply to and the file was read whole.
+void DiffView::updatePatchBar()
+{
+    m_patchBar->setVisible(isPatchFile());
+    if (!isPatchFile())
+        return;
+    const bool usable = m_patchApplyEnabled && m_doc && showsDiff() && !m_doc->truncated;
+    const QString why = !m_patchApplyEnabled ? QStringLiteral("Open a folder with a git repository to apply patches")
+                        : (m_doc && m_doc->truncated) ? QStringLiteral("This patch is too big to apply from here")
+                                                      : QString();
+    for (QPushButton *button : {m_patchCheck, m_patchApply, m_patchApplyStage, m_patchRevert}) {
+        button->setEnabled(usable);
+        if (!usable && !why.isEmpty())
+            button->setToolTip(why);
+    }
+    if (usable) {
+        m_patchCheck->setToolTip(QStringLiteral("See whether the patch applies, without changing anything"));
+        m_patchApply->setToolTip(QStringLiteral("Change the files in the working tree"));
+        m_patchApplyStage->setToolTip(QStringLiteral("Change the files and stage the change"));
+        m_patchRevert->setToolTip(QStringLiteral("Take the patch's change out of the files again"));
+    }
+}
+
+void DiffView::triggerTask(PatchTask task)
+{
+    if (!isPatchFile() || !m_doc || m_doc->truncated || !m_patchApplyEnabled)
+        return;
+    emit patchTaskRequested(task, m_doc->raw, QFileInfo(m_patchPath).fileName());
 }
 
 const DiffView::HunkRef *DiffView::hunkAtLine(size_t line) const
@@ -255,6 +382,11 @@ const DiffView::HunkRef *DiffView::hunkAtLine(size_t line) const
 // their hunks cannot be applied one by one.
 QStringList DiffView::actionsForHunks() const
 {
+    if (isPatchFile()) {
+        if (!m_doc || m_doc->truncated || !m_patchApplyEnabled)
+            return {};
+        return {QStringLiteral("Apply hunk"), QStringLiteral("Stage hunk")};
+    }
     if (!m_doc || m_doc->truncated || m_shownTarget.side == GitDiffSide::Untracked
         || m_shownTarget.side == GitDiffSide::Commit)
         return {};
@@ -274,7 +406,9 @@ void DiffView::triggerAction(size_t line, int index)
         return;
 
     PatchAction action = PatchAction::Stage;
-    if (m_shownTarget.side == GitDiffSide::Staged)
+    if (isPatchFile())
+        action = index == 0 ? PatchAction::Apply : PatchAction::Stage;
+    else if (m_shownTarget.side == GitDiffSide::Staged)
         action = PatchAction::Unstage;
     else if (index == 1)
         action = PatchAction::Discard;
@@ -317,12 +451,13 @@ void DiffView::updateLineButtons()
     if (!usable)
         return;
 
-    const bool staged = m_shownTarget.side == GitDiffSide::Staged;
+    const bool patch = isPatchFile();
+    const bool staged = !patch && m_shownTarget.side == GitDiffSide::Staged;
     const size_t count = selectedChangedLines().size();
     const QString noun = count == 1 ? QStringLiteral("line") : QStringLiteral("lines");
     const QString number = count ? QStringLiteral("%1 ").arg(count) : QString();
-    m_stageLines->setText(QStringLiteral("%1 %2%3").arg(staged ? "Unstage" : "Stage", number, noun));
-    m_discardLines->setText(QStringLiteral("Discard %1%2").arg(number, noun));
+    m_stageLines->setText(QStringLiteral("%1 %2%3").arg(patch ? "Apply" : staged ? "Unstage" : "Stage", number, noun));
+    m_discardLines->setText(QStringLiteral("%1 %2%3").arg(patch ? "Stage" : "Discard", number, noun));
     m_discardLines->setVisible(!staged);
     m_stageLines->setEnabled(count > 0);
     m_discardLines->setEnabled(count > 0);
@@ -346,10 +481,10 @@ void DiffView::triggerLineAction(PatchAction action)
     }
     if (!chosen)
         return;
-    // Stage works on the old side, Unstage and Discard on the new side.
+    // Stage and Apply work on the old side, Unstage and Discard on the new side.
     const std::string patch = diff::buildLinePatch(
         std::string_view(m_doc->raw.constData(), size_t(m_doc->raw.size())), *chosen, lines,
-        action != PatchAction::Stage);
+        action == PatchAction::Unstage || action == PatchAction::Discard);
     if (patch.empty()) {
         m_title->setToolTip(QStringLiteral("This file can only be taken whole: use the hunk button."));
         return;

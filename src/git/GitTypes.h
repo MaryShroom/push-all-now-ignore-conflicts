@@ -247,6 +247,13 @@ struct GitDiffTarget {
     bool operator==(const GitDiffTarget &) const = default;
 };
 
+// Where a whole patch goes.
+enum class GitPatchTarget {
+    Worktree, // the files only
+    Index,    // the index only (stage it without touching the files)
+    Both,     // files and index together (git apply --index)
+};
+
 enum class GitPatchDirection {
     Apply,   // stage the change
     Reverse, // unstage the change

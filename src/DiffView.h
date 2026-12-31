@@ -45,6 +45,14 @@ public:
         Stage,   // add the hunk to the index
         Unstage, // take the hunk out of the index
         Discard, // throw the hunk away from the working tree
+        Apply,   // put a hunk of a patch file into the working tree (patch files only)
+    };
+    // What the buttons above a patch file do with the whole patch.
+    enum class PatchTask {
+        Check,         // only say whether it applies
+        Apply,         // change the files
+        ApplyAndStage, // change the files and the index
+        Revert,        // take the patch's change out of the files again
     };
 
     explicit DiffView(QWidget *parent = nullptr);
@@ -55,6 +63,16 @@ public:
     // Asks git again for the current target and updates the view if it
     // changed. The scroll position stays.
     void reload();
+
+    // Shows a patch file (.patch or .diff) from disk instead of something git computes.
+    // Its hunks can be applied one by one, and the buttons above it apply all of it. A
+    // newer call replaces the previous one; reload() reads the file again.
+    void showPatchFile(const QString &path);
+    bool isPatchFile() const { return !m_patchPath.isEmpty(); }
+    const QString &patchPath() const { return m_patchPath; }
+    // Patches go through git in the opened repository. With no repository the apply
+    // buttons are off and say why.
+    void setPatchApplyEnabled(bool enabled);
 
     bool hasTarget() const { return m_hasTarget; }
     const GitDiffTarget &target() const { return m_target; }
@@ -73,6 +91,10 @@ signals:
     // The user clicked a hunk's button. `patch` applies with `git apply`.
     // `what` says how much it covers, for messages: "hunk", "1 line", "3 lines".
     void patchRequested(DiffView::PatchAction action, const QByteArray &patch, const QString &what);
+    // A button above a patch file: do `task` with the whole patch.
+    void patchTaskRequested(DiffView::PatchTask task, const QByteArray &patch, const QString &name);
+    // "Edit as Text" on a patch file.
+    void editAsTextRequested(const QString &path);
 
 private:
     struct HunkRef {
@@ -87,6 +109,9 @@ private:
     void triggerLineAction(PatchAction action);
     void updateLineButtons();
     void request();
+    void readPatchFile();
+    void updatePatchBar();
+    void triggerTask(PatchTask task);
     void apply(GitResult<std::shared_ptr<const DiffDocument>> result);
     void showMessage(const QString &text);
     void updateTitle();
@@ -103,6 +128,14 @@ private:
 
     QLabel *m_title = nullptr;
     QLabel *m_message = nullptr;
+    QString m_patchPath; // set when this view shows a patch file
+    bool m_patchApplyEnabled = true;
+    QWidget *m_patchBar = nullptr;
+    QPushButton *m_patchCheck = nullptr;
+    QPushButton *m_patchApply = nullptr;
+    QPushButton *m_patchApplyStage = nullptr;
+    QPushButton *m_patchRevert = nullptr;
+    QPushButton *m_patchEdit = nullptr;
     QWidget *m_lineBar = nullptr;
     QPushButton *m_stageLines = nullptr;   // "Stage lines" / "Unstage lines"
     QPushButton *m_discardLines = nullptr;

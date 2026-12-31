@@ -47,7 +47,10 @@ public:
     void openFileInRepo(const QString &path);
     // Reopens the folder and the tabs that were open when PANIC last closed.
     void restoreSession();
+    // A .patch or .diff file opens in the patch viewer; everything else in the editor.
     void openFile(const QString &path);
+    // Always the editor, whatever the file is (what "Edit as Text" on a patch uses).
+    void openTextFile(const QString &path);
 
 protected:
     void closeEvent(QCloseEvent *event) override;
@@ -71,8 +74,13 @@ private:
     // Runs a git change on the worker thread, then refreshes the status.
     // `failure` starts the message shown if git refuses.
     void runGit(const QString &failure,
-                std::function<GitResult<GitOutput>(GitBackend &, std::stop_token)> work);
+                std::function<GitResult<GitOutput>(GitBackend &, std::stop_token)> work, std::function<void()> onSuccess = {});
     void applyPatchFromDiff(int action, const QByteArray &patch, const QString &what);
+    void showPatchFile(const QString &path);
+    void applyPatchTask(int task, const QByteArray &patch, const QString &name);
+    void updatePatchViews();
+    void closePatchTab(int index);
+    void reloadAfterPatch(const QByteArray &patch);
     struct NewIdentity {
         QString name;
         QString email;
@@ -183,6 +191,7 @@ private:
     bool m_historyStale = false;
     CommitPanel *m_commitPanel = nullptr;
     QHash<QString, QPointer<ConflictView>> m_conflictViews; // by path, one tab each
+    QHash<QString, QPointer<DiffView>> m_patchViews; // patch file -> its tab
     DiffView *m_diffView = nullptr; // one tab, reused for whichever file is picked
     RepoSession *m_session = nullptr;
     GitStatus m_lastStatus;

@@ -7,6 +7,8 @@
 #include "SessionState.h"
 #include "TerminalPanel.h"
 #include "TerminalView.h"
+#include "DiffView.h"
+#include "TestRepo.h"
 
 #include <QAction>
 #include <QApplication>
@@ -15,7 +17,9 @@
 #include <QFile>
 #include <QMenu>
 #include <QMenuBar>
+#include <QMessageBox>
 #include <QPointer>
+#include <QPushButton>
 #include <QSettings>
 #include <QStatusBar>
 #include <QTabBar>
@@ -52,6 +56,35 @@ QAction *actionNamed(QMenu *menu, const char *name)
     return menu->findChild<QAction *>(name);
 }
 
+QByteArray sixtyLines(bool changed)
+{
+    QByteArray text;
+    for (int i = 0; i < 60; ++i)
+        text += (changed && (i == 5 || i == 50) ? "CHANGED " : "line ") + QByteArray::number(i) + "\n";
+    return text;
+}
+
+// A repository whose a.txt is unchanged, and the patch that changes it in two places,
+// as a file outside the repository.
+struct PatchRepo {
+    TestRepo repo;
+    QTemporaryDir dir;
+    QString patchPath;
+    QByteArray patch;
+    PatchRepo()
+    {
+        repo.write("a.txt", sixtyLines(false));
+        repo.commitAll("c");
+        repo.write("a.txt", sixtyLines(true));
+        patch = repo.git({"diff"});
+        repo.git({"checkout", "--", "."});
+        patchPath = QFileInfo(dir.path()).canonicalFilePath() + "/fix.patch";
+        QFile f(patchPath);
+        if (f.open(QIODevice::WriteOnly))
+            f.write(patch);
+    }
+};
+
 } // namespace
 
 class tst_MainWindow : public QObject
@@ -84,6 +117,7 @@ private slots:
     {
         QVERIFY(m_config.isValid());
         QVERIFY(m_folder.isValid());
+        TestRepo::setUpEnvironment();
         qputenv("XDG_CONFIG_HOME", m_config.path().toUtf8());
         qputenv("XDG_DATA_HOME", m_config.path().toUtf8());
         m_a = QFileInfo(m_folder.path()).canonicalFilePath() + "/a.txt";
@@ -460,6 +494,249 @@ private slots:
         auto *search = w.window.findChild<FindInFilesPanel *>();
         emit search->filesReplaced({m_a, "/no/such/file"});
         QCOMPARE(w.tabs()->count(), 0);
+    }
+
+    // ---- patch files
+    static DiffView *patchViewIn(Win &w)
+    {
+        for (int i = 0; i < w.tabs()->count(); ++i) {
+            if (auto *view = qobject_cast<DiffView *>(w.tabs()->widget(i)); view && view->isPatchFile())
+                return view;
+        }
+        return nullptr;
+    }
+    static QPushButton *patchButton(DiffView *view, const char *name) { return view->findChild<QPushButton *>(name); }
+
+    void patchFilesOpenInTheViewerNotTheEditor()
+    {
+        PatchRepo fx;
+        Win w;
+        w.window.show();
+        w.window.openFile(fx.patchPath);
+        QCOMPARE(w.tabs()->count(), 1);
+        DiffView *view = patchViewIn(w);
+        QVERIFY(view);
+        QVERIFY(view->showsDiff());
+        QCOMPARE(w.tabs()->tabText(0), QString("Patch: fix.patch"));
+        QCOMPARE(w.tabs()->currentWidget(), view);
+        QVERIFY(!w.editor(0));
+        // the same file again is the same tab
+        w.window.openFile(fx.patchPath);
+        QCOMPARE(w.tabs()->count(), 1);
+        // .diff, in any case, is a patch too
+        const QString other = QFileInfo(fx.patchPath).path() + "/other.DIFF";
+        QVERIFY(writeFile(other, fx.patch));
+        w.window.openFile(other);
+        QCOMPARE(w.tabs()->count(), 2);
+        QVERIFY(qobject_cast<DiffView *>(w.tabs()->currentWidget()));
+    }
+    void aPatchCanStillBeOpenedAsText()
+    {
+        PatchRepo fx;
+        Win w;
+        w.window.show();
+        w.window.openTextFile(fx.patchPath);
+        QCOMPARE(w.tabs()->count(), 1);
+        QVERIFY(w.editor(0));
+        QVERIFY(w.editor(0)->text().startsWith("diff --git"));
+        w.window.openFile(fx.patchPath); // and the viewer is a second tab on the same file
+        QCOMPARE(w.tabs()->count(), 2);
+        QVERIFY(patchViewIn(w));
+    }
+    void editAsTextOpensTheEditor()
+    {
+        PatchRepo fx;
+        Win w;
+        w.window.show();
+        w.window.openFile(fx.patchPath);
+        patchButton(patchViewIn(w), "patchEdit")->click();
+        QCOMPARE(w.tabs()->count(), 2);
+        Editor *editor = Editor::fromWidget(w.tabs()->currentWidget());
+        QVERIFY(editor);
+        QVERIFY(editor->text().contains("CHANGED 50"));
+    }
+    void closingThePatchTabClosesTheViewer()
+    {
+        PatchRepo fx;
+        Win w;
+        w.window.show();
+        w.window.openFile(fx.patchPath);
+        QPointer<DiffView> view = patchViewIn(w);
+        w.tabs()->tabBar()->tabCloseRequested(0);
+        QCOMPARE(w.tabs()->count(), 0);
+        QVERIFY(view.isNull());
+        w.window.openFile(fx.patchPath); // and it can be opened again
+        QCOMPARE(w.tabs()->count(), 1);
+        QVERIFY(patchViewIn(w)->showsDiff());
+    }
+    void aChangedPatchFileIsReadWhenItsTabIsShownAgain()
+    {
+        PatchRepo fx;
+        Win w;
+        w.window.show();
+        w.window.openFile(fx.patchPath);
+        w.window.openFile(fx.repo.file("a.txt")); // another tab on top
+        DiffView *view = patchViewIn(w);
+        QVERIFY(view);
+        QVERIFY(writeFile(fx.patchPath, "no longer a diff\n"));
+        w.tabs()->setCurrentWidget(view);
+        QVERIFY(!view->showsDiff());
+        QVERIFY(view->messageText().contains("No diff"));
+    }
+    void patchButtonsNeedAnOpenedFolder()
+    {
+        PatchRepo fx;
+        Win w;
+        w.window.show();
+        w.window.openFile(fx.patchPath);
+        DiffView *view = patchViewIn(w);
+        QVERIFY(!patchButton(view, "patchApply")->isEnabled());
+        w.window.openFolder(fx.repo.path());
+        QVERIFY(patchButton(view, "patchApply")->isEnabled());
+        QVERIFY(patchButton(view, "patchCheck")->isEnabled());
+    }
+    void applyingARealPatchChangesTheFilesAndReloadsTheirTabs()
+    {
+        PatchRepo fx;
+        Win w;
+        w.window.show();
+        w.window.openFolder(fx.repo.path());
+        w.window.openFile(fx.repo.file("a.txt"));
+        Editor *editor = w.editor(0);
+        QVERIFY(editor && !editor->text().contains("CHANGED"));
+        w.window.openFile(fx.patchPath);
+        DiffView *view = patchViewIn(w);
+
+        patchButton(view, "patchCheck")->click();
+        QTRY_VERIFY2(w.window.statusBar()->currentMessage().contains("applies cleanly"),
+                     qPrintable(w.window.statusBar()->currentMessage()));
+        QCOMPARE(fx.repo.read("a.txt"), sixtyLines(false)); // a check changes nothing
+
+        patchButton(view, "patchApply")->click();
+        QTRY_COMPARE(fx.repo.read("a.txt"), sixtyLines(true));
+        QTRY_VERIFY(w.window.statusBar()->currentMessage().contains("Applied fix.patch"));
+        QTRY_VERIFY(editor->text().contains("CHANGED 50")); // the open tab shows it
+        QVERIFY(!editor->isModified());
+        QVERIFY(fx.repo.git({"diff", "--cached"}).isEmpty()); // not staged
+
+        patchButton(view, "patchRevert")->click();
+        QTRY_COMPARE(fx.repo.read("a.txt"), sixtyLines(false));
+        QTRY_VERIFY(!editor->text().contains("CHANGED"));
+        QVERIFY(w.window.statusBar()->currentMessage().contains("Reverted"));
+
+        patchButton(view, "patchApplyStage")->click();
+        QTRY_COMPARE(fx.repo.read("a.txt"), sixtyLines(true));
+        QTRY_VERIFY(!fx.repo.git({"diff", "--cached"}).isEmpty()); // staged as well
+        QVERIFY(fx.repo.git({"diff"}).isEmpty());
+    }
+    void aPatchThatDoesNotFitSaysWhichFileAndChangesNothing()
+    {
+        PatchRepo fx;
+        fx.repo.write("a.txt", "something else entirely\n");
+        Win w;
+        w.window.show();
+        w.window.openFolder(fx.repo.path());
+        w.window.openFile(fx.patchPath);
+        patchButton(patchViewIn(w), "patchApply")->click();
+        QMessageBox *box = nullptr;
+        QTRY_VERIFY((box = w.window.findChild<QMessageBox *>("patchErrorBox")) != nullptr);
+        QVERIFY(box->text().contains("apply fix.patch"));
+        QVERIFY2(box->detailedText().contains("a.txt"), qPrintable(box->detailedText()));
+        QCOMPARE(fx.repo.read("a.txt"), QByteArray("something else entirely\n"));
+        box->close();
+        patchButton(patchViewIn(w), "patchCheck")->click();
+        QTRY_VERIFY(w.window.findChild<QMessageBox *>("patchErrorBox") != nullptr);
+        w.window.findChild<QMessageBox *>("patchErrorBox")->close();
+    }
+    void aSingleHunkOfAPatchCanBeApplied()
+    {
+        PatchRepo fx;
+        Win w;
+        w.window.resize(1000, 600);
+        w.window.show();
+        w.window.openFolder(fx.repo.path());
+        w.window.openFile(fx.repo.file("a.txt"));
+        Editor *editor = w.editor(0);
+        QVERIFY(editor);
+        w.window.openFile(fx.patchPath);
+        DiffView *view = patchViewIn(w);
+        QVERIFY(view->showsDiff());
+        // the second "@@" line
+        const Rope &rope = view->textView()->rope();
+        QList<size_t> hunks;
+        for (size_t l = 0; l < rope.lineCount(); ++l) {
+            if (rope.lineEnd(l) - rope.lineStart(l) >= 2 && rope.substr(rope.lineStart(l), 2) == "@@")
+                hunks << l;
+        }
+        QCOMPARE(hunks.size(), 2);
+        view->textView()->grab();
+        const QRect apply = view->textView()->actionRect(hunks[1], 0);
+        QVERIFY(apply.isValid());
+        QTest::mouseClick(view->textView()->viewport(), Qt::LeftButton, {}, apply.center());
+        QTRY_VERIFY(fx.repo.read("a.txt").contains("CHANGED 50"));
+        QVERIFY(!fx.repo.read("a.txt").contains("CHANGED 5\n"));
+        QTRY_VERIFY(editor->text().contains("CHANGED 50")); // the tab that has the file open follows
+        const QRect stage = view->textView()->actionRect(hunks[0], 1);
+        QTest::mouseClick(view->textView()->viewport(), Qt::LeftButton, {}, stage.center());
+        QTRY_VERIFY(fx.repo.git({"diff", "--cached"}).contains("+CHANGED 5\n"));
+        QVERIFY(!fx.repo.read("a.txt").contains("CHANGED 5\n")); // staged, not in the file
+    }
+    void aMatchInsideAPatchFileOpensAsText()
+    {
+        PatchRepo fx;
+        Win w;
+        w.window.show();
+        w.window.openFolder(QFileInfo(fx.patchPath).path());
+        auto *search = w.window.findChild<FindInFilesPanel *>();
+        Editor::FindOptions options;
+        emit search->openRequested(fx.patchPath, 8, 0, "CHANGED", options);
+        QCOMPARE(w.tabs()->count(), 1);
+        QVERIFY(w.editor(0)); // an editor, so the line number means something
+        QVERIFY(!patchViewIn(w));
+    }
+    void aPatchOpenedAsTextComesBackAsText()
+    {
+        PatchRepo fx;
+        {
+            Win w;
+            w.window.show();
+            w.window.openFolder(fx.repo.path());
+            w.window.openTextFile(fx.patchPath);
+            w.window.close();
+        }
+        Win again;
+        again.window.show();
+        again.window.restoreSession();
+        QCOMPARE(again.tabs()->count(), 1);
+        QVERIFY(again.editor(0));
+        QVERIFY(!patchViewIn(again));
+    }
+    void aTerminalLinkToALineInAPatchOpensAsText()
+    {
+        PatchRepo fx;
+        Win w;
+        w.window.show();
+        w.action("newTerminalAction")->trigger();
+        emit w.panel()->fileRequested(fx.patchPath, 3, 0);
+        QCOMPARE(w.tabs()->count(), 1);
+        QVERIFY(w.editor(0));
+        QCOMPARE(w.editor(0)->cursorPosition().line, 3);
+    }
+    void patchViewerTabsAreNotInTheSavedSession()
+    {
+        PatchRepo fx;
+        {
+            Win w;
+            w.window.show();
+            w.window.openFolder(fx.repo.path());
+            w.window.openFile(fx.repo.file("a.txt"));
+            w.window.openFile(fx.patchPath);
+            QCOMPARE(w.tabs()->count(), 2);
+            w.window.close();
+        }
+        QSettings settings("PANIC", "panic");
+        const session::State state = session::load(settings);
+        QCOMPARE(state.files, QStringList{fx.repo.file("a.txt")});
     }
 
     // ---- session and folder

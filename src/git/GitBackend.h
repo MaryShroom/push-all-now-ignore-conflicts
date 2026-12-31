@@ -74,6 +74,13 @@ public:
                                                  GitPatchDirection direction,
                                                  std::stop_token stop = {}) = 0;
 
+    // Applies a whole patch (what `git apply` reads, so also the diff part of a mail
+    // made by format-patch). With `checkOnly` nothing is changed: it only says whether
+    // the patch would apply. Reverse takes the patch's change out again.
+    virtual GitResult<GitOutput> applyPatch(const QByteArray &patch, GitPatchTarget target,
+                                            GitPatchDirection direction, bool checkOnly,
+                                            std::stop_token stop = {}) = 0;
+
     // The full message of the latest commit, without trailing blank lines.
     // Fails on a branch with no commits.
     virtual GitResult<QString> lastCommitMessage(std::stop_token stop = {}) = 0;

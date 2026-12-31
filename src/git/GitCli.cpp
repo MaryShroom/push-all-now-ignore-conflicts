@@ -720,6 +720,27 @@ GitResult<GitOutput> GitCli::applyToIndex(const QByteArray &patch, GitPatchDirec
     return execForOutput(args, &patch, stop);
 }
 
+GitResult<GitOutput> GitCli::applyPatch(const QByteArray &patch, GitPatchTarget target, GitPatchDirection direction,
+                                        bool checkOnly, std::stop_token stop)
+{
+    QStringList args = {QStringLiteral("apply"), QStringLiteral("--whitespace=nowarn")};
+    if (checkOnly)
+        args << QStringLiteral("--check");
+    if (target == GitPatchTarget::Index)
+        args << QStringLiteral("--cached");
+    else if (target == GitPatchTarget::Both) {
+        // `apply --index` refuses files whose index entry has no stat data, which is what an
+        // earlier `apply --cached` (staging a hunk) leaves behind. Refreshing fixes that. It
+        // exits non-zero when a file is modified, which is not an error here.
+        (void)exec({QStringLiteral("update-index"), QStringLiteral("-q"), QStringLiteral("--refresh")}, false, nullptr, stop);
+        args << QStringLiteral("--index");
+    }
+    if (direction == GitPatchDirection::Reverse)
+        args << QStringLiteral("--reverse");
+    args << QStringLiteral("-");
+    return execForOutput(args, &patch, stop);
+}
+
 GitResult<QString> GitCli::lastCommitMessage(std::stop_token stop)
 {
     GitResult<Raw> result = exec({QStringLiteral("log"), QStringLiteral("-1"),

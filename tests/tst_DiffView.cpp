@@ -4,15 +4,45 @@
 #include "TestRepo.h"
 
 #include <QPushButton>
+#include <QTemporaryDir>
 #include <QScrollBar>
 #include <QSignalSpy>
 #include <QtTest>
 
 namespace {
 std::unique_ptr<GitBackend> cli(const QString &dir) { return std::make_unique<GitCli>(dir); }
+QByteArray sixtyLines(bool changed)
+{
+    QByteArray text;
+    for (int i = 0; i < 60; ++i)
+        text += (changed && (i == 5 || i == 50) ? "CHANGED " : "line ") + QByteArray::number(i) + "\n";
+    return text;
+}
+
+// A repository with a.txt changed in two places, and that change as a patch file
+// next to it (outside the work tree, as a downloaded patch would be).
+struct PatchFixture {
+    TestRepo repo;
+    QTemporaryDir dir;
+    QString patchPath;
+    QByteArray patch;
+    PatchFixture()
+    {
+        repo.write("a.txt", sixtyLines(false));
+        repo.commitAll("c");
+        repo.write("a.txt", sixtyLines(true));
+        patch = repo.git({"diff"});
+        repo.git({"checkout", "--", "."});
+        patchPath = dir.path() + "/fix.patch";
+        QFile f(patchPath);
+        if (f.open(QIODevice::WriteOnly))
+            f.write(patch);
+    }
+};
 } // namespace
 
 Q_DECLARE_METATYPE(DiffView::PatchAction)
+Q_DECLARE_METATYPE(DiffView::PatchTask)
 
 class tst_DiffView : public QObject
 {
@@ -23,6 +53,7 @@ private slots:
     {
         TestRepo::setUpEnvironment();
         qRegisterMetaType<DiffView::PatchAction>();
+        qRegisterMetaType<DiffView::PatchTask>();
     }
 
     // Line numbers of the "@@" lines in the view.
@@ -265,6 +296,272 @@ private slots:
                           view.textView()->actionRect(hunks[0], 0).center());
         QCOMPARE(spy.count(), 1);
         QVERIFY(spy.at(0).at(0).value<DiffView::PatchAction>() == DiffView::PatchAction::Unstage);
+    }
+
+    // ---- patch files
+    void aPatchFileIsShownLikeADiff()
+    {
+        PatchFixture fx;
+        QVERIFY(!fx.patch.isEmpty());
+        DiffView view;
+        view.resize(700, 400);
+        view.show();
+        view.showPatchFile(fx.patchPath);
+        QVERIFY(view.isPatchFile());
+        QVERIFY(view.showsDiff());
+        QVERIFY(view.titleText().contains("fix.patch"));
+        QVERIFY(view.titleText().contains("Patch"));
+        QVERIFY(view.titleText().contains("1 file"));
+        QVERIFY(view.titleText().contains("+2"));
+        QCOMPARE(QString::fromStdString(view.textView()->rope().toString()).toUtf8(), fx.patch);
+        QCOMPARE(hunkLines(view).size(), 2);
+        // the buttons above it
+        for (const char *name : {"patchCheck", "patchApply", "patchApplyStage", "patchRevert", "patchEdit"}) {
+            auto *button = view.findChild<QPushButton *>(name);
+            QVERIFY2(button, name);
+            QVERIFY2(button->isVisible(), name);
+            QVERIFY2(button->isEnabled(), name);
+        }
+        QCOMPARE(view.styleForLine(hunkLines(view)[0]).actions, QStringList({"Apply hunk", "Stage hunk"}));
+    }
+    void patchButtonsSendTheWholePatch()
+    {
+        PatchFixture fx;
+        DiffView view;
+        view.show();
+        view.showPatchFile(fx.patchPath);
+        QSignalSpy spy(&view, &DiffView::patchTaskRequested);
+        const std::pair<const char *, DiffView::PatchTask> buttons[] = {
+            {"patchCheck", DiffView::PatchTask::Check},
+            {"patchApply", DiffView::PatchTask::Apply},
+            {"patchApplyStage", DiffView::PatchTask::ApplyAndStage},
+            {"patchRevert", DiffView::PatchTask::Revert},
+        };
+        int n = 0;
+        for (const auto &[name, task] : buttons) {
+            view.findChild<QPushButton *>(name)->click();
+            QCOMPARE(spy.count(), ++n);
+            QVERIFY(spy.last().at(0).value<DiffView::PatchTask>() == task);
+            QCOMPARE(spy.last().at(1).toByteArray(), fx.patch);
+            QCOMPARE(spy.last().at(2).toString(), QString("fix.patch"));
+        }
+        QSignalSpy edit(&view, &DiffView::editAsTextRequested);
+        view.findChild<QPushButton *>("patchEdit")->click();
+        QCOMPARE(edit.count(), 1);
+        QCOMPARE(edit.first().first().toString(), fx.patchPath);
+    }
+    void patchHunkButtonsApplyOrStageJustThatHunk()
+    {
+        PatchFixture fx;
+        DiffView view;
+        view.resize(700, 400);
+        view.show();
+        view.showPatchFile(fx.patchPath);
+        const QList<size_t> hunks = hunkLines(view);
+        QSignalSpy spy(&view, &DiffView::patchRequested);
+        view.textView()->grab();
+        QTest::mouseClick(view.textView()->viewport(), Qt::LeftButton, {}, view.textView()->actionRect(hunks[1], 0).center());
+        QCOMPARE(spy.count(), 1);
+        QVERIFY(spy.at(0).at(0).value<DiffView::PatchAction>() == DiffView::PatchAction::Apply);
+        const QByteArray second = spy.at(0).at(1).toByteArray();
+        QVERIFY(second.contains("+CHANGED 50"));
+        QVERIFY(!second.contains("CHANGED 5\n"));
+        QTest::mouseClick(view.textView()->viewport(), Qt::LeftButton, {}, view.textView()->actionRect(hunks[0], 1).center());
+        QCOMPARE(spy.count(), 2);
+        QVERIFY(spy.at(1).at(0).value<DiffView::PatchAction>() == DiffView::PatchAction::Stage);
+        QVERIFY(spy.at(1).at(1).toByteArray().contains("+CHANGED 5\n"));
+        // and what they send really applies, to the files and to the index
+        GitCli git(fx.repo.path());
+        QVERIFY(git.applyToWorktree(spy.at(0).at(1).toByteArray(), GitPatchDirection::Apply));
+        QVERIFY(git.applyToIndex(spy.at(1).at(1).toByteArray(), GitPatchDirection::Apply));
+        QVERIFY(fx.repo.read("a.txt").contains("CHANGED 50"));
+        QVERIFY(!fx.repo.read("a.txt").contains("CHANGED 5\n"));
+        QVERIFY(git.diff({}, GitDiffSide::Staged).value().contains("+CHANGED 5\n"));
+    }
+    void patchLineButtonsFollowTheSelection()
+    {
+        PatchFixture fx;
+        DiffView view;
+        view.resize(700, 400);
+        view.show();
+        view.showPatchFile(fx.patchPath);
+        QPushButton *apply = buttonWith(view, "Apply lines");
+        QVERIFY(apply);
+        QVERIFY(!apply->isEnabled());
+        const size_t added = lineWith(view, "+CHANGED 5");
+        const size_t removed = lineWith(view, "-line 5");
+        QVERIFY(added != SIZE_MAX && removed != SIZE_MAX);
+        selectLines(view, removed, added);
+        QTRY_COMPARE(apply->text(), QString("Apply 2 lines"));
+        QPushButton *stage = buttonWith(view, "Stage 2");
+        QVERIFY(stage);
+        QSignalSpy spy(&view, &DiffView::patchRequested);
+        apply->click();
+        QCOMPARE(spy.count(), 1);
+        QVERIFY(spy.at(0).at(0).value<DiffView::PatchAction>() == DiffView::PatchAction::Apply);
+        QVERIFY(spy.at(0).at(1).toByteArray().contains("+CHANGED 5\n"));
+        QVERIFY(!spy.at(0).at(1).toByteArray().contains("CHANGED 50"));
+        QVERIFY(spy.at(0).at(2).toString() == "2 lines");
+        stage->click();
+        QCOMPARE(spy.count(), 2);
+        QVERIFY(spy.at(1).at(0).value<DiffView::PatchAction>() == DiffView::PatchAction::Stage);
+        GitCli git(fx.repo.path()); // only the chosen lines apply, to the files
+        QVERIFY(git.applyToWorktree(spy.at(0).at(1).toByteArray(), GitPatchDirection::Apply));
+        QVERIFY(fx.repo.read("a.txt").contains("CHANGED 5\n"));
+        QVERIFY(!fx.repo.read("a.txt").contains("CHANGED 50"));
+    }
+    void applyingOnlyTheAddedLineKeepsTheOldOne()
+    {
+        PatchFixture fx;
+        DiffView view;
+        view.resize(700, 400);
+        view.show();
+        view.showPatchFile(fx.patchPath);
+        selectLines(view, lineWith(view, "+CHANGED 5"), lineWith(view, "+CHANGED 5"));
+        QPushButton *apply = buttonWith(view, "Apply 1 line");
+        QTRY_VERIFY(apply);
+        QSignalSpy spy(&view, &DiffView::patchRequested);
+        apply->click();
+        QCOMPARE(spy.count(), 1);
+        // the removed line was not chosen, so it stays where it is: apply must not fail on it
+        GitCli git(fx.repo.path());
+        const auto result = git.applyToWorktree(spy.at(0).at(1).toByteArray(), GitPatchDirection::Apply);
+        QVERIFY2(result, result ? "" : qPrintable(result.error().message));
+        const QByteArray text = fx.repo.read("a.txt");
+        QVERIFY(text.contains("line 5\n"));
+        QVERIFY(text.contains("CHANGED 5\n"));
+        QVERIFY(!text.contains("CHANGED 50"));
+    }
+    void patchButtonsAreOffWithoutARepository()
+    {
+        PatchFixture fx;
+        DiffView view;
+        view.resize(700, 400);
+        view.show();
+        view.setPatchApplyEnabled(false);
+        view.showPatchFile(fx.patchPath);
+        QVERIFY(view.showsDiff()); // still readable
+        for (const char *name : {"patchCheck", "patchApply", "patchApplyStage", "patchRevert"}) {
+            QVERIFY2(!view.findChild<QPushButton *>(name)->isEnabled(), name);
+            QVERIFY2(view.findChild<QPushButton *>(name)->toolTip().contains("repository"), name);
+        }
+        QVERIFY(view.findChild<QPushButton *>("patchEdit")->isEnabled()); // text is always there
+        QVERIFY(view.styleForLine(hunkLines(view)[0]).actions.isEmpty());
+        QVERIFY(!buttonWith(view, "Apply lines"));
+        QSignalSpy spy(&view, &DiffView::patchTaskRequested);
+        view.findChild<QPushButton *>("patchApply")->click();
+        QCOMPARE(spy.count(), 0);
+        view.setPatchApplyEnabled(true); // a folder was opened
+        QVERIFY(view.findChild<QPushButton *>("patchApply")->isEnabled());
+        QCOMPARE(view.styleForLine(hunkLines(view)[0]).actions.size(), 2);
+    }
+    void patchFilesThatAreNotPatchesSaySo()
+    {
+        QTemporaryDir dir;
+        auto write = [&](const char *name, const QByteArray &content) {
+            QFile f(dir.path() + "/" + name);
+            if (f.open(QIODevice::WriteOnly))
+                f.write(content);
+            return dir.path() + "/" + name;
+        };
+        DiffView view;
+        view.show();
+        view.showPatchFile(write("notes.patch", "just some notes\nabout a change\n"));
+        QVERIFY(!view.showsDiff());
+        QVERIFY2(view.messageText().contains("No diff"), qPrintable(view.messageText()));
+        QVERIFY(view.findChild<QPushButton *>("patchEdit")->isVisible());
+        QVERIFY(!view.findChild<QPushButton *>("patchApply")->isEnabled());
+
+        view.showPatchFile(write("empty.diff", ""));
+        QVERIFY(view.messageText().contains("empty"));
+
+        view.showPatchFile(dir.path() + "/missing.patch");
+        QVERIFY2(view.messageText().contains("Cannot read"), qPrintable(view.messageText()));
+    }
+    void aHugePatchIsCutAndCannotBeApplied()
+    {
+        QTemporaryDir dir;
+        QFile f(dir.path() + "/huge.patch");
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,1000000 +1,1000000 @@\n");
+        const QByteArray line(63, 'x');
+        const QByteArray block = (" " + line + "\n").repeated(1024);
+        for (qint64 written = 0; written < DiffDocument::kMaxBytes + 1024 * 1024; written += block.size())
+            f.write(block);
+        f.close();
+        DiffView view;
+        view.resize(700, 400);
+        view.show();
+        view.showPatchFile(f.fileName());
+        QVERIFY(view.showsDiff());
+        QVERIFY(view.titleText().contains("cut"));
+        for (const char *name : {"patchCheck", "patchApply", "patchApplyStage", "patchRevert"}) {
+            QVERIFY2(!view.findChild<QPushButton *>(name)->isEnabled(), name);
+            QVERIFY2(view.findChild<QPushButton *>(name)->toolTip().contains("too big"), name);
+        }
+        QVERIFY(view.styleForLine(hunkLines(view)[0]).actions.isEmpty());
+        QVERIFY(view.findChild<QPushButton *>("patchEdit")->isEnabled());
+    }
+    void aMailedPatchKeepsItsHeaderAndStillParses()
+    {
+        TestRepo repo;
+        repo.write("a.txt", "one\ntwo\n");
+        repo.commitAll("first");
+        repo.write("a.txt", "one\nTWO\n");
+        repo.commitAll("Shout two");
+        const QByteArray mail = repo.git({"format-patch", "-1", "--stdout"});
+        QVERIFY(mail.startsWith("From "));
+        QTemporaryDir dir;
+        QFile f(dir.path() + "/0001.patch");
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(mail);
+        f.close();
+        DiffView view;
+        view.show();
+        view.showPatchFile(f.fileName());
+        QVERIFY(view.showsDiff());
+        QVERIFY(QString::fromStdString(view.textView()->rope().toString()).contains("Subject: [PATCH] Shout two"));
+        QCOMPARE(hunkLines(view).size(), 1);
+        QVERIFY(view.titleText().contains("1 file"));
+    }
+    void aChangedPatchFileIsReadAgain()
+    {
+        PatchFixture fx;
+        DiffView view;
+        view.show();
+        view.showPatchFile(fx.patchPath);
+        QVERIFY(view.titleText().contains("+2"));
+        {
+            QFile f(fx.patchPath);
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            // truncated: the file is empty now
+        }
+        view.reload();
+        QVERIFY(!view.showsDiff()); // now empty
+        QVERIFY(view.messageText().contains("empty"));
+        {
+            QFile f(fx.patchPath);
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            f.write(fx.patch);
+        }
+        view.reload();
+        QVERIFY(view.showsDiff());
+        QCOMPARE(QString::fromStdString(view.textView()->rope().toString()).toUtf8(), fx.patch);
+    }
+    void gitDiffViewsHaveNoPatchButtons()
+    {
+        TestRepo repo;
+        repo.write("a.txt", "one\n");
+        repo.commitAll("c");
+        repo.write("a.txt", "two\n");
+        GitJobRunner runner(cli(repo.path()));
+        DiffView view;
+        view.show();
+        view.load(&runner, {"a.txt", {}, GitDiffSide::Unstaged, {}});
+        QTRY_VERIFY(view.showsDiff());
+        QVERIFY(!view.isPatchFile());
+        QVERIFY(!view.findChild<QPushButton *>("patchApply")->isVisible());
+        QVERIFY(view.styleForLine(lineWith(view, "@@ -1 +1 @@")).actions.contains("Stage hunk"));
     }
 
     static QPushButton *buttonWith(DiffView &view, const QString &startsWith)

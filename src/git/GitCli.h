@@ -32,6 +32,8 @@ public:
     GitResult<GitOutput> discard(const QStringList &paths, std::stop_token stop = {}) override;
     GitResult<GitOutput> applyToIndex(const QByteArray &patch, GitPatchDirection direction,
                                       std::stop_token stop = {}) override;
+    GitResult<GitOutput> applyPatch(const QByteArray &patch, GitPatchTarget target, GitPatchDirection direction,
+                                    bool checkOnly, std::stop_token stop = {}) override;
     GitResult<GitOutput> removeUntracked(const QStringList &paths,
                                          std::stop_token stop = {}) override;
     GitResult<GitOutput> applyToWorktree(const QByteArray &patch, GitPatchDirection direction,
