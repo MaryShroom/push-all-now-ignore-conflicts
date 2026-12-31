@@ -81,6 +81,7 @@ TerminalView::TerminalView(QWidget *parent) : QAbstractScrollArea(parent), m_scr
     applyFont();
 
     m_screen.onTitleChanged = [this] { emit titleChanged(title()); };
+    m_screen.onClipboard = [this](const std::string &targets, std::string &&text) { setClipboardFromProgram(targets, text); };
     m_screen.onReply = [this](const std::string &reply) {
         if (m_pty)
             m_pty->write(QByteArray::fromStdString(reply));
@@ -1013,6 +1014,12 @@ void TerminalView::contextMenuEvent(QContextMenuEvent *event)
     blinkAction->setCheckable(true);
     blinkAction->setChecked(m_blink);
     connect(blinkAction, &QAction::toggled, this, &TerminalView::setCursorBlink);
+    QAction *clipboardAction = menu.addAction("Allow Programs to Set Clipboard");
+    clipboardAction->setObjectName("clipboardAction");
+    clipboardAction->setToolTip("Let programs in the terminal copy text (OSC 52). They can never read the clipboard.");
+    clipboardAction->setCheckable(true);
+    clipboardAction->setChecked(m_clipboardWrite);
+    connect(clipboardAction, &QAction::toggled, this, &TerminalView::setAllowClipboardWrite);
     menu.exec(event->globalPos());
 }
 
@@ -1020,7 +1027,30 @@ void TerminalView::contextMenuEvent(QContextMenuEvent *event)
 
 void TerminalView::loadBlinkSetting()
 {
-    m_blink = QSettings(QStringLiteral("PANIC"), QStringLiteral("panic")).value(QStringLiteral("terminal/cursorBlink"), true).toBool();
+    QSettings settings(QStringLiteral("PANIC"), QStringLiteral("panic"));
+    m_blink = settings.value(QStringLiteral("terminal/cursorBlink"), true).toBool();
+    m_clipboardWrite = settings.value(QStringLiteral("terminal/allowClipboardWrite"), true).toBool();
+}
+
+void TerminalView::setAllowClipboardWrite(bool on)
+{
+    QSettings(QStringLiteral("PANIC"), QStringLiteral("panic")).setValue(QStringLiteral("terminal/allowClipboardWrite"), on);
+    m_clipboardWrite = on;
+}
+
+// OSC 52: "c" is the clipboard, "p" and "s" the selection; with none named, the clipboard.
+void TerminalView::setClipboardFromProgram(const std::string &targets, const std::string &text)
+{
+    if (!m_clipboardWrite)
+        return;
+    const QString string = QString::fromUtf8(text.data(), qsizetype(text.size()));
+    QClipboard *clipboard = QApplication::clipboard();
+    const bool toClipboard = targets.empty() || targets.find('c') != std::string::npos;
+    const bool toSelection = targets.find_first_of("ps") != std::string::npos;
+    if (toClipboard)
+        clipboard->setText(string);
+    if (toSelection && clipboard->supportsSelection())
+        clipboard->setText(string, QClipboard::Selection);
 }
 
 void TerminalView::setCursorBlink(bool on)

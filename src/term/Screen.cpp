@@ -95,6 +95,8 @@ void appendUtf8(std::string &out, char32_t cp)
 constexpr int kMaxParam = 65535;
 constexpr size_t kMaxParams = 32;
 constexpr size_t kMaxOsc = 4096;
+constexpr size_t kMaxClipboard = size_t(1) << 20;           // bytes a program may put on the clipboard
+constexpr size_t kMaxClipboardOsc = kMaxClipboard / 3 * 4 + 64; // the same, as base64 with its "52;c;" prefix
 constexpr size_t kMaxLinkLength = 2048;
 constexpr size_t kMaxLinks = 4096; // distinct addresses kept per screen
 constexpr int kMaxDimension = 2000;
@@ -186,8 +188,10 @@ void Screen::feedByte(unsigned char c)
             m_state = State::OscEsc;
         } else if (c == 0x18 || c == 0x1A) {
             m_state = State::Ground;
-        } else if (m_osc.size() < kMaxOsc) {
+        } else if (m_osc.size() < (m_osc.starts_with("52;") ? kMaxClipboardOsc : kMaxOsc)) {
             m_osc += char(c);
+        } else {
+            m_oscOverflow = true;
         }
         return;
     case State::OscEsc:
@@ -343,6 +347,7 @@ void Screen::escape(unsigned char c)
     case ']':
         m_state = State::Osc;
         m_osc.clear();
+        m_oscOverflow = false;
         break;
     case 'P':
     case 'X':
@@ -471,7 +476,9 @@ void Screen::dispatchOsc()
         return;
     }
     const std::string number = m_osc.substr(0, semi);
-    if (number == "8") {
+    if (number == "52") {
+        dispatchClipboard(semi);
+    } else if (number == "8") {
         // "8;params;address": an empty address ends the link
         const size_t second = m_osc.find(';', semi + 1);
         std::string address = second == std::string::npos ? std::string() : m_osc.substr(second + 1);
@@ -503,6 +510,70 @@ void Screen::dispatchOsc()
         }
     }
     m_osc.clear();
+}
+
+// Standard base64 (with or without padding). Anything else is an error: nothing is kept.
+static bool decodeBase64(const std::string &in, std::string &out)
+{
+    out.clear();
+    out.reserve(in.size() / 4 * 3 + 3);
+    uint32_t acc = 0;
+    int bits = 0;
+    size_t pad = 0;
+    for (unsigned char ch : in) {
+        int v;
+        if (ch >= 'A' && ch <= 'Z')
+            v = ch - 'A';
+        else if (ch >= 'a' && ch <= 'z')
+            v = ch - 'a' + 26;
+        else if (ch >= '0' && ch <= '9')
+            v = ch - '0' + 52;
+        else if (ch == '+')
+            v = 62;
+        else if (ch == '/')
+            v = 63;
+        else if (ch == '=') {
+            ++pad;
+            continue;
+        } else {
+            return false;
+        }
+        if (pad > 0)
+            return false; // data after the padding
+        acc = (acc << 6) | uint32_t(v);
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out += char((acc >> bits) & 0xFF);
+        }
+    }
+    if (pad > 2 || (pad > 0 && (in.size() % 4) != 0)) {
+        out.clear();
+        return false;
+    }
+    if (bits >= 6) { // a lone sextet cannot be a byte
+        out.clear();
+        return false;
+    }
+    return true;
+}
+
+// "52;<targets>;<base64>": a program puts text on the clipboard. A "?" asks for the
+// clipboard's content; that is never answered, since any program in the terminal
+// (an ssh session, say) could then read what the user copied.
+void Screen::dispatchClipboard(size_t firstSemicolon)
+{
+    const size_t second = m_osc.find(';', firstSemicolon + 1);
+    if (second == std::string::npos || m_oscOverflow || !onClipboard)
+        return;
+    const std::string targets = m_osc.substr(firstSemicolon + 1, second - firstSemicolon - 1);
+    const std::string data = m_osc.substr(second + 1);
+    if (data.empty() || data == "?")
+        return;
+    std::string decoded;
+    if (!decodeBase64(data, decoded) || decoded.empty() || decoded.size() > kMaxClipboard)
+        return;
+    onClipboard(targets, std::move(decoded));
 }
 
 void Screen::dispatchCsi(unsigned char final)

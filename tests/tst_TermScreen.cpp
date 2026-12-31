@@ -24,6 +24,16 @@ std::string rowText(const Screen &s, int row)
 }
 } // namespace
 
+namespace {
+struct Copied {
+    std::vector<std::pair<std::string, std::string>> calls;
+};
+void listen(Screen &s, Copied &c)
+{
+    s.onClipboard = [&c](const std::string &targets, std::string &&text) { c.calls.emplace_back(targets, std::move(text)); };
+}
+} // namespace
+
 class tst_TermScreen : public QObject
 {
     Q_OBJECT
@@ -316,6 +326,73 @@ private slots:
         Screen s(10, 1);
         s.feed("\x1b]8;;http://x.org\x07\x1b" "ca");
         QCOMPARE(s.cell(0, 0).link, uint32_t(0));
+    }
+    // ---- OSC 52
+    void clipboardIsSet()
+    {
+        Screen s(20, 2);
+        Copied c;
+        listen(s, c);
+        s.feed("\x1b]52;c;aGVsbG8=\x07");
+        s.feed("\x1b]52;p;aGk\x1b\\"); // no padding, ST ending
+        s.feed("\x1b]52;;YQpi\x07");    // no target named
+        s.feed("\x1b]52;cp;aMOpbGxv\x07");
+        QCOMPARE(c.calls.size(), size_t(4));
+        QVERIFY(c.calls[0] == std::make_pair(std::string("c"), std::string("hello")));
+        QVERIFY(c.calls[1] == std::make_pair(std::string("p"), std::string("hi")));
+        QVERIFY(c.calls[2] == std::make_pair(std::string(), std::string("a\nb")));
+        QVERIFY(c.calls[3] == std::make_pair(std::string("cp"), std::string("h\xc3\xa9llo")));
+        QCOMPARE(s.cell(0, 0).ch, U' '); // nothing was drawn
+    }
+    void clipboardIsNeverRead()
+    {
+        Screen s(20, 2);
+        Copied c;
+        listen(s, c);
+        std::string reply;
+        s.onReply = [&reply](const std::string &r) { reply += r; };
+        s.feed("\x1b]52;c;?\x07");
+        QVERIFY(c.calls.empty());
+        QVERIFY(reply.empty()); // a program learns nothing about what was copied
+    }
+    void badClipboardRequestsAreIgnored()
+    {
+        Screen s(20, 2);
+        Copied c;
+        listen(s, c);
+        s.feed("\x1b]52;c;aGVs!bG8=\x07");  // not base64
+        s.feed("\x1b]52;c;a\x07");           // a lone sextet
+        s.feed("\x1b]52;c;aGVsbG8=aGk=\x07"); // data after the padding
+        s.feed("\x1b]52;c;aGVsbG8==\x07");   // too much padding for the length
+        s.feed("\x1b]52;c;aGVsb\x07");        // whole bytes and a lone sextet
+        s.feed("\x1b]52;c;aGVs====\x07");    // more padding than base64 has
+        s.feed("\x1b]52;c;\x07");            // nothing to copy
+        s.feed("\x1b]52;c\x07");             // no data field at all
+        s.feed("\x1b]52;c;\x18" "aGk=\x07"); // cancelled
+        QVERIFY(c.calls.empty());
+        s.feed("\x1b]52;c;aGk=\x07"); // and a good one still works afterwards
+        QCOMPARE(c.calls.size(), size_t(1));
+    }
+    void clipboardSizeIsLimited()
+    {
+        Screen s(20, 2);
+        Copied c;
+        listen(s, c);
+        const std::string ok(900000, 'A'); // decodes to 675000 zero bytes... nothing but NULs, still text
+        s.feed("\x1b]52;c;" + ok + "\x07");
+        QCOMPARE(c.calls.size(), size_t(1));
+        QCOMPARE(c.calls[0].second.size(), size_t(675000));
+        const std::string tooBig(1500000, 'A');
+        s.feed("\x1b]52;c;" + tooBig + "\x07");
+        QCOMPARE(c.calls.size(), size_t(1)); // cut off, so dropped rather than half copied
+        s.feed("\x1b]52;c;aGk=\x07");      // the screen is still in sync
+        QCOMPARE(c.calls.size(), size_t(2));
+    }
+    void bigTitlesAreStillCut()
+    {
+        Screen s(20, 2);
+        s.feed("\x1b]0;" + std::string(10000, 'x') + "\x07");
+        QVERIFY(s.title().size() <= 4096);
     }
     void lineDrawing()
     {

@@ -115,6 +115,10 @@ public:
     std::function<void(const std::string &)> onReply;
     std::function<void()> onTitleChanged;
     std::function<void()> onBell;
+    // A program asked for text to be put on the clipboard (OSC 52). `targets` is what it
+    // named ("c" clipboard, "p" / "s" selection, empty for the default); `text` is
+    // UTF-8, at most 1 MiB. Reading the clipboard back is not supported.
+    std::function<void(const std::string &targets, std::string &&text)> onClipboard;
 
 private:
     struct Saved {
@@ -141,6 +145,7 @@ private:
     void csiByte(unsigned char c);
     void dispatchCsi(unsigned char final);
     void dispatchOsc();
+    void dispatchClipboard(size_t firstSemicolon);
     void sgr();
     void setMode(bool on);
     void setPrivateMode(int mode, bool on);
@@ -226,6 +231,7 @@ private:
     char m_csiIntermediate = 0;
     char m_charsetSlot = 0;          // '(' or ')'
     std::string m_osc;
+    bool m_oscOverflow = false; // the string did not fit and was cut
 };
 
 } // namespace term

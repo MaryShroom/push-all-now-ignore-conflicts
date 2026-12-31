@@ -96,6 +96,9 @@ public:
     // views, read again whenever one gets focus); it stops after `toggles` changes
     // without a key or output.
     bool cursorBlink() const { return m_blink; }
+    // Programs may put text on the clipboard (OSC 52); on by default and shared by all terminals.
+    bool allowClipboardWrite() const { return m_clipboardWrite; }
+    void setAllowClipboardWrite(bool on);
     void setCursorBlink(bool on);
     bool isBlinking() const;                // the timer is running
     bool cursorShown() const { return m_blinkOn || !hasFocus(); }
@@ -155,6 +158,7 @@ private:
     void restartBlink();
     void blinkTick();
     void loadBlinkSetting();
+    void setClipboardFromProgram(const std::string &targets, const std::string &text);
     bool selected(size_t line, int col) const;
     void cellAt(const QPoint &p, size_t *line, int *col) const;
     void report(const QMouseEvent *event, bool release, bool motion);
@@ -199,6 +203,7 @@ private:
 
     QTimer *m_blinkTimer = nullptr;
     bool m_blink = true;
+    bool m_clipboardWrite = true;
     bool m_blinkOn = true;
     int m_blinkBudget = 0;
     int m_blinkToggles = 20;

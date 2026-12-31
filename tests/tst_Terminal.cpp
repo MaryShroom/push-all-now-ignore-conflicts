@@ -499,6 +499,41 @@ private slots:
         QCOMPARE(v.viewport()->grab().toImage().pixelColor(underline), v.palette().color(QPalette::Link));
     }
 
+    // ---- OSC 52
+    void programsCanSetTheClipboard()
+    {
+        TerminalView v;
+        QGuiApplication::clipboard()->setText("before");
+        v.feed("\x1b]52;c;aGVsbG8=\x07");
+        QCOMPARE(QGuiApplication::clipboard()->text(), QString("hello"));
+        v.feed("\x1b]52;c;aMOpbGxv\x07");
+        QCOMPARE(QGuiApplication::clipboard()->text(), QString::fromUtf8("h\xc3\xa9llo"));
+        v.feed("\x1b]52;;aGk=\x07"); // no target named: the clipboard
+        QCOMPARE(QGuiApplication::clipboard()->text(), QString("hi"));
+        v.feed("\x1b]52;c;aMOpbGxv\x07");
+        if (QGuiApplication::clipboard()->supportsSelection()) {
+            v.feed("\x1b]52;p;cGFzdGU=\x07"); // the selection only
+            QCOMPARE(QGuiApplication::clipboard()->text(QClipboard::Selection), QString("paste"));
+            QCOMPARE(QGuiApplication::clipboard()->text(), QString::fromUtf8("h\xc3\xa9llo"));
+        }
+    }
+    void clipboardWritesCanBeRefused()
+    {
+        {
+            TerminalView v;
+            QVERIFY(v.allowClipboardWrite());
+            v.setAllowClipboardWrite(false);
+            QGuiApplication::clipboard()->setText("mine");
+            v.feed("\x1b]52;c;aGVsbG8=\x07");
+            QCOMPARE(QGuiApplication::clipboard()->text(), QString("mine"));
+        }
+        TerminalView other; // the choice is shared and kept
+        QVERIFY(!other.allowClipboardWrite());
+        other.setAllowClipboardWrite(true);
+        other.feed("\x1b]52;c;aGVsbG8=\x07");
+        QCOMPARE(QGuiApplication::clipboard()->text(), QString("hello"));
+    }
+
     // ---- cursor blink
     void blinkRunsWhileFocusedAndStopsByItself()
     {
