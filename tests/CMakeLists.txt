@@ -111,3 +111,7 @@ target_link_libraries(tst_FileSearch PRIVATE panic_search)
 panic_add_test(tst_FindInFiles)
 target_link_libraries(tst_FindInFiles PRIVATE panic_gitui)
 set_tests_properties(tst_FindInFiles PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+panic_add_test(tst_MainWindow)
+target_link_libraries(tst_MainWindow PRIVATE panic_window)
+set_tests_properties(tst_MainWindow PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

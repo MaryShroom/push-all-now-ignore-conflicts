@@ -102,7 +102,7 @@ Optional track, not decided yet. Does not block Stages 2 to 6. Weigh it against:
 - [ ] Paste Selection (middle-click clipboard) in the editor context menu
 - [ ] Rebase: reword and edit steps, `--rebase-merges`, autosquash, rebasing from the History graph
 - [ ] Conflicts: three-way (base / ours / theirs / result) layout; resolve while the file is open and edited in a tab
-- [ ] Tests for `MainWindow` (there are none)
+- [x] Tests for `MainWindow` (`tst_MainWindow`, 30 tests: docks and menus, terminals between the panel and the editor area, opening files from a terminal and from Find in Files, reloading replaced files, session). `MainWindow` is now the `panic_window` library; `panic` is only `main()`. Still untested: the git, branch, remote and file-tree actions, which need dialogs answered.
 - [ ] Markdown: highlight fenced code blocks by their language, tables, front matter
 - [ ] Markdown: emphasis inside a heading loses the heading colour
 - [ ] Python: type hints such as `list[int]` are only partly coloured
@@ -114,7 +114,7 @@ Optional track, not decided yet. Does not block Stages 2 to 6. Weigh it against:
 - [x] First start with no saved settings: the window is 80% of the screen's usable area (never below 640x400 unless the screen is smaller), centred. A saved window that is off every screen (monitor unplugged) is centred and shrunk to fit; one bigger than its screen is shrunk
 - [x] The session is remembered: the opened folder and the files that had a tab (in order, with the one in front) are saved when the window closes and reopened at the next start (`session/*` in the PANIC settings). Starting with a file or folder on the command line skips it. Folders and files that are gone are skipped. Paths only: unsaved text is never kept, and diff / conflict tabs are not reopened. Not done: caret position and scroll per file, saving while running (a crash loses the session), a setting to turn it off
 - [x] Terminal emulator inside the app: a "Terminal" dock (View > Terminal, Ctrl+`; View > New Terminal, Ctrl+Shift+T) with tabs, started in the opened folder. The "+" button opens the default shell; its menu lists the installed shells (/etc/shells and `$SHELL`) and picks the default (remembered). xterm-compatible: 16/256/truecolor, scroll regions, alternate screen, mouse reports, bracketed paste, scrollback, selection (copy, primary selection, middle-click paste), IME. Event-driven (no timers while idle).
-  - Limits: no combining characters drawn, wide-character widths approximate, no reflow when resized, no sixel, no OSC 52 clipboard *read* (by design, so a program cannot read what you copied), `MainWindow` glue untested (opening links, moving terminals between the panel and the editor area).
+  - Limits: no combining characters drawn, wide-character widths approximate, no reflow when resized, no sixel, no OSC 52 clipboard *read* (by design, so a program cannot read what you copied).
   - Links: OSC 8 hyperlinks, plain URLs (http/https/ftp/mailto) and existing files with `:line:col`, opened with Ctrl+click; detection runs only while Ctrl is held over the view.
   - OSC 52: programs can set the clipboard / selection (up to 1 MiB; context menu "Allow Programs to Set Clipboard" turns it off). The "?" query is ignored.
   - Cursor blink: on by default, stops after about 10 s without input so idle CPU stays 0 (context menu "Blinking Cursor" to turn it off).

@@ -201,10 +201,16 @@ add_library(panic_gitui STATIC
 target_include_directories(panic_gitui PUBLIC src)
 target_link_libraries(panic_gitui PUBLIC panic_editor panic_git panic_files panic_term Qt6::Widgets)
 
-add_executable(panic
-    src/main.cpp
+# The main window, as a library so tests can build one; the executable is only main().
+add_library(panic_window STATIC
     src/MainWindow.cpp
     src/MainWindow.h
+)
+target_include_directories(panic_window PUBLIC src PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
+target_link_libraries(panic_window PUBLIC panic_gitui panic_askpass panic_editor panic_git Qt6::Widgets)
+
+add_executable(panic
+    src/main.cpp
 )
 
 # Version.h holds the version from project() above plus the commit it was built
@@ -220,7 +226,9 @@ add_custom_target(panic_version
     VERBATIM)
 target_include_directories(panic PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
 add_dependencies(panic panic-askpass panic_version)
+add_dependencies(panic_window panic_version)
 target_link_libraries(panic PRIVATE
+    panic_window
     panic_askpass
     panic_gitui
     panic_editor
@@ -249,6 +257,7 @@ if(MSVC)
     target_compile_options(panic_text PRIVATE /W4)
     target_compile_options(panic_git PRIVATE /W4)
     target_compile_options(panic_gitui PRIVATE /W4)
+    target_compile_options(panic_window PRIVATE /W4)
     target_compile_options(panic PRIVATE /W4)
     target_compile_options(panic_askpass PRIVATE /W4)
 else()
@@ -258,6 +267,7 @@ else()
     target_compile_options(panic_search PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_options(panic_term PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_options(panic_gitui PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_options(panic_window PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_options(panic PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_options(panic_askpass PRIVATE -Wall -Wextra -Wpedantic)
 endif()

@@ -147,6 +147,7 @@ MainWindow::MainWindow(QWidget *parent)
     }
 
     m_viewMenu = menuBar()->addMenu("&View");
+    m_viewMenu->setObjectName("viewMenu");
 
     createEditorTabs();
     createFileTree();
@@ -319,6 +320,7 @@ void MainWindow::startRepoSession()
 void MainWindow::createEditorTabs()
 {
     m_tabs = new QTabWidget(this);
+    m_tabs->setObjectName("editorTabs");
     m_tabs->setTabsClosable(true);
     m_tabs->setMovable(true);
     m_tabs->setDocumentMode(true);
@@ -339,8 +341,10 @@ void MainWindow::createEditorTabs()
             return;
         QMenu menu(this);
         QAction *move = menu.addAction("Move to Terminal Panel");
+        move->setObjectName("moveToPanelAction");
         connect(move, &QAction::triggered, this, [this, view] { moveTerminalToPanel(view); });
         QAction *close = menu.addAction("Close");
+        close->setObjectName("closeTerminalAction");
         connect(close, &QAction::triggered, this, [this, view] { closeTab(m_tabs->indexOf(view)); });
         menu.exec(m_tabs->tabBar()->mapToGlobal(pos));
     });
@@ -1865,9 +1869,9 @@ void MainWindow::moveTerminalToPanel(TerminalView *view)
         return;
     disconnect(view, nullptr, this, nullptr);
     m_tabs->removeTab(index);
+    m_terminal->adopt(view); // first, so that showing the panel does not start a shell of its own
     m_terminalDock->show();
     m_terminalDock->raise();
-    m_terminal->adopt(view);
 }
 
 void MainWindow::openFromTerminal(const QString &path, int line, int column)
@@ -1991,9 +1995,12 @@ void MainWindow::createTerminalDock()
     newTerm->setObjectName("newTerminalAction");
     newTerm->setShortcut(newKey);
     connect(newTerm, &QAction::triggered, this, [this] {
+        // Showing an empty panel starts a shell of its own; only add another when it did not.
+        const int before = m_terminal->count();
         m_terminalDock->show();
         m_terminalDock->raise();
-        m_terminal->newTerminal();
+        if (m_terminal->count() == before)
+            m_terminal->newTerminal();
     });
     m_terminalKeys = {toggleKey, newKey};
     m_terminal->setPassThroughShortcuts(m_terminalKeys);
