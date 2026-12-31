@@ -112,6 +112,7 @@ private:
     QAction *m_pushToRemotes = nullptr;
     QAction *m_pushRemembered = nullptr;
     QStringList m_quickRemotes;
+    QWidget *m_busyRow = nullptr; // the running operation and its Cancel button
     QPushButton *m_cancelRemote = nullptr;
     QLabel *m_busyText = nullptr;
     QString m_busy;

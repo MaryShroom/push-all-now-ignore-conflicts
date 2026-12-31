@@ -13,7 +13,7 @@ namespace {
 void write(const QString &dir, const QString &rel, const QByteArray &bytes)
 {
     const QString path = QDir(dir).filePath(rel);
-    QDir().mkpath(QFileInfo(path).path());
+    QVERIFY(QDir().mkpath(QFileInfo(path).path()));
     QFile f(path);
     QVERIFY(f.open(QIODevice::WriteOnly));
     f.write(bytes);
@@ -21,7 +21,8 @@ void write(const QString &dir, const QString &rel, const QByteArray &bytes)
 QByteArray read(const QString &dir, const QString &rel)
 {
     QFile f(QDir(dir).filePath(rel));
-    f.open(QIODevice::ReadOnly);
+    if (!f.open(QIODevice::ReadOnly))
+        return {};
     return f.readAll();
 }
 } // namespace

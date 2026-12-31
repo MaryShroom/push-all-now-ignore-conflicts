@@ -15,7 +15,8 @@ class tst_Session : public QObject
     {
         const QString path = m_dir.filePath(name);
         QFile f(path);
-        f.open(QIODevice::WriteOnly);
+        if (!f.open(QIODevice::WriteOnly))
+            return {};
         f.write("x");
         return path;
     }

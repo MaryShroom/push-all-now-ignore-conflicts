@@ -20,7 +20,7 @@ class tst_FileSearch : public QObject
     static void write(const QString &dir, const QString &rel, const QByteArray &bytes)
     {
         const QString path = QDir(dir).filePath(rel);
-        QDir().mkpath(QFileInfo(path).path());
+        QVERIFY(QDir().mkpath(QFileInfo(path).path()));
         QFile f(path);
         QVERIFY(f.open(QIODevice::WriteOnly));
         f.write(bytes);
@@ -28,7 +28,8 @@ class tst_FileSearch : public QObject
     static QByteArray read(const QString &dir, const QString &rel)
     {
         QFile f(QDir(dir).filePath(rel));
-        f.open(QIODevice::ReadOnly);
+        if (!f.open(QIODevice::ReadOnly))
+            return {};
         return f.readAll();
     }
     static std::vector<FileResult> search(const Params &p, Summary *summary = nullptr)

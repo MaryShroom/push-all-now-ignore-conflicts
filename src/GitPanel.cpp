@@ -161,13 +161,24 @@ GitPanel::GitPanel(QWidget *parent) : QWidget(parent)
     m_pushToRemotes = pushMenu->addAction(QStringLiteral("Push to remotes\u2026"));
     m_forcePush = pushMenu->addAction(QStringLiteral("Force push (with lease)\u2026"));
     m_pushButton->setMenu(pushMenu);
-    m_busyText = new QLabel(m_sync);
-    m_cancelRemote = new QPushButton(QStringLiteral("Cancel"), m_sync);
-    m_cancelRemote->setFocusPolicy(Qt::NoFocus);
-    sync->addWidget(m_busyText);
-    sync->addWidget(m_cancelRemote);
     sync->addStretch(1);
     m_sync->hide();
+
+    // What is running ("Pushing...") and its Cancel button go on a row of their own, so a
+    // long text can never make the whole panel wider than its buttons need.
+    m_busyRow = new QWidget(this);
+    auto *busyLayout = new QHBoxLayout(m_busyRow);
+    busyLayout->setContentsMargins(6, 0, 4, 2);
+    busyLayout->setSpacing(4);
+    m_busyText = new QLabel(m_busyRow);
+    m_busyText->setWordWrap(true);
+    m_busyText->setMinimumWidth(0);
+    m_busyText->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    m_cancelRemote = new QPushButton(QStringLiteral("Cancel"), m_busyRow);
+    m_cancelRemote->setFocusPolicy(Qt::NoFocus);
+    busyLayout->addWidget(m_busyText, 1);
+    busyLayout->addWidget(m_cancelRemote);
+    m_busyRow->hide();
     connect(m_fetchButton, &QToolButton::clicked, this, [this] { emit fetchRequested(); });
     connect(m_manageRemotes, &QAction::triggered, this, [this] { emit remotesRequested(); });
     connect(m_manageTags, &QAction::triggered, this, [this] { emit tagsRequested(); });
@@ -219,6 +230,7 @@ GitPanel::GitPanel(QWidget *parent) : QWidget(parent)
     layout->addWidget(m_mergeBanner);
     layout->addWidget(m_rebaseBanner);
     layout->addWidget(m_sync);
+    layout->addWidget(m_busyRow);
     layout->addWidget(m_buttons);
     layout->addWidget(m_message, 1);
     layout->addWidget(m_tree, 1);
@@ -359,6 +371,7 @@ void GitPanel::updateSync()
 {
     if (!m_shown) {
         m_sync->hide();
+        m_busyRow->hide();
         return;
     }
     const GitBranchInfo &b = m_shown->branch;
@@ -367,8 +380,7 @@ void GitPanel::updateSync()
     const bool onBranch = !b.detached && !b.head.isEmpty();
 
     m_busyText->setText(m_busy);
-    m_busyText->setVisible(busy);
-    m_cancelRemote->setVisible(busy);
+    m_busyRow->setVisible(busy);
 
     m_fetchButton->setEnabled(!busy);
 
@@ -402,6 +414,7 @@ void GitPanel::showMessage(const QString &text)
     m_mergeBanner->hide();
     m_rebaseBanner->hide();
     m_sync->hide();
+    m_busyRow->hide();
     m_message->setText(text);
     m_tree->clear();
     showList(false);

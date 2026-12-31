@@ -527,6 +527,38 @@ private slots:
         QCOMPARE(fetch.count(), 1);
     }
 
+    void busyTextDoesNotWidenThePanel()
+    {
+        GitPanel panel;
+        panel.resize(320, 400);
+        panel.show();
+        GitStatus status;
+        status.branch.head = "main";
+        status.branch.oid = "abc1234";
+        status.branch.upstream = "github/main";
+        panel.showStatus(status);
+        const int before = panel.minimumSizeHint().width();
+        panel.setBusy("Pushing to github and gitlab and a remote with a very long name...");
+        QCOMPARE(panel.minimumSizeHint().width(), before);
+        // and the text is on its own row, under the buttons
+        QLabel *text = nullptr;
+        for (auto *l : panel.findChildren<QLabel *>()) {
+            if (l->text().startsWith("Pushing"))
+                text = l;
+        }
+        QVERIFY(text);
+        QVERIFY(text->isVisible());
+        QToolButton *push = nullptr;
+        for (auto *b : panel.findChildren<QToolButton *>()) {
+            if (b->text() == "Push")
+                push = b;
+        }
+        QVERIFY(push);
+        QVERIFY(text->mapTo(&panel, QPoint(0, 0)).y() >= push->mapTo(&panel, QPoint(0, 0)).y() + push->height());
+        panel.setBusy(QString());
+        QVERIFY(!text->isVisible());
+    }
+
     void remoteButtonsFollowTheBranch()
     {
         GitPanel panel;
