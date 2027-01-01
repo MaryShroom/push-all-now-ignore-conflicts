@@ -26,4 +26,11 @@ void save(QSettings &settings, const State &state);
 // follows the files that are left).
 State load(QSettings &settings);
 
+// The language a file was given by hand (the status bar's language menu), kept
+// per path: a language name, "none" for plain text. No entry: by the file name.
+// The newest 500 are kept. Paths only, no contents.
+QString languageFor(QSettings &settings, const QString &path);
+void setLanguageFor(QSettings &settings, const QString &path, const QString &language); // empty forgets
+void moveLanguage(QSettings &settings, const QString &from, const QString &to);       // a renamed file
+
 } // namespace session

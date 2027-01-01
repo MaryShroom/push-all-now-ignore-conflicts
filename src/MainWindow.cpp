@@ -25,6 +25,7 @@
 
 #include <QActionGroup>
 #include <QToolButton>
+#include <algorithm>
 #include <QTimer>
 #include <QAction>
 #include <QSettings>
@@ -365,6 +366,8 @@ void MainWindow::createEditorTabs()
             action->setChecked(editor->languageOverride() == name);
             connect(action, &QAction::triggered, this, [this, editor, name] {
                 editor->setLanguageOverride(name);
+                QSettings settings(QStringLiteral("PANIC"), QStringLiteral("panic"));
+                session::setLanguageFor(settings, m_files.value(editor).path, name); // remembered for next time
                 updateLanguageButton();
             });
         };
@@ -662,6 +665,14 @@ void MainWindow::openTextFile(const QString &path)
     Editor *editor = createEditor();
     editor->setText(normalized);
     editor->setFileName(info.fileName());
+    if (editor->canChooseLanguage()) { // the language this file was given by hand last time
+        QSettings settings(QStringLiteral("PANIC"), QStringLiteral("panic"));
+        const QString chosen = session::languageFor(settings, filePath);
+        const std::vector<std::string> known = highlight::languageNames();
+        if (chosen == Editor::plainTextLanguage() ||
+            std::find(known.begin(), known.end(), chosen.toStdString()) != known.end())
+            editor->setLanguageOverride(chosen);
+    }
     if (m_wordWrap)
         editor->setWordWrap(true);
     m_files.insert(editor, OpenFile{filePath, eol, hasBom, info.lastModified().toMSecsSinceEpoch()});
@@ -1966,7 +1977,12 @@ void MainWindow::renameSelected()
         OpenFile &open = m_files[editor];
         if (!fileops::isInside(open.path, path))
             continue;
+        const QString oldPath = open.path;
         open.path = fileops::retarget(open.path, path, renamed.path);
+        {
+            QSettings settings(QStringLiteral("PANIC"), QStringLiteral("panic"));
+            session::moveLanguage(settings, oldPath, open.path);
+        }
         const QString fileName = QFileInfo(open.path).fileName();
         editor->setFileName(fileName); // the language follows the new extension
         if (editor == currentEditor())

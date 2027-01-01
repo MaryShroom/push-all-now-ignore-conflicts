@@ -811,6 +811,57 @@ private slots:
         QCOMPARE(button->text(), QString("Plain Text"));
     }
 
+    void theLanguageChoiceComesBackWithTheFile()
+    {
+        auto choose = [&](Win &w, const char *name) {
+            auto *button = w.window.findChild<QToolButton *>("languageButton");
+            Q_EMIT button->menu()->aboutToShow();
+            auto *action = button->menu()->findChild<QAction *>(name);
+            QVERIFY(action);
+            action->trigger();
+        };
+        {
+            Win w;
+            w.window.show();
+            w.window.openFolder(m_folder.path());
+            w.window.openFile(m_a);
+            choose(w, "language_cpp");
+            w.window.openFile(m_b);
+            w.window.close();
+        }
+        Win again; // a new start: a.txt is C++, b.txt is not
+        again.window.show();
+        again.window.openFolder(m_folder.path());
+        auto *button = again.window.findChild<QToolButton *>("languageButton");
+        again.window.openFile(m_b);
+        QCOMPARE(button->text(), QString("Plain Text"));
+        again.window.openFile(m_a);
+        QCOMPARE(button->text(), QString("C++"));
+        // going back to Auto Detect forgets it
+        choose(again, "languageAuto");
+        QCOMPARE(button->text(), QString("Plain Text"));
+        Win third;
+        third.window.show();
+        third.window.openFolder(m_folder.path());
+        third.window.openFile(m_a);
+        QCOMPARE(third.window.findChild<QToolButton *>("languageButton")->text(), QString("Plain Text"));
+    }
+    void aChosenLanguageThatIsGoneFromTheListIsIgnored()
+    {
+        {
+            QSettings settings("PANIC", "panic");
+            session::setLanguageFor(settings, m_a, "klingon");
+        }
+        Win w;
+        w.window.show();
+        w.window.openFolder(m_folder.path());
+        w.window.openFile(m_a);
+        QCOMPARE(w.window.findChild<QToolButton *>("languageButton")->text(), QString("Plain Text"));
+        Editor *editor = Editor::fromWidget(w.tabs()->currentWidget());
+        QVERIFY(editor);
+        QCOMPARE(editor->languageOverride(), QString()); // not applied at all
+    }
+
     // ---- session and folder
     void openingAFolderPointsThePanelsAtIt()
     {

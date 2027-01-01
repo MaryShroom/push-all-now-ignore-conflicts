@@ -1030,7 +1030,7 @@ GitResult<QList<GitRemote>> GitCli::remotes(std::stop_token stop)
                 index = i;
         }
         if (index < 0) {
-            list.append({name, QString(), {}});
+            list.append(GitRemote{name, QString(), QStringList()}); // spelled out: newer Qt finds a bare {..} ambiguous
             index = int(list.size()) - 1;
         }
         if (kind == "(fetch)")

@@ -103,6 +103,52 @@ private slots:
         save(st, s);
         QCOMPARE(load(st).files.size(), 200);
     }
+    void languagesAreKeptPerFile()
+    {
+        QSettings st = settings();
+        QCOMPARE(languageFor(st, "/a/notes.txt"), QString());
+        setLanguageFor(st, "/a/notes.txt", "cpp");
+        setLanguageFor(st, "/a/other.txt", "none");
+        QCOMPARE(languageFor(st, "/a/notes.txt"), QString("cpp"));
+        QCOMPARE(languageFor(st, "/a/other.txt"), QString("none"));
+        QCOMPARE(languageFor(st, "/a/notes"), QString()); // not a tail of another path
+        QCOMPARE(languageFor(st, "/b/notes.txt"), QString());
+        setLanguageFor(st, "/a/notes.txt", "python"); // changed
+        QCOMPARE(languageFor(st, "/a/notes.txt"), QString("python"));
+        QCOMPARE(languageFor(st, "/a/other.txt"), QString("none"));
+        setLanguageFor(st, "/a/notes.txt", QString()); // back to by file name
+        QCOMPARE(languageFor(st, "/a/notes.txt"), QString());
+        QCOMPARE(languageFor(st, "/a/other.txt"), QString("none"));
+        setLanguageFor(st, "/a/other.txt", QString());
+        QVERIFY(!st.contains("languages/byFile")); // nothing left behind
+    }
+    void aRenamedFileKeepsItsLanguage()
+    {
+        QSettings st = settings();
+        setLanguageFor(st, "/a/old.txt", "cpp");
+        moveLanguage(st, "/a/old.txt", "/a/new.txt");
+        QCOMPARE(languageFor(st, "/a/old.txt"), QString());
+        QCOMPARE(languageFor(st, "/a/new.txt"), QString("cpp"));
+        moveLanguage(st, "/a/none.txt", "/a/x.txt"); // nothing to move
+        QCOMPARE(languageFor(st, "/a/x.txt"), QString());
+    }
+    void oldLanguagesFallOutAtTheCap()
+    {
+        QSettings st = settings();
+        for (int i = 0; i < 520; ++i)
+            setLanguageFor(st, QString("/f/%1.txt").arg(i), "cpp");
+        QCOMPARE(languageFor(st, "/f/0.txt"), QString());
+        QCOMPARE(languageFor(st, "/f/19.txt"), QString());
+        QCOMPARE(languageFor(st, "/f/20.txt"), QString("cpp"));
+        QCOMPARE(languageFor(st, "/f/519.txt"), QString("cpp"));
+    }
+    void oddInputIsNotKept()
+    {
+        QSettings st = settings();
+        setLanguageFor(st, "/a/tab\t.txt", "cpp");
+        setLanguageFor(st, QString(), "cpp");
+        QVERIFY(!st.contains("languages/byFile"));
+    }
 };
 
 QTEST_APPLESS_MAIN(tst_Session)
