@@ -21,6 +21,7 @@
 #include <QMessageBox>
 #include <QPointer>
 #include <QPlainTextEdit>
+#include <QToolButton>
 #include <QPushButton>
 #include <QSettings>
 #include <QStatusBar>
@@ -772,6 +773,42 @@ private slots:
         QVERIFY(w.window.minimumSizeHint().height() <= minimum.height() + 64);
         QCOMPARE(w.window.size(), size);
         QVERIFY(!w.window.isMaximized());
+    }
+
+    void theLanguageCanBeChosenInTheStatusBar()
+    {
+        Win w;
+        w.window.show();
+        w.window.openFolder(m_folder.path());
+        auto *button = w.window.findChild<QToolButton *>("languageButton");
+        QVERIFY(button);
+        QVERIFY(!button->isVisibleTo(&w.window)); // no editor yet
+        w.window.openFile(m_a); // a.txt
+        QVERIFY(button->isVisibleTo(&w.window));
+        QCOMPARE(button->text(), QString("Plain Text"));
+        auto choose = [&](const char *name) {
+            Q_EMIT button->menu()->aboutToShow();
+            auto *action = button->menu()->findChild<QAction *>(name);
+            QVERIFY(action);
+            action->trigger();
+        };
+        choose("language_cpp");
+        QCOMPARE(button->text(), QString("C++"));
+        // it is per file: another tab is plain
+        w.window.openFile(m_b);
+        QCOMPARE(button->text(), QString("Plain Text"));
+        w.tabs()->setCurrentIndex(0);
+        QCOMPARE(button->text(), QString("C++"));
+        // the menu marks the choice and offers going back
+        Q_EMIT button->menu()->aboutToShow();
+        QVERIFY(button->menu()->findChild<QAction *>("language_cpp")->isChecked());
+        QVERIFY(button->menu()->findChild<QAction *>("languageAuto")->text().contains("Plain Text"));
+        choose("languageAuto");
+        QCOMPARE(button->text(), QString("Plain Text"));
+        choose("language_python");
+        QCOMPARE(button->text(), QString("Python"));
+        choose("languagePlain");
+        QCOMPARE(button->text(), QString("Plain Text"));
     }
 
     // ---- session and folder

@@ -38,6 +38,11 @@ void ViewEditor::setFileName(const QString &fileName)
     m_view->setFileName(fileName);
 }
 
+QString ViewEditor::language() const { return m_view->languageName(); }
+QString ViewEditor::detectedLanguage() const { return m_view->detectedLanguage(); }
+QString ViewEditor::languageOverride() const { return m_view->languageOverride(); }
+void ViewEditor::setLanguageOverride(const QString &name) { m_view->setLanguageOverride(name); }
+
 QString ViewEditor::text() const
 {
     return m_view->toPlainText();

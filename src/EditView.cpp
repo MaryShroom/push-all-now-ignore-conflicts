@@ -40,7 +40,45 @@ std::string indentOpenersFor(const QString &fileName)
     return {};
 }
 
+std::string indentOpenersForLanguage(const QString &language)
+{
+    if (language == QLatin1String("python"))
+        return "{([:";
+    if (language == QLatin1String("c") || language == QLatin1String("cpp") || language == QLatin1String("json") ||
+        language == QLatin1String("cmake"))
+        return "{([";
+    return {};
+}
+
 } // namespace
+
+std::string EditView::indentOpeners() const
+{
+    if (m_languageOverride.isEmpty())
+        return indentOpenersFor(m_fileName);
+    return indentOpenersForLanguage(m_languageOverride); // "none" gives nothing
+}
+
+QString EditView::detectedLanguage() const
+{
+    const QByteArray name = m_fileName.toUtf8();
+    const highlight::Language *language = highlight::languageForFileName(std::string_view(name.constData(), size_t(name.size())));
+    return language ? QString::fromStdString(language->name) : QString();
+}
+
+void EditView::setLanguageOverride(const QString &name)
+{
+    if (name == m_languageOverride)
+        return;
+    m_languageOverride = name;
+    m_session.setIndentOpeners(indentOpeners());
+    updateLanguage();
+    if (!m_highlighter)
+        submitIndentFolds();
+    else
+        ++m_foldVersion;
+    viewport()->update();
+}
 
 #include <algorithm>
 
@@ -163,7 +201,7 @@ QColor EditView::syntaxColorAt(size_t offset) const
 void EditView::setFileName(const QString &fileName)
 {
     m_fileName = fileName;
-    m_session.setIndentOpeners(indentOpenersFor(fileName));
+    m_session.setIndentOpeners(indentOpeners());
     updateLanguage();
     if (!m_highlighter)
         submitIndentFolds();
@@ -178,7 +216,13 @@ void EditView::setFileName(const QString &fileName)
 bool EditView::updateLanguage()
 {
     const QByteArray name = m_fileName.toUtf8();
-    const highlight::Language *language = highlight::languageForFileName(std::string_view(name.constData(), size_t(name.size())));
+    const highlight::Language *language = nullptr;
+    if (m_languageOverride.isEmpty()) {
+        language = highlight::languageForFileName(std::string_view(name.constData(), size_t(name.size())));
+    } else if (m_languageOverride != QLatin1String("none")) {
+        const QByteArray chosen = m_languageOverride.toUtf8();
+        language = highlight::languageByName(std::string_view(chosen.constData(), size_t(chosen.size())));
+    }
     if (language && m_session.rope().size() > kSyntaxLimitBytes)
         language = nullptr;
     const QString languageName = language ? QString::fromStdString(language->name) : QString();
@@ -243,7 +287,7 @@ void EditView::wantHighlights()
 void EditView::setFileName(const QString &fileName)
 {
     m_fileName = fileName;
-    m_session.setIndentOpeners(indentOpenersFor(fileName));
+    m_session.setIndentOpeners(indentOpeners());
     submitIndentFolds();
 }
 bool EditView::updateLanguage() { return false; }

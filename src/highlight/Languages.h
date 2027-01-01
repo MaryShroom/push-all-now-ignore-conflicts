@@ -2,6 +2,7 @@
 
 #include <string>
 #include <string_view>
+#include <vector>
 
 struct TSLanguage;
 
@@ -24,5 +25,7 @@ struct Language {
 // without tree-sitter.
 const Language *languageForFileName(std::string_view fileName);
 const Language *languageByName(std::string_view name);
+// Every language there is highlighting for, in a fixed order; empty without tree-sitter.
+std::vector<std::string> languageNames();
 
 } // namespace highlight

@@ -61,6 +61,17 @@ public:
     // color syntax. Call it after opening; it does nothing by default.
     virtual void setFileName(const QString &fileName) { Q_UNUSED(fileName); }
 
+    // Choosing the language by hand, for editors that color syntax. The name is
+    // one of language names ("cpp"), plainTextLanguage() for none, or empty to go
+    // by the file name again. language() is what is in use ("" for none) and
+    // detectedLanguage() what the file name alone would give. Nothing by default.
+    virtual bool canChooseLanguage() const { return false; }
+    virtual QString language() const { return {}; }
+    virtual QString detectedLanguage() const { return {}; }
+    virtual QString languageOverride() const { return {}; }
+    virtual void setLanguageOverride(const QString &name) { Q_UNUSED(name); }
+    static QString plainTextLanguage() { return QStringLiteral("none"); }
+
     // The text of the file as committed, for editors that mark changed lines in
     // the gutter. No value: no marks. Does nothing by default.
     virtual void setChangeBase(const std::optional<QString> &base) { Q_UNUSED(base); }

@@ -1628,6 +1628,54 @@ private slots:
         QCOMPARE(view->displayRowCount(), size_t(12 + 1));
     }
 
+    void aLanguageChosenByHandBeatsTheFileName()
+    {
+        auto view = make("int x = 1;\nreturn x;\n");
+        view->setFileName("notes.txt");
+        QCOMPARE(view->languageName(), QString());
+        QCOMPARE(view->detectedLanguage(), QString());
+        view->setLanguageOverride("cpp");
+        QCOMPARE(view->languageName(), QString("cpp"));
+        QCOMPARE(view->languageOverride(), QString("cpp"));
+        QVERIFY(waitUntil([&] { return view->syntaxColorAt(0).isValid(); }));
+        // it stays through a new name and a new text
+        view->setFileName("other.txt");
+        QCOMPARE(view->languageName(), QString("cpp"));
+        view->setPlainText("int y = 2;\n");
+        QCOMPARE(view->languageName(), QString("cpp"));
+        // Enter indents after a brace, as in any C++ file
+        view->setPlainText("if (true) {");
+        QTest::keyClick(view.get(), Qt::Key_End);
+        QTest::keyClick(view.get(), Qt::Key_Return);
+        QCOMPARE(view->toPlainText(), QString("if (true) {\n    "));
+        // another language, and none at all
+        view->setLanguageOverride("python");
+        QCOMPARE(view->languageName(), QString("python"));
+        view->setLanguageOverride("none");
+        QCOMPARE(view->languageName(), QString());
+        QVERIFY(!view->syntaxColorAt(0).isValid());
+        view->setPlainText("if (true) {");
+        QTest::keyClick(view.get(), Qt::Key_End);
+        QTest::keyClick(view.get(), Qt::Key_Return);
+        QCOMPARE(view->toPlainText(), QString("if (true) {\n"));
+        // and back to the file name
+        view->setLanguageOverride(QString());
+        QCOMPARE(view->languageName(), QString());
+        view->setFileName("main.c");
+        QCOMPARE(view->languageName(), QString("c"));
+        QCOMPARE(view->detectedLanguage(), QString("c"));
+    }
+    void noneTurnsOffTheColorsOfACodeFile()
+    {
+        auto view = make("int x = 1;\n");
+        view->setFileName("main.cpp");
+        QVERIFY(waitUntil([&] { return view->syntaxColorAt(0).isValid(); }));
+        view->setLanguageOverride("none");
+        QCOMPARE(view->languageName(), QString());
+        QCOMPARE(view->detectedLanguage(), QString("cpp"));
+        QVERIFY(!view->syntaxColorAt(0).isValid());
+    }
+
     void hugeTextGetsNoSyntaxWork()
     {
         auto view = make("int x;\n");

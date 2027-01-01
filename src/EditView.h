@@ -62,6 +62,13 @@ public:
     void setFileName(const QString &fileName);
     // "c", "cpp", or empty when there is no highlighting.
     QString languageName() const { return m_languageName; }
+    // A language chosen by hand whatever the file is called: a language name
+    // ("cpp"), Editor::plainTextLanguage() for none, or empty to go by the
+    // file name. It also decides what Enter indents after.
+    void setLanguageOverride(const QString &name);
+    QString languageOverride() const { return m_languageOverride; }
+    // What the file name alone gives: "cpp", or empty.
+    QString detectedLanguage() const;
     // The color the text at `offset` is drawn in, or an invalid color for
     // the ordinary text color. For tests.
     QColor syntaxColorAt(size_t offset) const;
@@ -244,6 +251,8 @@ private:
     std::array<TokenStyle, size_t(highlight::Token::Count)> m_theme;
     highlight::HighlightMap m_highlights;
     QString m_languageName;
+    QString m_languageOverride;
+    std::string indentOpeners() const;
     QString m_fileName;
     bool m_resetting = false;
     std::atomic<bool> m_highlightPosted{false};

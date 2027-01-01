@@ -16,6 +16,11 @@ public:
     QWidget *widget() const override;
     void setText(const QString &text) override;
     void setFileName(const QString &fileName) override;
+    bool canChooseLanguage() const override { return true; }
+    QString language() const override;
+    QString detectedLanguage() const override;
+    QString languageOverride() const override;
+    void setLanguageOverride(const QString &name) override;
     void setChangeBase(const std::optional<QString> &base) override;
     bool setWordWrap(bool on) override;
     QString text() const override;

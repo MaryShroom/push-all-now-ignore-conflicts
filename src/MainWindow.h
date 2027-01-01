@@ -27,6 +27,7 @@ class QCloseEvent;
 class QDockWidget;
 class QFileSystemModel;
 class QLabel;
+class QToolButton;
 class QMenu;
 class QTabWidget;
 class FindBar;
@@ -164,11 +165,14 @@ private:
     bool maybeSave(Editor *editor);
     void updateEncodingLabel();
     void updateCursorLabel();
+    void updateLanguageButton();
     void cycleTab(int step);
 
     QString m_rootPath;
     QLabel *m_cursorLabel = nullptr;
     QLabel *m_encodingLabel = nullptr;
+    QToolButton *m_languageButton = nullptr;
+    QMenu *m_languageMenu = nullptr;
     QHash<const Editor *, OpenFile> m_files;
     QMenu *m_fileMenu = nullptr;
     QMenu *m_viewMenu = nullptr;

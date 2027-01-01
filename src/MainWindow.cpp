@@ -21,7 +21,10 @@
 #include "git/PushToRemotes.h"
 #include "git/GitCli.h"
 #include "git/RepoSession.h"
+#include "highlight/Languages.h"
 
+#include <QActionGroup>
+#include <QToolButton>
 #include <QTimer>
 #include <QAction>
 #include <QSettings>
@@ -96,6 +99,14 @@ QString normalizeEol(QString text)
     text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
     text.replace(QLatin1Char('\r'), QLatin1Char('\n'));
     return text;
+}
+
+// How a highlight language is named in the status bar.
+QString languageTitle(const QString &name)
+{
+    static const QHash<QString, QString> titles = {{"c", "C"},           {"cpp", "C++"},        {"cmake", "CMake"},
+                                                   {"markdown", "Markdown"}, {"python", "Python"}, {"json", "JSON"}};
+    return titles.value(name, name);
 }
 
 QString eolLabel(const QString &eol)
@@ -332,6 +343,42 @@ void MainWindow::createEditorTabs()
 
     m_cursorLabel = new QLabel(this);
     statusBar()->addPermanentWidget(m_cursorLabel);
+    // The language of the text: what the file name gives, or one chosen here.
+    m_languageButton = new QToolButton(this);
+    m_languageButton->setObjectName("languageButton");
+    m_languageButton->setAutoRaise(true);
+    m_languageButton->setPopupMode(QToolButton::InstantPopup);
+    m_languageButton->setToolTip("Language Mode");
+    m_languageMenu = new QMenu(m_languageButton);
+    m_languageButton->setMenu(m_languageMenu);
+    connect(m_languageMenu, &QMenu::aboutToShow, this, [this] {
+        m_languageMenu->clear();
+        Editor *editor = currentEditor();
+        if (!editor || !editor->canChooseLanguage())
+            return;
+        auto *group = new QActionGroup(m_languageMenu);
+        auto add = [&](const QString &text, const QString &name, const QString &id) {
+            QAction *action = m_languageMenu->addAction(text);
+            action->setObjectName(id);
+            action->setCheckable(true);
+            action->setActionGroup(group);
+            action->setChecked(editor->languageOverride() == name);
+            connect(action, &QAction::triggered, this, [this, editor, name] {
+                editor->setLanguageOverride(name);
+                updateLanguageButton();
+            });
+        };
+        const QString detected = editor->detectedLanguage();
+        add(QStringLiteral("Auto Detect (%1)").arg(detected.isEmpty() ? QStringLiteral("Plain Text") : languageTitle(detected)),
+            QString(), "languageAuto");
+        m_languageMenu->addSeparator();
+        add("Plain Text", Editor::plainTextLanguage(), "languagePlain");
+        for (const std::string &name : highlight::languageNames())
+            add(languageTitle(QString::fromStdString(name)), QString::fromStdString(name),
+                "language_" + QString::fromStdString(name));
+    });
+    statusBar()->addPermanentWidget(m_languageButton);
+    m_languageButton->hide(); // until there is an editor
     m_encodingLabel = new QLabel(this);
     statusBar()->addPermanentWidget(m_encodingLabel);
 
@@ -364,6 +411,7 @@ void MainWindow::createEditorTabs()
             statusBar()->showMessage(m_rootPath);
         updateEncodingLabel();
         updateCursorLabel();
+        updateLanguageButton();
     });
 
     m_findBar = new FindBar(this);
@@ -401,6 +449,17 @@ void MainWindow::updateEncodingLabel()
     if (editor->isReadOnly())
         text += QStringLiteral("  read-only");
     m_encodingLabel->setText(text);
+}
+
+void MainWindow::updateLanguageButton()
+{
+    const Editor *editor = currentEditor();
+    const bool shown = editor && editor->canChooseLanguage() && !highlight::languageNames().empty();
+    m_languageButton->setVisible(shown);
+    if (!shown)
+        return;
+    const QString language = editor->language();
+    m_languageButton->setText(language.isEmpty() ? QStringLiteral("Plain Text") : languageTitle(language));
 }
 
 void MainWindow::updateCursorLabel()
@@ -1910,6 +1969,8 @@ void MainWindow::renameSelected()
         open.path = fileops::retarget(open.path, path, renamed.path);
         const QString fileName = QFileInfo(open.path).fileName();
         editor->setFileName(fileName); // the language follows the new extension
+        if (editor == currentEditor())
+            updateLanguageButton();
         m_tabs->setTabToolTip(i, open.path);
         updateTabTitle(editor);
     }

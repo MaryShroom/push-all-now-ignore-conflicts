@@ -74,6 +74,14 @@ const Language *languageByName(std::string_view name)
     return nullptr;
 }
 
+std::vector<std::string> languageNames()
+{
+    std::vector<std::string> names;
+    for (const Entry &entry : entries())
+        names.push_back(entry.language.name);
+    return names;
+}
+
 const Language *languageForFileName(std::string_view fileName)
 {
     auto lower = [](std::string_view text) {
@@ -104,6 +112,7 @@ const Language *languageForFileName(std::string_view fileName)
 namespace highlight {
 const Language *languageForFileName(std::string_view) { return nullptr; }
 const Language *languageByName(std::string_view) { return nullptr; }
+std::vector<std::string> languageNames() { return {}; }
 } // namespace highlight
 
 #endif
