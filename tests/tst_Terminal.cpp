@@ -46,6 +46,19 @@ bool startAndSettle(TerminalView &v, const QString &dir)
     return false;
 }
 
+// Records what the viewport is asked to paint.
+class PaintSpy : public QObject
+{
+public:
+    QRegion painted;
+    bool eventFilter(QObject *, QEvent *e) override
+    {
+        if (e->type() == QEvent::Paint)
+            painted += static_cast<QPaintEvent *>(e)->region();
+        return false;
+    }
+};
+
 QString everything(TerminalView &v)
 {
     v.selectAll();
@@ -267,6 +280,46 @@ private slots:
         v.feed("\x1b[?2004h");
         v.sendText(QString("x\x1b[201~rm -rf y"), true);
         QTRY_VERIFY2_WITH_TIMEOUT(everything(v).contains("^[[200~xrm -rf y^[[201~"), qPrintable(everything(v)), 10000);
+    }
+    void movingTheCursorRepaintsOnlyWhatChanged()
+    {
+        TerminalView v;
+        v.resize(600, 400);
+        v.setCursorBlink(false);
+        v.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&v));
+        QByteArray text = "\x1b[2J\x1b[H";
+        for (int i = 0; i < 10; ++i)
+            text += "some line of text number " + QByteArray::number(i) + "\r\n";
+        text += "prompt$ abc";
+        v.feed(text);
+        QTest::qWait(50); // painted once in full
+        PaintSpy spy;
+        v.viewport()->installEventFilter(&spy);
+        v.feed("\x1b[D");
+        QTRY_VERIFY(!spy.painted.isEmpty());
+        QTest::qWait(50);
+        const int cellH = v.cellSize().height();
+        QVERIFY2(spy.painted.boundingRect().height() <= cellH, qPrintable(QString::number(spy.painted.boundingRect().height())));
+        QVERIFY(spy.painted.boundingRect().width() <= 3 * v.cellSize().width());
+        // and the picture is what a full paint would give
+        TerminalView fresh;
+        fresh.resize(600, 400);
+        fresh.setCursorBlink(false);
+        fresh.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&fresh));
+        fresh.feed(text + "\x1b[D");
+        QTest::qWait(50);
+        QCOMPARE(v.viewport()->grab().toImage(), fresh.viewport()->grab().toImage());
+        // a change in a row repaints that row
+        spy.painted = QRegion();
+        v.feed("X");
+        QTest::qWait(50);
+        QVERIFY(!spy.painted.isEmpty());
+        QVERIFY(spy.painted.boundingRect().height() <= 2 * cellH);
+        fresh.feed("X");
+        QTest::qWait(50);
+        QCOMPARE(v.viewport()->grab().toImage(), fresh.viewport()->grab().toImage());
     }
     void coloursArePainted()
     {

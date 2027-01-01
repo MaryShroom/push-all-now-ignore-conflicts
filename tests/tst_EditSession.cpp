@@ -57,6 +57,26 @@ std::string show(const EditSession &s)
     return out;
 }
 
+// Code has braces, which the notation above uses for selections, so these tests put
+// plain carets at given offsets and read the text and the carets back.
+void place(EditSession &s, const std::string &text, std::vector<size_t> carets)
+{
+    s.reset(text);
+    std::vector<Selection> items;
+    for (size_t c : carets)
+        items.push_back({c, c, std::nullopt});
+    s.setSelections(SelectionSet(items, items.size() - 1));
+    s.buffer().markSaved();
+}
+std::vector<size_t> carets(const EditSession &s)
+{
+    std::vector<size_t> out;
+    for (const Selection &sel : s.selections().items())
+        out.push_back(sel.head);
+    return out;
+}
+QString textOf(const EditSession &s) { return QString::fromStdString(s.buffer().text()); }
+
 #define SHOWS(session, expected) QCOMPARE(QString::fromStdString(show(session)), QString(expected))
 
 // Rows of the text in `s` with the lines of `map` hidden.
@@ -529,6 +549,178 @@ private slots:
         load(s, "  a[bc]d");
         s.insertNewline();
         SHOWS(s, "  a\n  |d");
+    }
+
+    void newlineAfterAnOpenerIndentsOneLevel()
+    {
+        EditSession s;
+        s.setIndentOpeners("{([");
+        place(s, "if (x) {", {8});
+        s.insertNewline();
+        QCOMPARE(textOf(s), QString("if (x) {\n    "));
+        QCOMPARE(carets(s), std::vector<size_t>{13});
+        place(s, "    if (y) {  ", {16}); // spaces after it do not matter, and the indentation is kept
+        s.insertNewline();
+        QCOMPARE(textOf(s), QString("    if (y) {  \n        "));
+        place(s, "f(", {2});
+        s.insertNewline();
+        QCOMPARE(textOf(s), QString("f(\n    "));
+        place(s, "a[", {2});
+        s.insertNewline();
+        QCOMPARE(textOf(s), QString("a[\n    "));
+        // the tab an indent unit of "\t" means
+        s.setIndentUnit("\t");
+        place(s, "\tx {", {4});
+        s.insertNewline();
+        QCOMPARE(textOf(s), QString("\tx {\n\t\t"));
+        s.setIndentUnit("  ");
+        place(s, "x {", {3});
+        s.insertNewline();
+        QCOMPARE(textOf(s), QString("x {\n  "));
+    }
+    void newlineOnlyIndentsAfterAnOpenerAtTheCaret()
+    {
+        EditSession s;
+        s.setIndentOpeners("{([");
+        place(s, "x = 1;", {6});
+        s.insertNewline();
+        QCOMPARE(textOf(s), QString("x = 1;\n"));
+        place(s, "}", {1}); // a closer is not an opener
+        s.insertNewline();
+        QCOMPARE(textOf(s), QString("}\n"));
+        place(s, "if (x) { y", {10}); // the opener is not what is in front of the caret
+        s.insertNewline();
+        QCOMPARE(textOf(s), QString("if (x) { y\n"));
+        place(s, "{ a", {1}); // text after the caret moves down with it
+        s.insertNewline();
+        QCOMPARE(textOf(s), QString("{\n     a"));
+        place(s, "a {", {3});
+        s.setSelections(SelectionSet({Selection{0, 3, std::nullopt}}, 0)); // a selection is replaced, then no opener is before it
+        s.insertNewline();
+        QCOMPARE(textOf(s), QString("\n"));
+    }
+    void newlineWithoutOpenersOnlyKeepsTheIndentation()
+    {
+        EditSession s; // prose, or a file that is not code
+        place(s, "  if (x) {", {10});
+        s.insertNewline();
+        QCOMPARE(textOf(s), QString("  if (x) {\n  "));
+    }
+    void newlineBetweenABracketPairGivesTheCloserALine()
+    {
+        EditSession s;
+        s.setIndentOpeners("{([");
+        place(s, "if (x) {}", {8});
+        s.insertNewline();
+        QCOMPARE(textOf(s), QString("if (x) {\n    \n}"));
+        QCOMPARE(carets(s), std::vector<size_t>{13}); // on the empty line between
+        s.undo();
+        QCOMPARE(textOf(s), QString("if (x) {}")); // one step
+        QCOMPARE(carets(s), std::vector<size_t>{8});
+        place(s, "  f() {}", {7});
+        s.insertNewline();
+        QCOMPARE(textOf(s), QString("  f() {\n      \n  }"));
+        QCOMPARE(carets(s), std::vector<size_t>{14});
+        place(s, "f()", {2});
+        s.insertNewline();
+        QCOMPARE(textOf(s), QString("f(\n    \n)"));
+        QCOMPARE(carets(s), std::vector<size_t>{7});
+        place(s, "{)", {1}); // not a pair
+        s.insertNewline();
+        QCOMPARE(textOf(s), QString("{\n    )"));
+        QCOMPARE(carets(s), std::vector<size_t>{6});
+    }
+    void newlineWorksAtSeveralCarets()
+    {
+        EditSession s;
+        s.setIndentOpeners("{([");
+        place(s, "a {}\nb {", {3, 8});
+        s.insertNewline();
+        QCOMPARE(textOf(s), QString("a {\n    \n}\nb {\n    "));
+        QCOMPARE(carets(s), (std::vector<size_t>{8, 19}));
+        s.undo();
+        QCOMPARE(textOf(s), QString("a {}\nb {"));
+    }
+    void pythonColonOpensABlock()
+    {
+        EditSession s;
+        s.setIndentOpeners("{([:");
+        place(s, "def f():", {8});
+        s.insertNewline();
+        QCOMPARE(textOf(s), QString("def f():\n    "));
+        place(s, "x = {}", {5});
+        s.insertNewline();
+        QCOMPARE(textOf(s), QString("x = {\n    \n}")); // a pair, as in C
+    }
+    void aClosingBracketOnAnIndentLineTakesALevelOff()
+    {
+        EditSession s;
+        s.setIndentOpeners("{([");
+        place(s, "if (x) {\n    ", {13});
+        s.insertText("}");
+        QCOMPARE(textOf(s), QString("if (x) {\n}"));
+        QCOMPARE(carets(s), std::vector<size_t>{10});
+        place(s, "a {\n        ", {12}); // two levels: one comes off
+        s.insertText("}");
+        QCOMPARE(textOf(s), QString("a {\n    }"));
+        place(s, "a {\n  ", {6}); // less than a level: all of it
+        s.insertText(")");
+        QCOMPARE(textOf(s), QString("a {\n)"));
+        place(s, "a {\n\t\t", {6});
+        s.insertText("]");
+        QCOMPARE(textOf(s), QString("a {\n\t]"));
+        place(s, "a {\n    x", {9}); // text before the caret: a plain character
+        s.insertText("}");
+        QCOMPARE(textOf(s), QString("a {\n    x}"));
+        place(s, "a {\n    ", {8});
+        s.insertText("x"); // and only a closer does it
+        QCOMPARE(textOf(s), QString("a {\n    x"));
+        place(s, "a {\n    ", {8});
+        s.insertText("}}"); // typed one at a time: pasting two is just text
+        QCOMPARE(textOf(s), QString("a {\n    }}"));
+        place(s, "a {\n    ", {8});
+        s.undo();
+        place(s, "a {\n    ", {8});
+        s.insertText("}");
+        s.undo();
+        QCOMPARE(textOf(s), QString("a {\n    ")); // one undo step
+    }
+    void aClosingBracketAtSeveralCarets()
+    {
+        EditSession s;
+        s.setIndentOpeners("{([");
+        place(s, "a\n    \nb\n    ", {6, 13});
+        s.insertText("}");
+        QCOMPARE(textOf(s), QString("a\n}\nb\n}"));
+        QCOMPARE(carets(s), (std::vector<size_t>{3, 7}));
+    }
+    void aClosingBracketIsPlainWithoutOpeners()
+    {
+        EditSession s;
+        place(s, "    ", {4});
+        s.insertText("}");
+        QCOMPARE(textOf(s), QString("    }"));
+    }
+    void theIndentationAFileHasIsDetected()
+    {
+        auto detect = [](const std::string &text) {
+            EditSession s;
+            s.reset(text);
+            return EditSession::detectIndentUnit(s.rope());
+        };
+        QCOMPARE(QString::fromStdString(detect("a\n    b\n        c\n    d\n")), QString("    "));
+        QCOMPARE(QString::fromStdString(detect("a\n  b\n    c\n  d\n")), QString("  "));
+        QCOMPARE(QString::fromStdString(detect("a\n\tb\n\t\tc\n")), QString("\t"));
+        QCOMPARE(QString::fromStdString(detect("a\nb\n")), QString()); // nothing indented: no say
+        QCOMPARE(QString::fromStdString(detect("")), QString());
+        // the stars of a block comment, and a line lined up under an argument, are not a level
+        QCOMPARE(QString::fromStdString(detect("/*\n * x\n */\nf\n    g\n")), QString("    "));
+        QCOMPARE(QString::fromStdString(detect("f(a,\n          b)\n    g\n")), QString("    "));
+        // tabs and spaces mixed: the more common wins
+        QCOMPARE(QString::fromStdString(detect("a\n\tb\n\tc\n    d\n")), QString("\t"));
+        QCOMPARE(QString::fromStdString(detect("a\n\tb\n    c\n    d\n")), QString("    "));
+        // blank lines of spaces do not count
+        QCOMPARE(QString::fromStdString(detect("a\n   \n      \n    b\n")), QString("    "));
     }
 
     void tabInsertsToTheNextStopOrATab()

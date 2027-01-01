@@ -7,6 +7,7 @@
 #include "SessionState.h"
 #include "TerminalPanel.h"
 #include "TerminalView.h"
+#include "CommitPanel.h"
 #include "DiffView.h"
 #include "TestRepo.h"
 
@@ -19,6 +20,7 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPointer>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSettings>
 #include <QStatusBar>
@@ -737,6 +739,39 @@ private slots:
         QSettings settings("PANIC", "panic");
         const session::State state = session::load(settings);
         QCOMPARE(state.files, QStringList{fx.repo.file("a.txt")});
+    }
+
+    void committingDoesNotResizeTheWindow()
+    {
+        TestRepo repo;
+        repo.write("a.txt", "one\n");
+        repo.commitAll("first");
+        repo.write("a.txt", "two\n");
+        repo.write("b.txt", "new\n");
+        repo.git({"add", "-A"});
+        Win w;
+        w.window.resize(780, 480);
+        w.window.show();
+        w.window.openFolder(repo.path());
+        auto *panel = w.window.findChild<CommitPanel *>();
+        QVERIFY(panel);
+        QTRY_VERIFY(panel->isVisible());
+        QTest::qWait(300);
+        const QSize size = w.window.size();
+        const QSize minimum = w.window.minimumSizeHint();
+        const int panelMinimum = panel->minimumSizeHint().height();
+        panel->findChild<QPlainTextEdit *>()->setPlainText("A commit message");
+        for (auto *b : panel->findChildren<QPushButton *>())
+            if (b->text() == "Commit")
+                b->click();
+        QTRY_VERIFY(panel->resultVisible());
+        QTest::qWait(200);
+        // Showing the result must not raise the smallest size the window can
+        // have, or a short screen grows (and maximizes) the window on commit.
+        QVERIFY(panel->minimumSizeHint().height() <= panelMinimum + 64);
+        QVERIFY(w.window.minimumSizeHint().height() <= minimum.height() + 64);
+        QCOMPARE(w.window.size(), size);
+        QVERIFY(!w.window.isMaximized());
     }
 
     // ---- session and folder

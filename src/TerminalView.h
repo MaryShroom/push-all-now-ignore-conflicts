@@ -7,6 +7,7 @@
 #include <QKeySequence>
 #include <QList>
 #include <memory>
+#include <vector>
 
 class QTimer;
 class QUrl;
@@ -182,6 +183,15 @@ private:
     int m_cols = 80;
     int m_rows = 24;
     uint64_t m_seenGeneration = ~0ull;
+    int m_seenCursor = -1;
+    // What the last paint drew, row by row, so that output repaints only the
+    // rows (and cursor cells) that really changed: holding an arrow key moves
+    // the cursor a cell and should not redraw the whole screen.
+    void invalidateChangedRows();
+    std::vector<term::Line> m_painted;
+    std::vector<char> m_paintedOk;
+    size_t m_paintedFirst = 0;
+    QRect m_paintedCursor;
     QList<QKeySequence> m_passThrough;
 
     bool m_hasSelection = false;

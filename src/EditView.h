@@ -84,6 +84,10 @@ public:
 
     // What one level of indentation is: a tab, or some spaces.
     void setIndentUnit(const QString &unit);
+    QString indentUnit() const { return QString::fromStdString(m_session.indentUnit()); }
+    // Tab belongs to the editor: it indents, and Shift+Tab takes a level off, instead of
+    // moving the focus to the next widget.
+    bool focusNextPrevChild(bool) override { return false; }
     void setTabWidth(int tabWidth);
 
     EditSession &session() { return m_session; }

@@ -400,10 +400,35 @@ bool EditSession::selectNextOccurrence()
 bool EditSession::insertText(std::string_view text)
 {
     std::vector<Intent> intents;
+    // A closing bracket typed on a line of nothing but indentation takes one level off it.
+    const bool closing = !m_openers.empty() && text.size() == 1 && (text[0] == '}' || text[0] == ')' || text[0] == ']');
+    const Rope &rope = m_buffer.rope();
     for (const Selection &s : m_selections.items()) {
         if (s.empty() && text.empty())
             continue;
-        intents.push_back({s.start(), s.end() - s.start(), std::string(text)});
+        size_t start = s.start();
+        if (closing && s.empty()) {
+            const size_t line = rope.lineOfOffset(start);
+            const size_t lineStart = rope.lineStart(line);
+            const size_t limit = start - lineStart;
+            const std::string prefix = m_buffer.linePrefix(line, 4096);
+            const bool onlyIndent = limit > 0 && limit <= prefix.size() &&
+                                    prefix.find_first_not_of(" \t") >= limit;
+            if (onlyIndent) {
+                size_t take = 0;
+                if (prefix[limit - 1] == '\t') {
+                    take = 1;
+                } else {
+                    const size_t width = m_indentUnit[0] == '\t' ? static_cast<size_t>(m_tabWidth) : m_indentUnit.size();
+                    while (take < width && take < limit && prefix[limit - 1 - take] == ' ')
+                        ++take;
+                }
+                start -= take;
+                intents.push_back({start, s.start() - start, std::string(text)});
+                continue;
+            }
+        }
+        intents.push_back({start, s.end() - start, std::string(text)});
     }
     if (intents.empty())
         return false;
@@ -411,10 +436,23 @@ bool EditSession::insertText(std::string_view text)
     return true;
 }
 
+namespace {
+char closerFor(char opener)
+{
+    switch (opener) {
+    case '{': return '}';
+    case '(': return ')';
+    case '[': return ']';
+    default: return 0;
+    }
+}
+} // namespace
+
 bool EditSession::insertNewline()
 {
     const Rope &rope = m_buffer.rope();
     std::vector<Intent> intents;
+    std::vector<size_t> tails; // what follows the caret in the text inserted, for carets that stay in the middle
     for (const Selection &s : m_selections.items()) {
         const size_t line = rope.lineOfOffset(s.start());
         const size_t lineStart = rope.lineStart(line);
@@ -423,9 +461,34 @@ bool EditSession::insertNewline()
         size_t blank = 0;
         while (blank < text.size() && blank < limit && (text[blank] == ' ' || text[blank] == '\t'))
             ++blank;
-        intents.push_back({s.start(), s.end() - s.start(), "\n" + text.substr(0, blank)});
+        const std::string indent = text.substr(0, blank);
+        std::string inserted = "\n" + indent;
+        size_t tail = 0;
+        if (!m_openers.empty() && limit <= text.size()) {
+            // the last character before the caret that is not a space
+            size_t before = limit;
+            while (before > 0 && (text[before - 1] == ' ' || text[before - 1] == '\t'))
+                --before;
+            if (before > 0 && m_openers.find(text[before - 1]) != std::string::npos) {
+                inserted += m_indentUnit;
+                // the caret sits right in front of the matching closer: it gets its own line
+                const char closer = closerFor(text[before - 1]);
+                if (closer && s.empty() && s.start() < rope.size() && before == limit &&
+                    rope.substr(s.start(), 1)[0] == closer) {
+                    tail = 1 + indent.size();
+                    inserted += "\n" + indent;
+                }
+            }
+        }
+        intents.push_back({s.start(), s.end() - s.start(), std::move(inserted)});
+        tails.push_back(tail);
     }
-    commit(intents, cursorsAfter(intents));
+    SelectionSet after = cursorsAfter(intents);
+    std::vector<Selection> moved = after.items();
+    for (size_t i = 0; i < moved.size(); ++i) {
+        moved[i].anchor = moved[i].head = moved[i].head - tails[i];
+    }
+    commit(intents, SelectionSet(std::move(moved), after.primaryIndex()));
     return true;
 }
 
@@ -777,4 +840,36 @@ bool EditSession::redo()
         return false;
     restore(m_history[step].after);
     return true;
+}
+
+std::string EditSession::detectIndentUnit(const Rope &rope)
+{
+    const size_t lines = std::min<size_t>(rope.lineCount(), 2000);
+    size_t smallest = 0;
+    size_t tabs = 0, spaces = 0;
+    for (size_t line = 0; line < lines; ++line) {
+        const size_t start = rope.lineStart(line);
+        const size_t end = rope.lineEnd(line);
+        if (end == start)
+            continue;
+        const std::string head = rope.substr(start, std::min<size_t>(end - start, 17));
+        if (head[0] == '\t') {
+            ++tabs;
+        } else if (head[0] == ' ') {
+            size_t n = 0;
+            while (n < head.size() && head[n] == ' ')
+                ++n;
+            // blank; or a single space (the stars of a block comment); or a line lined up under something
+            if (n == head.size() || n < 2 || n > 8)
+                continue;
+            ++spaces;
+            if (smallest == 0 || n < smallest)
+                smallest = n;
+        }
+    }
+    if (tabs > spaces)
+        return "\t";
+    if (spaces == 0)
+        return {};
+    return std::string(smallest, ' ');
 }

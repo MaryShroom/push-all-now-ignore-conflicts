@@ -207,13 +207,38 @@ void TerminalView::feed(const QByteArray &data)
 
 void TerminalView::afterOutput()
 {
-    if (m_seenGeneration == m_screen.generation())
+    // Moving the cursor alone does not change the screen's generation, but it
+    // has to be drawn all the same.
+    const int cursorKey = (m_screen.cursorRow() * 65536 + m_screen.cursorCol()) * 2 + (m_screen.cursorVisible() ? 1 : 0);
+    if (m_seenGeneration == m_screen.generation() && m_seenCursor == cursorKey)
         return;
     m_seenGeneration = m_screen.generation();
+    m_seenCursor = cursorKey;
     clearHover();
     syncScrollBar();
-    viewport()->update();
+    invalidateChangedRows();
     restartBlink();
+}
+
+void TerminalView::invalidateChangedRows()
+{
+    const size_t first = size_t(firstVisibleLine());
+    const size_t total = m_screen.lineCount();
+    const int rows = std::min<int>(m_rows, int(total > first ? total - first : 0));
+    if (first != m_paintedFirst || size_t(rows) != m_painted.size() || m_paintedOk.size() != m_painted.size()) {
+        viewport()->update();
+        return;
+    }
+    QRegion dirty;
+    for (int row = 0; row < rows; ++row) {
+        const term::Line &line = m_screen.line(first + size_t(row));
+        if (!m_paintedOk[size_t(row)] || line.cells != m_painted[size_t(row)].cells)
+            dirty += QRect(0, row * m_cellH, viewport()->width(), m_cellH);
+    }
+    // The cursor may have moved, appeared or gone: both of its cells.
+    dirty += m_paintedCursor;
+    dirty += QRect(m_screen.cursorCol() * m_cellW, m_screen.cursorRow() * m_cellH, m_cellW, m_cellH);
+    viewport()->update(dirty);
 }
 
 // ---- drawing ------------------------------------------------------------------
@@ -279,11 +304,12 @@ QPoint TerminalView::pointForCell(int row, int col) const
     return QPoint(col * m_cellW, row * m_cellH);
 }
 
-void TerminalView::paintEvent(QPaintEvent *)
+void TerminalView::paintEvent(QPaintEvent *event)
 {
     QPainter p(viewport());
+    const QRect dirty = event->rect();
     const QColor defaultBg = palette().color(QPalette::Base);
-    p.fillRect(viewport()->rect(), defaultBg);
+    p.fillRect(dirty, defaultBg);
     p.setFont(m_font);
 
     const size_t first = size_t(firstVisibleLine());
@@ -296,11 +322,20 @@ void TerminalView::paintEvent(QPaintEvent *)
     QFont boldItalicFont = boldFont;
     boldItalicFont.setItalic(true);
 
+    if (first != m_paintedFirst || size_t(rows) != m_painted.size()) {
+        m_painted.assign(size_t(rows), term::Line{});
+        m_paintedOk.assign(size_t(rows), 0);
+        m_paintedFirst = first;
+    }
     static const Cell blank;
     for (int row = 0; row < rows; ++row) {
         const size_t lineIndex = first + size_t(row);
         const term::Line &line = m_screen.line(lineIndex);
         const int y = row * m_cellH;
+        if (y + m_cellH <= dirty.top() || y > dirty.bottom())
+            continue; // not part of this repaint
+        m_painted[size_t(row)] = line;
+        m_paintedOk[size_t(row)] = 1;
         auto cellAtCol = [&](int c) -> const Cell & {
             return size_t(c) < line.cells.size() ? line.cells[size_t(c)] : blank;
         };
@@ -361,6 +396,7 @@ void TerminalView::paintEvent(QPaintEvent *)
         const int row = m_screen.cursorRow();
         const int col = m_screen.cursorCol();
         const QRect cell(col * m_cellW, row * m_cellH, m_cellW, m_cellH);
+        m_paintedCursor = cell;
         const Cell &under = m_screen.cell(row, col);
         const QColor cursorColor = palette().color(QPalette::Text);
         if (!hasFocus()) {

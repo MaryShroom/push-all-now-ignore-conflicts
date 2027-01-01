@@ -10,6 +10,8 @@
 #include <QScrollBar>
 #include <QSignalSpy>
 #include <QTextCharFormat>
+#include <QLineEdit>
+#include <QVBoxLayout>
 #include <QtTest>
 
 class tst_EditView : public QObject
@@ -192,6 +194,97 @@ private slots:
         QCOMPARE(shown(*view), QString("hello[ world\nsecond]"));
     }
 
+    void tabStaysInTheEditorWhateverElseCanTakeFocus()
+    {
+        QWidget window;
+        auto *layout = new QVBoxLayout(&window);
+        auto *before = new QLineEdit(&window);
+        auto *view = new EditView(&window);
+        auto *after = new QLineEdit(&window);
+        layout->addWidget(before);
+        layout->addWidget(view);
+        layout->addWidget(after);
+        window.resize(500, 300);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowActive(&window));
+        view->setPlainText("one\ntwo");
+        view->setFocus();
+        QTRY_VERIFY(view->hasFocus());
+        QTest::keyClick(view, Qt::Key_Tab); // at the start: an indent
+        QCOMPARE(view->toPlainText(), QString("    one\ntwo"));
+        QVERIFY(view->hasFocus());
+        QVERIFY(!after->hasFocus());
+        QTest::keyClick(view, Qt::Key_Backtab, Qt::ShiftModifier);
+        QCOMPARE(view->toPlainText(), QString("one\ntwo"));
+        QVERIFY(view->hasFocus());
+        QVERIFY(!before->hasFocus());
+    }
+    void tabAndShiftTabIndentAndOutdentSeveralLines()
+    {
+        auto view = make("a\nb\n\nc");
+        QTest::keyClick(view.get(), Qt::Key_A, Qt::ControlModifier);
+        QTest::keyClick(view.get(), Qt::Key_Tab);
+        QCOMPARE(view->toPlainText(), QString("    a\n    b\n\n    c"));
+        QTest::keyClick(view.get(), Qt::Key_Backtab, Qt::ShiftModifier);
+        QCOMPARE(view->toPlainText(), QString("a\nb\n\nc"));
+    }
+    void enterAfterABraceIndentsInCodeFiles()
+    {
+        auto view = make();
+        view->setFileName("main.cpp");
+        view->setPlainText("if (true) {");
+        QTest::keyClick(view.get(), Qt::Key_End);
+        QTest::keyClick(view.get(), Qt::Key_Return);
+        QCOMPARE(view->toPlainText(), QString("if (true) {\n    "));
+        QTest::keyClicks(view.get(), "if (false) {");
+        QTest::keyClick(view.get(), Qt::Key_Return);
+        QTest::keyClicks(view.get(), "}");
+        QCOMPARE(view->toPlainText(), QString("if (true) {\n    if (false) {\n    }"));
+        QTest::keyClick(view.get(), Qt::Key_Return);
+        QTest::keyClicks(view.get(), "}");
+        QCOMPARE(view->toPlainText(), QString("if (true) {\n    if (false) {\n    }\n}"));
+    }
+    void enterBetweenBracesMakesALineForTheCloser()
+    {
+        auto view = make();
+        view->setFileName("a.cpp");
+        view->setPlainText("void f() {}");
+        QTest::keyClick(view.get(), Qt::Key_End);
+        QTest::keyClick(view.get(), Qt::Key_Left);
+        QTest::keyClick(view.get(), Qt::Key_Return);
+        QCOMPARE(view->toPlainText(), QString("void f() {\n    \n}"));
+        QTest::keyClicks(view.get(), "return;");
+        QCOMPARE(view->toPlainText(), QString("void f() {\n    return;\n}"));
+    }
+    void enterIsPlainInFilesThatAreNotCode()
+    {
+        auto view = make();
+        view->setFileName("notes.txt");
+        view->setPlainText("see (below");
+        QTest::keyClick(view.get(), Qt::Key_End);
+        QTest::keyClick(view.get(), Qt::Key_Return);
+        QCOMPARE(view->toPlainText(), QString("see (below\n"));
+        view->setFileName("Makefile"); // no suffix: unknown, so plain
+        view->setPlainText("all: {");
+        QTest::keyClick(view.get(), Qt::Key_End);
+        QTest::keyClick(view.get(), Qt::Key_Return);
+        QCOMPARE(view->toPlainText(), QString("all: {\n"));
+    }
+    void aFileKeepsItsOwnIndentUnit()
+    {
+        auto view = make();
+        view->setFileName("a.cpp");
+        view->setPlainText("f() {\n  x;\n  if (y) {\n    z;\n  }\n}\n");
+        QCOMPARE(view->indentUnit(), QString("  "));
+        view->setPlainText("f() {\n\tx;\n}\n");
+        QCOMPARE(view->indentUnit(), QString("\t"));
+        view->setPlainText("f() {\n        x;\n}\n"); // eight is a level here
+        QCOMPARE(view->indentUnit(), QString("        "));
+        view->setPlainText("no indentation at all\n"); // nothing to learn from: as it was
+        QCOMPARE(view->indentUnit(), QString("        "));
+        view->setPlainText("f() {\n    x;\n}\n");
+        QCOMPARE(view->indentUnit(), QString("    "));
+    }
     void deletingAndNewlineAndTab()
     {
         auto view = make("  foo bar");
@@ -204,6 +297,8 @@ private slots:
         QCOMPARE(view->toPlainText(), QString("  foo\n  "));
         QTest::keyClick(view.get(), Qt::Key_Tab);
         QCOMPARE(view->toPlainText(), QString("  foo\n    "));
+        QTest::keyClick(view.get(), Qt::Key_Backtab); // the text is indented by two, so that is a level
+        QCOMPARE(view->toPlainText(), QString("  foo\n  "));
         QTest::keyClick(view.get(), Qt::Key_Backtab);
         QCOMPARE(view->toPlainText(), QString("  foo\n"));
         QTest::keyClick(view.get(), Qt::Key_Up);

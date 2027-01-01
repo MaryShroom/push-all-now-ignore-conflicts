@@ -43,6 +43,17 @@ public:
     // "\t", or some spaces.
     void setIndentUnit(std::string unit) { m_indentUnit = unit.empty() ? std::string("    ") : std::move(unit); }
     const std::string &indentUnit() const { return m_indentUnit; }
+    // Smart indentation, for code: Enter after one of `openers` (the last character before
+    // the caret on the line) indents one level deeper, and Enter between an opener and its
+    // closer puts the closer on a line of its own. Typing a closing bracket on a line
+    // that is only indentation takes one level back off. Empty: Enter only keeps the
+    // indentation of the line, and nothing is taken off.
+    void setIndentOpeners(std::string openers) { m_openers = std::move(openers); }
+    const std::string &indentOpeners() const { return m_openers; }
+    // What a text indents with: "\t" if its indented lines start with tabs, otherwise the
+    // smallest indentation seen (2 to 8 spaces) among the first lines that have one.
+    // Empty when no line is indented.
+    static std::string detectIndentUnit(const Rope &rope);
 
     // Up, Down, PageUp, PageDown and addCaret move by rows on screen. A row is
     // not always a line: folding hides lines, and soft wrap cuts a line into
@@ -158,5 +169,6 @@ private:
     RowFinder m_rowFinder;
     int m_tabWidth = 4;
     std::string m_indentUnit = "    ";
+    std::string m_openers;
     std::unordered_map<uint64_t, StepSelections> m_history;
 };

@@ -203,7 +203,12 @@ void CommitPanel::showResult(bool success, const QString &heading, const QString
     m_result->setPlainText(details);
     // As tall as the text needs, up to a limit: one line of hook output should not take a big box.
     const int lines = std::max(1, m_result->document()->blockCount());
-    m_result->setFixedHeight(std::min(140, lines * m_result->fontMetrics().lineSpacing() + 14));
+    // A ceiling, not a fixed height: a fixed one raises the panel's minimum
+    // size, which on a short screen makes the window grow (and be maximized
+    // by the window manager) the moment a commit finishes.
+    const int wanted = std::min(140, lines * m_result->fontMetrics().lineSpacing() + 14);
+    m_result->setMaximumHeight(wanted);
+    m_result->setMinimumHeight(std::min(wanted, m_result->fontMetrics().lineSpacing() + 14));
     m_resultHeading->setVisible(true);
     m_resultHide->setVisible(true);
     m_result->setVisible(!details.trimmed().isEmpty());

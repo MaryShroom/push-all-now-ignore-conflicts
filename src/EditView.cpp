@@ -22,6 +22,25 @@
 #include <QMouseEvent>
 #include <QScrollBar>
 #include <QTextCharFormat>
+#include <QFileInfo>
+#include <QSet>
+
+namespace {
+// Which characters at the end of a line make Enter indent a level deeper, for a file
+// of this kind. Only code: in prose a "(" at the end of a line means nothing.
+std::string indentOpenersFor(const QString &fileName)
+{
+    static const QSet<QString> braces = {"c", "h", "cc", "cpp", "cxx", "hpp", "hh", "hxx", "ipp", "js", "mjs", "ts", "jsx", "tsx",
+                                         "java", "kt", "cs", "go", "rs", "swift", "php", "css", "scss", "json", "qml", "glsl", "m", "mm"};
+    const QString suffix = QFileInfo(fileName).suffix().toLower();
+    if (suffix == QLatin1String("py"))
+        return "{([:";
+    if (braces.contains(suffix) || suffix == QLatin1String("cmake") || QFileInfo(fileName).fileName() == QLatin1String("CMakeLists.txt"))
+        return "{([";
+    return {};
+}
+
+} // namespace
 
 #include <algorithm>
 
@@ -144,6 +163,7 @@ QColor EditView::syntaxColorAt(size_t offset) const
 void EditView::setFileName(const QString &fileName)
 {
     m_fileName = fileName;
+    m_session.setIndentOpeners(indentOpenersFor(fileName));
     updateLanguage();
     if (!m_highlighter)
         submitIndentFolds();
@@ -223,6 +243,7 @@ void EditView::wantHighlights()
 void EditView::setFileName(const QString &fileName)
 {
     m_fileName = fileName;
+    m_session.setIndentOpeners(indentOpenersFor(fileName));
     submitIndentFolds();
 }
 bool EditView::updateLanguage() { return false; }
@@ -453,6 +474,8 @@ void EditView::setPlainText(const QString &text)
     m_resetting = true; // not an edit: the highlighter starts over below
     m_session.reset(toUtf8(text));
     m_resetting = false;
+    if (const std::string unit = EditSession::detectIndentUnit(m_session.rope()); !unit.empty())
+        m_session.setIndentUnit(unit); // a file keeps the indentation it has
     setRope(m_session.rope());
     m_syncing = false;
     m_highlights.clear();
