@@ -4,6 +4,8 @@
 #include "RopeCells.h"
 
 #include <algorithm>
+#include <cctype>
+#include <optional>
 
 namespace {
 
@@ -397,6 +399,72 @@ bool EditSession::selectNextOccurrence()
 
 // ---- editing ------------------------------------------------------------------
 
+namespace {
+std::string_view trimmed(std::string_view text)
+{
+    const size_t first = text.find_first_not_of(" \t");
+    if (first == std::string_view::npos)
+        return {};
+    const size_t last = text.find_last_not_of(" \t\r");
+    return text.substr(first, last - first + 1);
+}
+size_t indentOf(std::string_view text) { return std::min(text.find_first_not_of(" \t"), text.size()); }
+bool startsWord(std::string_view text, std::string_view word)
+{
+    return text.starts_with(word) && (text.size() == word.size() || !(std::isalnum(static_cast<unsigned char>(text[word.size()])) || text[word.size()] == '_'));
+}
+
+// The indentation a line of C-like code should have once `typed` (the line's text up to
+// the caret, including the character just typed) is there: `else` lines up with the
+// `if` it belongs to, `case` and `default` with the case before them. Empty when the
+// line stays as it is. `indent` is its present indentation.
+std::optional<std::string> alignedIndent(const Rope &rope, size_t line, std::string_view typed, std::string_view indent)
+{
+    const bool isElse = typed == "else";
+    const bool isCase = typed.ends_with(':') && (startsWord(typed, "case") || typed == "default:");
+    if (!isElse && !isCase)
+        return std::nullopt;
+    constexpr size_t kLines = 400;
+    size_t seen = 0;
+    bool skipping = false;
+    size_t skipIndent = 0;
+    for (size_t l = line; l-- > 0 && seen < kLines; ++seen) {
+        const std::string text = rope.substr(rope.lineStart(l), rope.lineEnd(l) - rope.lineStart(l));
+        const std::string_view body = trimmed(text);
+        if (body.empty())
+            continue;
+        const size_t theirs = indentOf(text);
+        const bool theirIsCase = startsWord(body, "case") || startsWord(body, "default");
+        if (isCase) {
+            if (skipping) {
+                if (theirs > skipIndent)
+                    continue; // inside the block that was closed
+                skipping = false;
+                if (theirs == skipIndent)
+                    continue; // the line that opened it
+            }
+            if (theirs > indent.size())
+                continue; // inside something nested
+            if (body.starts_with('}') && theirs <= indent.size()) {
+                skipping = true; // a block that ended here has cases of its own
+                skipIndent = theirs;
+                continue;
+            }
+            if (theirIsCase)
+                return theirs < indent.size() ? std::optional<std::string>(text.substr(0, theirs)) : std::nullopt;
+            if (theirs < indent.size())
+                return std::nullopt; // the switch itself
+            continue;
+        }
+        if (theirs >= indent.size())
+            continue;
+        const bool chain = startsWord(body, "if") || startsWord(body, "else") || body.starts_with("} else") || body.starts_with("}else");
+        return chain ? std::optional<std::string>(text.substr(0, theirs)) : std::nullopt;
+    }
+    return std::nullopt;
+}
+} // namespace
+
 bool EditSession::insertText(std::string_view text)
 {
     std::vector<Intent> intents;
@@ -426,6 +494,24 @@ bool EditSession::insertText(std::string_view text)
                 start -= take;
                 intents.push_back({start, s.start() - start, std::string(text)});
                 continue;
+            }
+        }
+        // `else` and `case` typed on an indentation-only line line up with what they belong to.
+        if (s.empty() && !m_openers.empty() && m_openers[0] == '{' && text.size() == 1 && (text[0] == 'e' || text[0] == ':')) {
+            const size_t line = rope.lineOfOffset(start);
+            const size_t lineStart = rope.lineStart(line);
+            const size_t limit = start - lineStart;
+            const std::string prefix = m_buffer.linePrefix(line, 4096);
+            if (limit <= prefix.size() && limit > 0) {
+                const std::string_view head(prefix.data(), limit);
+                const size_t indentLength = indentOf(head);
+                const std::string typed = std::string(head.substr(indentLength)) + std::string(text);
+                if (indentLength < limit) {
+                    if (auto target = alignedIndent(rope, line, typed, head.substr(0, indentLength))) {
+                        intents.push_back({lineStart, limit, *target + typed});
+                        continue;
+                    }
+                }
             }
         }
         intents.push_back({start, s.end() - start, std::string(text)});

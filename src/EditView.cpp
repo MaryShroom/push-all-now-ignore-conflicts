@@ -22,6 +22,7 @@
 #include <QMouseEvent>
 #include <QScrollBar>
 #include <QTextCharFormat>
+#include <cstring>
 #include <QFileInfo>
 #include <QSet>
 
@@ -72,6 +73,7 @@ void EditView::setLanguageOverride(const QString &name)
         return;
     m_languageOverride = name;
     m_session.setIndentOpeners(indentOpeners());
+    updateBracketMatch();
     updateLanguage();
     if (!m_highlighter)
         submitIndentFolds();
@@ -202,6 +204,7 @@ void EditView::setFileName(const QString &fileName)
 {
     m_fileName = fileName;
     m_session.setIndentOpeners(indentOpeners());
+    updateBracketMatch();
     updateLanguage();
     if (!m_highlighter)
         submitIndentFolds();
@@ -255,8 +258,10 @@ void EditView::highlightsReady()
     m_highlightPosted = false;
     if (!m_highlighter)
         return;
-    if (m_highlighter->poll(m_highlights))
+    if (m_highlighter->poll(m_highlights)) {
+        updateBracketMatch(); // a bracket may turn out to be in a string
         viewport()->update();
+    }
     std::vector<FoldRange> folds;
     if (m_highlighter->takeFolds(folds))
         setFoldRanges(std::move(folds));
@@ -533,6 +538,7 @@ void EditView::setPlainText(const QString &text)
     m_pendingLongest = 0;
     m_widthDirty = false;
     ++m_widthVersion; // a width measured for the old text is not wanted
+    updateBracketMatch();
     m_lastModified = false;
     m_runs.clear();
     m_deletions.clear();
@@ -634,6 +640,7 @@ void EditView::afterCommand(bool changed)
         emit modifiedChanged(modified);
     }
     refreshFindMarks();
+    updateBracketMatch();
     emit cursorPositionChanged();
 }
 
@@ -649,6 +656,7 @@ void EditView::viewChangedSelection()
         m_syncing = false;
     }
     refreshFindMarks();
+    updateBracketMatch();
     emit cursorPositionChanged();
 }
 
@@ -1219,6 +1227,81 @@ int EditView::currentMatchNumber() const
     if (it == m_matches->end() || it->start != sel.start() || it->end != sel.end())
         return 0;
     return int(it - m_matches->begin()) + 1;
+}
+
+// The bracket at the caret (the one just before it, else the one after it) and
+// the one it pairs with, marked in the view. Brackets in strings and comments do
+// not count, as far as the syntax colors tell. The search stops after a limit, so
+// that a caret in a huge file costs nothing noticeable.
+void EditView::updateBracketMatch()
+{
+    const SelectionSet &selections = m_session.selections();
+    const Rope &rope = m_session.rope();
+    if (m_session.indentOpeners().empty() || selections.size() != 1 || !selections.primary().empty()) {
+        setBracketMarks(SIZE_MAX, SIZE_MAX);
+        return;
+    }
+    const size_t caret = selections.primary().head;
+    auto bracketAt = [&](size_t offset) -> char {
+        if (offset >= rope.size())
+            return 0;
+        const char c = rope.byteAt(offset);
+        return std::strchr("()[]{}", c) && c ? c : 0;
+    };
+    auto isCode = [&](size_t offset) {
+        std::vector<highlight::Span> spans;
+        if (!m_highlights.covers(offset, offset + 1))
+            return true;
+        m_highlights.spansIn(offset, offset + 1, spans);
+        if (spans.empty())
+            return true;
+        const highlight::Token token = spans.front().token;
+        return token != highlight::Token::String && token != highlight::Token::Comment && token != highlight::Token::Escape;
+    };
+    size_t at = SIZE_MAX;
+    char bracket = 0;
+    if (caret > 0 && (bracket = bracketAt(caret - 1)) && isCode(caret - 1))
+        at = caret - 1;
+    else if ((bracket = bracketAt(caret)) && isCode(caret))
+        at = caret;
+    if (at == SIZE_MAX) {
+        setBracketMarks(SIZE_MAX, SIZE_MAX);
+        return;
+    }
+    constexpr size_t kLimit = 200000;
+    const bool opening = bracket == '(' || bracket == '[' || bracket == '{';
+    const char partner = bracket == '(' ? ')' : bracket == ')' ? '(' : bracket == '[' ? ']' : bracket == ']' ? '[' : bracket == '{' ? '}' : '{';
+    size_t found = SIZE_MAX;
+    int depth = 0;
+    if (opening) {
+        const size_t from = at + 1;
+        const size_t to = std::min(rope.size(), from + kLimit);
+        const std::string window = from < to ? rope.substr(from, to - from) : std::string();
+        for (size_t i = 0; i < window.size() && found == SIZE_MAX; ++i) {
+            if (window[i] != bracket && window[i] != partner)
+                continue;
+            if (!isCode(from + i))
+                continue;
+            if (window[i] == bracket)
+                ++depth;
+            else if (depth-- == 0)
+                found = from + i;
+        }
+    } else {
+        const size_t from = at > kLimit ? at - kLimit : 0;
+        const std::string window = rope.substr(from, at - from);
+        for (size_t i = window.size(); i-- > 0 && found == SIZE_MAX;) {
+            if (window[i] != bracket && window[i] != partner)
+                continue;
+            if (!isCode(from + i))
+                continue;
+            if (window[i] == bracket)
+                ++depth;
+            else if (depth-- == 0)
+                found = from + i;
+        }
+    }
+    setBracketMarks(at, found);
 }
 
 void EditView::refreshFindMarks()

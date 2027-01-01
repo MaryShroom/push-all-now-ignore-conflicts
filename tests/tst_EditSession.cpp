@@ -76,6 +76,12 @@ std::vector<size_t> carets(const EditSession &s)
     return out;
 }
 QString textOf(const EditSession &s) { return QString::fromStdString(s.buffer().text()); }
+// Puts the caret at the end of `text` and types one character.
+void typeAtEnd(EditSession &s, const std::string &text, const char *typed)
+{
+    place(s, text, {text.size()});
+    s.insertText(typed);
+}
 
 #define SHOWS(session, expected) QCOMPARE(QString::fromStdString(show(session)), QString(expected))
 
@@ -551,6 +557,58 @@ private slots:
         SHOWS(s, "  a\n  |d");
     }
 
+    void elseLinesUpWithItsIf()
+    {
+        EditSession s;
+        s.setIndentOpeners("{([");
+        typeAtEnd(s, "if (x)\n    foo();\n    els", "e");
+        QCOMPARE(textOf(s), QString("if (x)\n    foo();\nelse"));
+        QCOMPARE(carets(s), std::vector<size_t>{size_t(textOf(s).size())});
+        // nested, and after an else-if
+        typeAtEnd(s, "    if (x)\n        foo();\n    else if (y)\n        bar();\n        els", "e");
+        QCOMPARE(textOf(s), QString("    if (x)\n        foo();\n    else if (y)\n        bar();\n    else"));
+        // something that is not an if chain is left alone
+        typeAtEnd(s, "while (x)\n    els", "e");
+        QCOMPARE(textOf(s), QString("while (x)\n    else"));
+        // `else` after other text on the line is not touched
+        typeAtEnd(s, "if (x)\n    foo(); els", "e");
+        QCOMPARE(textOf(s), QString("if (x)\n    foo(); else"));
+        typeAtEnd(s, "if (x) {\n} else if (y)\n    foo();\n    els", "e");
+        QCOMPARE(textOf(s), QString("if (x) {\n} else if (y)\n    foo();\nelse"));
+        // a line already where it belongs stays
+        typeAtEnd(s, "if (x) {\n} els", "e");
+        QCOMPARE(textOf(s), QString("if (x) {\n} else"));
+        typeAtEnd(s, "if (x) {\n    foo();\n}\nels", "e");
+        QCOMPARE(textOf(s), QString("if (x) {\n    foo();\n}\nelse"));
+        // one undo step takes both the dedent and the letter back
+        typeAtEnd(s, "if (x)\n    foo();\n    els", "e");
+        QVERIFY(s.undo());
+        QCOMPARE(textOf(s), QString("if (x)\n    foo();\n    els"));
+    }
+    void caseLinesUpWithTheCaseBefore()
+    {
+        EditSession s;
+        s.setIndentOpeners("{([");
+        typeAtEnd(s, "switch (x) {\n    case 1:\n        foo();\n        break;\n        case 2", ":");
+        QCOMPARE(textOf(s), QString("switch (x) {\n    case 1:\n        foo();\n        break;\n    case 2:"));
+        typeAtEnd(s, "switch (x) {\n    case 1:\n        break;\n        default", ":");
+        QCOMPARE(textOf(s), QString("switch (x) {\n    case 1:\n        break;\n    default:"));
+        // a nested switch's cases are not the ones to line up with
+        typeAtEnd(s, "switch (x) {\n    case 1:\n        switch (y) {\n        case 2:\n            break;\n        }\n        case 3", ":");
+        QVERIFY(textOf(s).endsWith("\n    case 3:"));
+        // the first case, right after the switch, stays where Enter put it
+        typeAtEnd(s, "switch (x) {\n    case 1", ":");
+        QCOMPARE(textOf(s), QString("switch (x) {\n    case 1:"));
+        // a colon elsewhere does nothing special
+        typeAtEnd(s, "a ? b", ":");
+        QCOMPARE(textOf(s), QString("a ? b:"));
+    }
+    void elseAndCaseNeedOpeners()
+    {
+        EditSession s; // no openers: plain text
+        typeAtEnd(s, "if (x)\n    foo();\n    els", "e");
+        QCOMPARE(textOf(s), QString("if (x)\n    foo();\n    else"));
+    }
     void newlineAfterAnOpenerIndentsOneLevel()
     {
         EditSession s;

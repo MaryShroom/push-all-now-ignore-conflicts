@@ -449,6 +449,15 @@ void TextView::setMarkedRanges(MarkList ranges, long current)
     viewport()->update();
 }
 
+void TextView::setBracketMarks(size_t first, size_t second)
+{
+    if (first == m_bracketFirst && second == m_bracketSecond)
+        return;
+    m_bracketFirst = first;
+    m_bracketSecond = second;
+    viewport()->update();
+}
+
 void TextView::paintLine(QPainter &painter, size_t line, const RowSeg &seg, int y, int viewportWidth) const
 {
     const QPalette &pal = palette();
@@ -532,6 +541,32 @@ void TextView::paintLine(QPainter &painter, size_t line, const RowSeg &seg, int 
             const bool current = long(it - marks.begin()) == m_currentMark;
             QColor color = current ? QColor(255, 140, 0, 150) : QColor(255, 200, 0, 80);
             painter.fillRect(QRectF(left, y, right - left, m_lineHeight), color);
+        }
+    }
+
+    // A bracket and its partner
+    if (m_bracketFirst != SIZE_MAX) {
+        const bool matched = m_bracketSecond != SIZE_MAX;
+        for (const size_t offset : {m_bracketFirst, m_bracketSecond}) {
+            if (offset == SIZE_MAX || offset < lineStart || offset >= lineEnd)
+                continue;
+            const size_t startColumn = columnOf(offset);
+            const size_t endColumn = columnOf(offset + 1);
+            if (endColumn <= startColumn || startColumn >= lastColumn + 1)
+                continue;
+            const QRectF cellRect(originX + double(startColumn) * m_cellWidth, y, double(endColumn - startColumn) * m_cellWidth,
+                                  m_lineHeight);
+            if (matched) {
+                QColor fill = pal.color(QPalette::Highlight);
+                fill.setAlpha(70);
+                painter.fillRect(cellRect, fill);
+                QColor edge = pal.color(QPalette::Text);
+                edge.setAlpha(130);
+                painter.setPen(edge);
+                painter.drawRect(cellRect.adjusted(0.5, 0.5, -0.5, -0.5));
+            } else {
+                painter.fillRect(cellRect, QColor(255, 60, 60, 120));
+            }
         }
     }
 

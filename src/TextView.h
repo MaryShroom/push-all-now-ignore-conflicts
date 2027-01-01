@@ -161,6 +161,12 @@ public:
     using MarkList = std::shared_ptr<const std::vector<ByteRange>>;
     void setMarkedRanges(MarkList ranges, long current = -1);
 
+    // Two brackets that belong together, drawn with a box behind them; `second`
+    // is SIZE_MAX for a bracket with no partner, which is drawn in red.
+    // SIZE_MAX for `first` clears it.
+    void setBracketMarks(size_t first, size_t second);
+    std::pair<size_t, size_t> bracketMarks() const { return {m_bracketFirst, m_bracketSecond}; }
+
     // Tints the line of the primary caret and draws its number in the text color.
     // Off by default; a diff viewer has no caret.
     void setHighlightCurrentLine(bool on);
@@ -380,6 +386,8 @@ private:
     SpanProvider m_spanProvider;
     GutterMarkProvider m_gutterMarks;
     bool m_highlightCurrentLine = false;
+    size_t m_bracketFirst = SIZE_MAX;
+    size_t m_bracketSecond = SIZE_MAX;
 
     QString m_preedit;
     std::string m_preeditUtf8;

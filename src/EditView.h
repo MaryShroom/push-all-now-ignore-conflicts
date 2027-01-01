@@ -204,6 +204,7 @@ private:
     void selectMatch(const ByteRange &match);
     bool searchFresh() const { return m_matches && !m_searchPending; }
     void refreshFindMarks();
+    void updateBracketMatch();
     int currentMatchNumber() const;
     QString m_findPattern;
     search::Query m_query;

@@ -1144,7 +1144,8 @@ private slots:
         view->setFileName("a.c");
         QVERIFY(waitUntil([&] { return view->syntaxColorAt(0).isValid(); }));
         view->setPlainText("// only a comment\n");
-        QVERIFY(waitUntil([&] { return view->syntaxColorAt(0).isValid(); }));
+        // The whole comment gets one color; the answer for the old text may still be on its way.
+        QVERIFY(waitUntil([&] { return view->syntaxColorAt(0).isValid() && view->syntaxColorAt(0) == view->syntaxColorAt(10); }));
         QCOMPARE(view->syntaxColorAt(0), view->syntaxColorAt(10));
     }
 
@@ -1628,6 +1629,83 @@ private slots:
         QCOMPARE(view->displayRowCount(), size_t(12 + 1));
     }
 
+    void theBracketNextToTheCaretAndItsPartnerAreMarked()
+    {
+        using P = std::pair<size_t, size_t>;
+        const P none(SIZE_MAX, SIZE_MAX);
+        auto view = make();
+        view->setFileName("main.cpp");
+        view->setPlainText("f(a[1], {2});\n");
+        auto at = [&](int column) {
+            view->setCursorPosition({0, column});
+            return view->bracketMarks();
+        };
+        QCOMPARE(at(2), P(1, 11));  // just after "(": the bracket before the caret
+        QCOMPARE(at(1), P(1, 11));  // just before it: the one after the caret
+        QCOMPARE(at(4), P(3, 5));   // [ ]
+        QCOMPARE(at(11), P(10, 8)); // after "}": back to its "{"
+        QCOMPARE(at(12), P(11, 1)); // after ")": back to its "("
+        QCOMPARE(at(0), none);
+        view->setPlainText("()\n");
+        QCOMPARE(at(1), P(0, 1)); // a pair with nothing between
+        view->setPlainText("f(a[1], {2});\n");
+        QCOMPARE(at(7), none);
+        // a selection has no caret to match
+        view->setCursorPosition({0, 2});
+        QTest::keyClick(view.get(), Qt::Key_Right, Qt::ShiftModifier);
+        QCOMPARE(view->bracketMarks(), none);
+        // it follows edits
+        view->setCursorPosition({0, 13});
+        QTest::keyClick(view.get(), Qt::Key_Left);
+        QTest::keyClick(view.get(), Qt::Key_Left); // between ")" and ";": caret 11... after "}"
+        QCOMPARE(view->bracketMarks(), P(10, 8));
+        QTest::keyClick(view.get(), Qt::Key_Home);
+        QTest::keyClicks(view.get(), "((");
+        QCOMPARE(view->bracketMarks(), P(1, SIZE_MAX)); // two new "(" with no partner; the caret is after the second
+    }
+    void aBracketWithoutAPartnerIsMarkedOnItsOwn()
+    {
+        auto view = make();
+        view->setFileName("main.cpp");
+        view->setPlainText("f(a\n");
+        view->setCursorPosition({0, 2});
+        QCOMPARE(view->bracketMarks(), std::make_pair(size_t(1), SIZE_MAX));
+        view->setPlainText("a)\n");
+        view->setCursorPosition({0, 2});
+        QCOMPARE(view->bracketMarks(), std::make_pair(size_t(1), SIZE_MAX));
+    }
+    void bracketsInStringsAndCommentsDoNotCount()
+    {
+        auto view = make();
+        view->setFileName("main.cpp");
+        view->setPlainText("f(\"x)\", 1); // )\n");
+        QVERIFY(waitUntil([&] { return view->syntaxColorAt(4).isValid(); }));
+        view->setCursorPosition({0, 2});
+        QCOMPARE(view->bracketMarks(), std::make_pair(size_t(1), size_t(9)));
+        // a bracket inside a string has no match of its own
+        view->setCursorPosition({0, 5});
+        QCOMPARE(view->bracketMarks(), std::make_pair(SIZE_MAX, SIZE_MAX));
+    }
+    void nestedBracketsOfOneKindPairUpByDepth()
+    {
+        auto view = make();
+        view->setFileName("main.cpp");
+        view->setPlainText("{ { } ( } ) }\n");
+        view->setCursorPosition({0, 1});
+        QCOMPARE(view->bracketMarks(), std::make_pair(size_t(0), size_t(8))); // the parentheses in between are another kind
+        view->setCursorPosition({0, 3});
+        QCOMPARE(view->bracketMarks(), std::make_pair(size_t(2), size_t(4)));
+    }
+    void filesThatAreNotCodeMarkNoBrackets()
+    {
+        auto view = make();
+        view->setFileName("notes.txt");
+        view->setPlainText("a (b) c\n");
+        view->setCursorPosition({0, 3});
+        QCOMPARE(view->bracketMarks(), std::make_pair(SIZE_MAX, SIZE_MAX));
+        view->setLanguageOverride("cpp");
+        QCOMPARE(view->bracketMarks(), std::make_pair(size_t(2), size_t(4)));
+    }
     void aLanguageChosenByHandBeatsTheFileName()
     {
         auto view = make("int x = 1;\nreturn x;\n");
