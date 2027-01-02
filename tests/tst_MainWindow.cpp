@@ -20,6 +20,8 @@
 #include <QDockWidget>
 #include <QFile>
 #include <QFileDialog>
+#include <QDialog>
+#include <QLabel>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
@@ -140,6 +142,36 @@ std::function<bool(QMessageBox *)> clickStandard(QMessageBox::StandardButton whi
         return true;
     };
 }
+
+// Reads and closes the window that shows the differences (it blocks, so a timer does it).
+class CompareWatcher
+{
+public:
+    CompareWatcher()
+    {
+        m_timer.setInterval(10);
+        QObject::connect(&m_timer, &QTimer::timeout, [this] {
+            for (QWidget *widget : QApplication::topLevelWidgets()) {
+                auto *dialog = qobject_cast<QDialog *>(widget);
+                if (!dialog || !dialog->isVisible() || dialog->objectName() != "compareDialog")
+                    continue;
+                m_text = dialog->findChild<QPlainTextEdit *>("compareText")->toPlainText();
+                m_summary = dialog->findChild<QLabel *>("compareSummary")->text();
+                ++m_seen;
+                dialog->accept();
+            }
+        });
+        m_timer.start();
+    }
+    int seen() const { return m_seen; }
+    QString text() const { return m_text; }
+    QString summary() const { return m_summary; }
+
+private:
+    QTimer m_timer;
+    int m_seen = 0;
+    QString m_text, m_summary;
+};
 
 QString recoveryDir() { return recovery::Store::defaultDir(); }
 
@@ -1250,10 +1282,30 @@ private slots:
         w.window.show();
         w.window.openFile(m_a);
         QVERIFY(writeFile(m_a, "brand new text, longer than before\n"));
+        Answerer answer(clickNamed("reloadButton"));
         w.window.checkExternalChanges();
+        QCOMPARE(answer.answered(), 1); // a saved tab is asked about too
         QCOMPARE(w.editor(0)->text(), QString("brand new text, longer than before\n"));
         QVERIFY(!w.editor(0)->isModified());
         QVERIFY(w.window.statusBar()->currentMessage().contains("read again"));
+    }
+    void keepingTheTextOfASavedTabMakesItUnsavedAndIsNotAskedAgain()
+    {
+        Win w;
+        w.window.show();
+        w.window.openFile(m_a);
+        QTest::qWait(50);
+        Editor *editor = w.editor(0);
+        const QString shown = editor->text();
+        QVERIFY(writeFile(m_a, "changed by someone else, and longer\n"));
+        Answerer answer(clickNamed("keepButton"));
+        w.window.checkExternalChanges();
+        QCOMPARE(answer.answered(), 1);
+        QCOMPARE(editor->text(), shown);
+        QVERIFY(editor->isModified()); // it no longer matches the file
+        w.window.checkExternalChanges();
+        QCOMPARE(answer.answered(), 1);
+        editor->setModified(false);
     }
     void anUnchangedFileIsLeftAlone()
     {
@@ -1283,6 +1335,36 @@ private slots:
         QVERIFY(editor->isModified());
         w.window.checkExternalChanges(); // the same change is not asked about again
         QCOMPARE(answer.answered(), 1);
+        editor->setModified(false);
+    }
+    void compareShowsWhatDiffersAndThenTheQuestionComesBack()
+    {
+        Win w;
+        w.window.show();
+        w.window.openFile(m_a);
+        QTest::qWait(50);
+        Editor *editor = w.editor(0);
+        editor->widget()->setFocus();
+        QTest::keyClick(editor->widget(), Qt::Key_X);
+        QVERIFY(writeFile(m_a, "one\nTWO\nthree\nfour\n"));
+        CompareWatcher watcher;
+        int step = 0;
+        QList<int> buttonCounts;
+        Answerer answer([&step, &buttonCounts](QMessageBox *box) {
+            if (box->objectName() != "externalChangeBox")
+                return false;
+            buttonCounts << box->buttons().size();
+            box->findChild<QPushButton *>(step++ == 0 ? "compareButton" : "keepButton")->click();
+            return true;
+        });
+        w.window.checkExternalChanges();
+        QCOMPARE(watcher.seen(), 1);
+        QCOMPARE(answer.answered(), 2); // compare, then the question again, then keep
+        QCOMPARE(buttonCounts, (QList<int>{3, 3})); // the second question has no extra buttons
+        QVERIFY(watcher.text().contains("-one\n-TWO\n+xone\n+two\n")); // the disk lines, then yours
+        QVERIFY(watcher.text().startsWith("--- On disk\n+++ Your version"));
+        QVERIFY(watcher.summary().contains("only on disk"));
+        QVERIFY(editor->isModified()); // nothing was decided by looking
         editor->setModified(false);
     }
     void editsAndAChangedFileAskAndReloadTakesTheDisk()
@@ -1380,7 +1462,9 @@ private slots:
             w.window.checkExternalChanges();
         }
         QVERIFY(writeFile(m_a, old + "and a line more\n"));
+        Answerer answer(clickNamed("reloadButton"));
         w.window.checkExternalChanges();
+        QCOMPARE(answer.answered(), 1);
         QVERIFY(!w.tabs()->tabText(0).contains("(deleted)"));
         QCOMPARE(w.editor(0)->text(), QString::fromUtf8(old + "and a line more\n"));
     }
@@ -1391,6 +1475,7 @@ private slots:
         w.window.openFile(m_a);
         w.window.openFile(m_b);
         QVERIFY(writeFile(m_a, "changed while in the background\n"));
+        Answerer answer(clickNamed("reloadButton"));
         w.tabs()->setCurrentIndex(0);
         QTRY_COMPARE(w.editor(0)->text(), QString("changed while in the background\n"));
     }
@@ -1457,6 +1542,7 @@ private slots:
         w.window.openFile(repo.file("f.txt"));
         QCOMPARE(w.editor(0)->text(), QString("on main\n"));
         QTest::qWait(600); // the checks the window makes by itself on opening (and the first git status) are over
+        Answerer answer(clickNamed("reloadButton"));
         repo.git({"checkout", "-q", "other"}); // from a terminal, say
         QTRY_COMPARE_WITH_TIMEOUT(w.editor(0)->text(), QString("on the other branch, and longer\n"), 8000);
     }

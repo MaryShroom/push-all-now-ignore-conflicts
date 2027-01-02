@@ -18,6 +18,7 @@
 #include "RemoteDialogs.h"
 #include "Recovery.h"
 #include "SessionState.h"
+#include "UnifiedDiff.h"
 #include "WindowLayout.h"
 #include "FileOps.h"
 #include "git/PushToRemotes.h"
@@ -63,6 +64,9 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QSaveFile>
+#include <QTextBlock>
+#include <QPlainTextEdit>
+#include <QFontDatabase>
 #include <QSet>
 #include <QStatusBar>
 #include <QStringDecoder>
@@ -335,7 +339,7 @@ void MainWindow::startRepoSession()
             historyChanged();
         }
         closeSettledConflictTabs(&status);
-        checkAllExternal(false); // a checkout, pull or stash may have rewritten open files
+        checkAllExternal(true); // a checkout, pull or stash may have rewritten open files
         m_gitPanel->showStatus(status);
         updateCommitPanel(status);
         if (m_diffView)
@@ -2645,18 +2649,8 @@ void MainWindow::checkExternalChange(Editor *editor, bool ask)
     if (mtime == file.askedMtime && size == file.askedSize)
         return; // the user has seen this change and kept their version
 
-    if (!editor->isModified()) {
-        if (reloadFromDisk(editor)) {
-            statusBar()->showMessage(QString("%1 changed on disk and was read again").arg(info.fileName()), 6000);
-        } else {
-            m_files[editor].askedMtime = mtime; // not text we can show: leave the tab as it is
-            m_files[editor].askedSize = size;
-            statusBar()->showMessage(QString("%1 changed on disk but cannot be read again").arg(info.fileName()), 8000);
-        }
-        return;
-    }
     if (ask)
-        askAboutChanged(editor);
+        askAboutChanged(editor); // with or without edits of your own
 }
 
 void MainWindow::askAboutDeleted(Editor *editor)
@@ -2686,34 +2680,149 @@ void MainWindow::askAboutDeleted(Editor *editor)
         discardTab(editor);
 }
 
+namespace {
+
+// The text of a file as an editor would show it (UTF-8, BOM dropped, line ends as
+// LF). False when it is not text we would open.
+bool readDiskText(const QString &path, QString *text)
+{
+    const QFileInfo info(path);
+    if (!info.isFile() || info.size() > kMaxFileBytes)
+        return false;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return false;
+    QByteArray bytes = file.readAll();
+    if (bytes.startsWith(kUtf8Bom))
+        bytes.remove(0, kUtf8Bom.size());
+    if (bytes.left(kBinarySniffBytes).contains('\0'))
+        return false;
+    QStringDecoder decoder(QStringConverter::Utf8);
+    const QString decoded = decoder(bytes);
+    if (decoder.hasError())
+        return false;
+    *text = normalizeEol(decoded);
+    return true;
+}
+
+// A window with the differences between two texts: what is on disk (-) and what
+// the tab holds (+).
+void showComparison(QWidget *parent, const QString &name, const QString &disk, const QString &mine)
+{
+    const diff::Unified result = diff::unifiedDiff(disk.toStdString(), mine.toStdString(), "On disk",
+                                                   "Your version (not saved)");
+    QDialog dialog(parent);
+    dialog.setObjectName("compareDialog");
+    dialog.setWindowTitle(QString("Differences in %1").arg(name));
+    dialog.resize(900, 600);
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *summary = new QLabel;
+    summary->setObjectName("compareSummary");
+    if (result.identical)
+        summary->setText("The text on disk and the text in this tab are the same.");
+    else
+        summary->setText(QString("%1 line(s) only on disk (-), %2 line(s) only in your version (+)%3")
+                             .arg(result.removed).arg(result.added)
+                             .arg(result.truncated ? QStringLiteral(". Only the first differences are shown.") : QString()));
+    layout->addWidget(summary);
+
+    auto *view = new QPlainTextEdit;
+    view->setObjectName("compareText");
+    view->setReadOnly(true);
+    view->setLineWrapMode(QPlainTextEdit::NoWrap);
+    view->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    view->setPlainText(QString::fromStdString(result.text));
+    const bool dark = view->palette().color(QPalette::Base).lightness() < 128;
+    const QColor removed(248, 81, 73, dark ? 70 : 60), added(46, 160, 67, dark ? 70 : 60),
+        hunk(88, 166, 255, dark ? 50 : 45);
+    QList<QTextEdit::ExtraSelection> marks;
+    for (QTextBlock block = view->document()->begin(); block.isValid(); block = block.next()) {
+        const QString line = block.text();
+        QColor color;
+        if (line.startsWith(QLatin1String("@@")))
+            color = hunk;
+        else if (line.startsWith(QLatin1Char('-')) && !line.startsWith(QLatin1String("---")))
+            color = removed;
+        else if (line.startsWith(QLatin1Char('+')) && !line.startsWith(QLatin1String("+++")))
+            color = added;
+        else
+            continue;
+        QTextEdit::ExtraSelection mark;
+        mark.cursor = QTextCursor(block);
+        mark.format.setBackground(color);
+        mark.format.setProperty(QTextFormat::FullWidthSelection, true);
+        marks.append(mark);
+    }
+    view->setExtraSelections(marks);
+    layout->addWidget(view, 1);
+
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::accept);
+    layout->addWidget(buttons);
+    dialog.exec();
+}
+
+} // namespace
+
 void MainWindow::askAboutChanged(Editor *editor)
 {
     const QString path = m_files.value(editor).path;
     const QFileInfo info(path);
     const qint64 mtime = info.lastModified().toMSecsSinceEpoch();
     const qint64 size = info.size();
-    QMessageBox box(QMessageBox::Warning, "File changed on disk",
-                    QString("\"%1\" was changed outside PANIC, and you have unsaved changes in it.").arg(info.fileName()),
-                    QMessageBox::NoButton, this);
-    box.setObjectName("externalChangeBox");
-    box.setInformativeText("Reloading gives up your changes. Keeping them leaves the file on disk as it is "
-                           "until you save (you are asked again before it is overwritten).");
-    QPushButton *reload = box.addButton("Reload from Disk", QMessageBox::DestructiveRole);
-    reload->setObjectName("reloadButton");
-    QPushButton *keep = box.addButton("Keep My Version", QMessageBox::RejectRole);
-    keep->setObjectName("keepButton");
-    box.setDefaultButton(keep);
-    box.setEscapeButton(keep);
-    box.exec();
+    const bool edited = editor->isModified();
+
+    enum class Answer { Disk, Keep, Compare };
+    // A new box each time: a box that is run again grows its buttons again.
+    auto ask = [&]() {
+        QMessageBox box(QMessageBox::Warning, "File changed on disk",
+                        edited ? QString("\"%1\" was changed outside PANIC, and you have unsaved changes in it.").arg(info.fileName())
+                               : QString("\"%1\" was changed outside PANIC.").arg(info.fileName()),
+                        QMessageBox::NoButton, this);
+        box.setObjectName("externalChangeBox");
+        box.setInformativeText(
+            edited ? "Use Disk Version gives up your changes. Keep Mine leaves the file on disk as it is "
+                     "and the tab stays unsaved (you are asked again before it is overwritten). "
+                     "Compare shows what differs."
+                   : "Use Disk Version reads the file again. Keep Mine keeps the text shown here, which then "
+                     "counts as unsaved (you are asked again before the file is overwritten). "
+                     "Compare shows what differs.");
+        QPushButton *disk = box.addButton("Use Disk Version", QMessageBox::DestructiveRole);
+        disk->setObjectName("reloadButton");
+        QPushButton *keep = box.addButton("Keep Mine (stay unsaved)", QMessageBox::RejectRole);
+        keep->setObjectName("keepButton");
+        QPushButton *compare = box.addButton("Compare...", QMessageBox::ActionRole);
+        compare->setObjectName("compareButton");
+        box.setDefaultButton(edited ? keep : disk);
+        box.setEscapeButton(keep);
+        box.exec();
+        if (box.clickedButton() == disk)
+            return Answer::Disk;
+        return box.clickedButton() == compare ? Answer::Compare : Answer::Keep;
+    };
+
+    Answer answer = ask();
+    while (answer == Answer::Compare && m_files.contains(editor)) {
+        QString disk;
+        if (readDiskText(path, &disk))
+            showComparison(this, info.fileName(), disk, editor->text());
+        else
+            QMessageBox::information(this, "Compare", QString("\"%1\" on disk is not text that can be shown.").arg(info.fileName()));
+        answer = ask();
+    }
     if (!m_files.contains(editor))
         return;
-    if (box.clickedButton() == reload) {
-        if (!reloadFromDisk(editor))
+    if (answer == Answer::Disk) {
+        if (reloadFromDisk(editor))
+            statusBar()->showMessage(QString("%1 was read again from disk").arg(info.fileName()), 6000);
+        else
             statusBar()->showMessage(QString("%1 cannot be read again").arg(info.fileName()), 8000);
-    } else {
-        m_files[editor].askedMtime = mtime;
-        m_files[editor].askedSize = size;
+        return;
     }
+    m_files[editor].askedMtime = mtime;
+    m_files[editor].askedSize = size;
+    if (!edited && !editor->isReadOnly())
+        editor->replaceAllText(editor->text()); // what is shown is now the user's version: unsaved
 }
 
 // ---- Unsaved text -----------------------------------------------------------------
