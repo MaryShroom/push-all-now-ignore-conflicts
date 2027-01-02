@@ -4,6 +4,8 @@
 #include <QFile>
 #include <QFileInfo>
 
+#include <unistd.h>
+
 namespace fileops {
 
 QString validateName(const QString &name)
@@ -89,6 +91,136 @@ Result moveToTrash(const QString &path)
     if (!QFile::moveToTrash(path, &trashed))
         return fail(QStringLiteral("Cannot move %1 to the trash.").arg(info.fileName()));
     return Result{trashed, QString()};
+}
+
+QString copyName(const QString &dir, const QString &name)
+{
+    const QDir folder(dir);
+    // "archive.tar.gz" keeps ".tar.gz"; a dotfile (".bashrc") has no extension, but ".a.txt" has.
+    const QFileInfo info(name.startsWith(QLatin1Char('.')) ? name.mid(1) : name);
+    const QString suffix = info.completeSuffix().isEmpty() ? QString() : QLatin1Char('.') + info.completeSuffix();
+    const QString base = suffix.isEmpty() ? name : name.left(name.size() - suffix.size());
+    for (int n = 1;; ++n) {
+        const QString candidate = base + (n == 1 ? QStringLiteral(" copy") : QStringLiteral(" copy %1").arg(n)) + suffix;
+        const QFileInfo taken(folder.filePath(candidate));
+        if (!taken.exists() && !taken.isSymLink())
+            return candidate;
+    }
+}
+
+QString transferProblem(const QString &path, const QString &dir)
+{
+    const QFileInfo info(path);
+    if (!info.exists() && !info.isSymLink())
+        return QStringLiteral("%1 no longer exists.").arg(info.fileName());
+    if (!QFileInfo(dir).isDir())
+        return QStringLiteral("The folder %1 does not exist.").arg(dir);
+    // A symbolic link is moved as itself, so only a real folder can contain `dir`.
+    if (info.isDir() && !info.isSymLink()) {
+        const QString from = QDir(info.absoluteFilePath()).canonicalPath();
+        const QString to = QDir(dir).canonicalPath();
+        if (!from.isEmpty() && isInside(to, from))
+            return QStringLiteral("A folder cannot be put inside itself.");
+    }
+    return {};
+}
+
+namespace {
+
+QString readLink(const QString &path)
+{
+    char buffer[4096];
+    const ssize_t size = ::readlink(QFile::encodeName(path).constData(), buffer, sizeof buffer);
+    return size < 0 ? QString() : QFile::decodeName(QByteArray(buffer, int(size)));
+}
+
+// Copies a file, a link or a folder tree; `error` says what went wrong first.
+bool copyTree(const QString &from, const QString &to, QString &error)
+{
+    const QFileInfo info(from);
+    if (info.isSymLink()) {
+        const QString target = readLink(from);
+        if (target.isEmpty() || ::symlink(QFile::encodeName(target).constData(), QFile::encodeName(to).constData()) != 0) {
+            error = QStringLiteral("Cannot copy the link %1.").arg(info.fileName());
+            return false;
+        }
+        return true;
+    }
+    if (info.isDir()) {
+        if (!QDir().mkdir(to)) {
+            error = QStringLiteral("Cannot create the folder %1.").arg(QFileInfo(to).fileName());
+            return false;
+        }
+        const QDir dir(from);
+        const QFileInfoList entries = dir.entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System);
+        for (const QFileInfo &entry : entries) {
+            if (!copyTree(entry.absoluteFilePath(), QDir(to).filePath(entry.fileName()), error))
+                return false;
+        }
+        QFile::setPermissions(to, QFile::permissions(from));
+        return true;
+    }
+    if (!info.isFile()) {
+        error = QStringLiteral("%1 is not a regular file.").arg(info.fileName()); // a socket, a device...
+        return false;
+    }
+    if (!QFile::copy(from, to)) {
+        error = QStringLiteral("Cannot copy %1.").arg(info.fileName());
+        return false;
+    }
+    return true;
+}
+
+} // namespace
+
+Result moveInto(const QString &path, const QString &dir)
+{
+    if (const QString why = transferProblem(path, dir); !why.isEmpty())
+        return fail(why);
+    const QFileInfo info(path);
+    const QString target = QDir(dir).filePath(info.fileName());
+    if (QFileInfo(info.absolutePath()).canonicalFilePath() == QFileInfo(dir).canonicalFilePath())
+        return Result{path, QString()}; // already there
+    const QFileInfo taken(target);
+    if (taken.exists() || taken.isSymLink())
+        return fail(QStringLiteral("\"%1\" already exists in the target folder.").arg(info.fileName()));
+    if (QFile::rename(path, target) || QDir().rename(path, target))
+        return Result{target, QString()};
+    // Another drive: copy, and remove the original only when the copy is whole.
+    if (!info.isDir() || info.isSymLink())
+        return fail(QStringLiteral("Cannot move %1.").arg(info.fileName()));
+    QString error;
+    if (!copyTree(path, target, error)) {
+        QDir(target).removeRecursively(); // what was copied so far
+        return fail(error);
+    }
+    if (!QDir(path).removeRecursively())
+        return fail(QStringLiteral("Copied %1, but could not remove the original.").arg(info.fileName()));
+    return Result{target, QString()};
+}
+
+Result copyInto(const QString &path, const QString &dir)
+{
+    if (const QString why = transferProblem(path, dir); !why.isEmpty())
+        return fail(why);
+    const QFileInfo info(path);
+    QString name = info.fileName();
+    const QFileInfo taken(QDir(dir).filePath(name));
+    if (taken.exists() || taken.isSymLink()) {
+        if (QFileInfo(info.absolutePath()).canonicalFilePath() != QFileInfo(dir).canonicalFilePath())
+            return fail(QStringLiteral("\"%1\" already exists in the target folder.").arg(name));
+        name = copyName(dir, name);
+    }
+    const QString target = QDir(dir).filePath(name);
+    QString error;
+    if (!copyTree(path, target, error)) {
+        if (QFileInfo(target).isDir() && !QFileInfo(target).isSymLink())
+            QDir(target).removeRecursively();
+        else
+            QFile::remove(target);
+        return fail(error);
+    }
+    return Result{target, QString()};
 }
 
 bool isInside(const QString &path, const QString &base)

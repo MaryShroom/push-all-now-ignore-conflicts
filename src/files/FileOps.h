@@ -26,6 +26,25 @@ Result rename(const QString &path, const QString &newName);
 // Moves to the desktop trash; nothing is deleted for good.
 Result moveToTrash(const QString &path);
 
+// Why `path` cannot go into the folder `dir` (moved or copied): it is gone, `dir`
+// is not a folder, or `dir` is the folder itself or inside it. Empty when it can.
+QString transferProblem(const QString &path, const QString &dir);
+
+// Moves the file or folder at `path` into the folder `dir`. Never replaces
+// anything: a name already there is an error. Moving into the folder it is
+// already in does nothing (and is not an error). A folder that cannot be
+// renamed across drives is copied and then removed, but only once the copy is
+// whole. `path` in the result is the new path.
+Result moveInto(const QString &path, const QString &dir);
+
+// Copies the file or folder (with what is inside it) into `dir`. Never replaces
+// anything: a name already there is an error, except in the folder the item
+// already lives in, where the copy gets a new name ("a copy.txt").
+Result copyInto(const QString &path, const QString &dir);
+
+// "a.txt" becomes "a copy.txt", then "a copy 2.txt", ... the first that is free in `dir`.
+QString copyName(const QString &dir, const QString &name);
+
 // Where `path` ends up when the folder or file `from` is renamed to `to`.
 // Returns `path` unchanged when it is not `from` or inside it.
 QString retarget(const QString &path, const QString &from, const QString &to);

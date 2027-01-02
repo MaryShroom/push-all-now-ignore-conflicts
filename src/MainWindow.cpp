@@ -7,6 +7,7 @@
 #include "CommitPanel.h"
 #include "ConflictView.h"
 #include "DiffView.h"
+#include "FileTreeView.h"
 #include "FindBar.h"
 #include "FindInFilesPanel.h"
 #include "GitPanel.h"
@@ -40,6 +41,8 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QDialogButtonBox>
+#include <QClipboard>
+#include <QGuiApplication>
 #include <QFileSystemModel>
 #include <QFormLayout>
 #include <QInputDialog>
@@ -264,6 +267,7 @@ void MainWindow::openFolder(const QString &path)
     if (m_findInFiles)
         m_findInFiles->setRoot(m_rootPath);
     m_tree->setRootIndex(m_fsModel->setRootPath(m_rootPath));
+    m_tree->setDropRoot(m_rootPath);
 
     const QString name = QFileInfo(m_rootPath).fileName();
     setWindowTitle(QString("%1 - PANIC").arg(name.isEmpty() ? m_rootPath : name));
@@ -1836,7 +1840,8 @@ void MainWindow::createFileTree()
     m_fsModel->setReadOnly(true);
     m_fsModel->setFilter(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden);
 
-    m_tree = new QTreeView;
+    m_tree = new FileTreeView;
+    m_tree->setObjectName("fileTree");
     m_tree->setModel(m_fsModel);
     m_tree->setUniformRowHeights(true);
     m_tree->sortByColumn(0, Qt::AscendingOrder);
@@ -1865,10 +1870,33 @@ void MainWindow::createFileTree()
     m_treeTrash->setShortcutContext(Qt::WidgetShortcut);
     m_tree->addAction(m_treeTrash);
     connect(m_treeTrash, &QAction::triggered, this, &MainWindow::trashSelected);
+    // Copy, Cut and Paste speak the file managers' clipboard, so files can go to
+    // and come from other programs; dragging does the same with the mouse.
+    m_treeCopy = new QAction("Copy", m_tree);
+    m_treeCopy->setObjectName("treeCopyAction");
+    m_treeCopy->setShortcut(QKeySequence::Copy);
+    m_treeCopy->setShortcutContext(Qt::WidgetShortcut);
+    m_tree->addAction(m_treeCopy);
+    connect(m_treeCopy, &QAction::triggered, this, [this] { copySelectedToClipboard(false); });
+    m_treeCut = new QAction("Cut", m_tree);
+    m_treeCut->setObjectName("treeCutAction");
+    m_treeCut->setShortcut(QKeySequence::Cut);
+    m_treeCut->setShortcutContext(Qt::WidgetShortcut);
+    m_tree->addAction(m_treeCut);
+    connect(m_treeCut, &QAction::triggered, this, [this] { copySelectedToClipboard(true); });
+    m_treePaste = new QAction("Paste", m_tree);
+    m_treePaste->setObjectName("treePasteAction");
+    m_treePaste->setShortcut(QKeySequence::Paste);
+    m_treePaste->setShortcutContext(Qt::WidgetShortcut);
+    m_tree->addAction(m_treePaste);
+    connect(m_treePaste, &QAction::triggered, this, &MainWindow::pasteIntoTree);
+    connect(m_tree, &FileTreeView::pathsDropped, this, &MainWindow::transferPaths);
     auto syncTreeActions = [this] {
         const bool has = m_tree->currentIndex().isValid();
         m_treeRename->setEnabled(has);
         m_treeTrash->setEnabled(has);
+        m_treeCopy->setEnabled(has);
+        m_treeCut->setEnabled(has);
     };
     connect(m_tree->selectionModel(), &QItemSelectionModel::currentChanged, this, syncTreeActions);
     syncTreeActions();
@@ -1969,16 +1997,21 @@ void MainWindow::renameSelected()
         QMessageBox::warning(this, "Rename", renamed.error);
         return;
     }
-    // Tabs showing the file (or files inside a renamed folder) follow it.
+    retargetOpenFiles(path, renamed.path);
+}
+
+void MainWindow::retargetOpenFiles(const QString &from, const QString &to)
+{
+    // Tabs showing the file (or files inside a renamed or moved folder) follow it.
     for (int i = 0; i < m_tabs->count(); ++i) {
         Editor *editor = editorAt(i);
         if (!editor)
             continue;
         OpenFile &open = m_files[editor];
-        if (!fileops::isInside(open.path, path))
+        if (!fileops::isInside(open.path, from))
             continue;
         const QString oldPath = open.path;
-        open.path = fileops::retarget(open.path, path, renamed.path);
+        open.path = fileops::retarget(open.path, from, to);
         {
             QSettings settings(QStringLiteral("PANIC"), QStringLiteral("panic"));
             session::moveLanguage(settings, oldPath, open.path);
@@ -1991,6 +2024,77 @@ void MainWindow::renameSelected()
         updateTabTitle(editor);
     }
     refreshChangeBases();
+}
+
+void MainWindow::transferPaths(const QStringList &paths, const QString &dir, bool move)
+{
+    QStringList failures;
+    QString first;
+    int done = 0;
+    for (const QString &path : paths) {
+        const fileops::Result result = move ? fileops::moveInto(path, dir) : fileops::copyInto(path, dir);
+        if (!result.ok()) {
+            failures << result.error;
+            continue;
+        }
+        if (result.path == path)
+            continue; // a move into the folder it is in
+        if (move)
+            retargetOpenFiles(path, result.path);
+        if (first.isEmpty())
+            first = result.path;
+        ++done;
+    }
+    if (!failures.isEmpty()) {
+        QMessageBox box(QMessageBox::Warning, move ? "Move" : "Copy",
+                        QString("%1 of %2 could not be %3.").arg(failures.size()).arg(paths.size()).arg(move ? "moved" : "copied"),
+                        QMessageBox::Ok, this);
+        box.setObjectName("transferErrorBox");
+        box.setDetailedText(failures.join(QLatin1Char('\n')));
+        box.exec();
+    }
+    if (done > 0) {
+        const QModelIndex target = m_fsModel->index(dir);
+        if (target.isValid())
+            m_tree->expand(target);
+        if (!first.isEmpty()) {
+            const QModelIndex moved = m_fsModel->index(first);
+            if (moved.isValid())
+                m_tree->setCurrentIndex(moved);
+        }
+        statusBar()->showMessage(QString("%1 %2 to %3")
+                                     .arg(move ? "Moved" : "Copied")
+                                     .arg(done == 1 ? QFileInfo(first).fileName() : QString("%1 items").arg(done))
+                                     .arg(QFileInfo(dir).fileName()),
+                                 5000);
+    }
+}
+
+void MainWindow::copySelectedToClipboard(bool cut)
+{
+    const QStringList paths = m_tree->selectedPaths();
+    if (paths.isEmpty())
+        return;
+    QGuiApplication::clipboard()->setMimeData(FileTreeView::clipboardData(paths, cut));
+    statusBar()->showMessage(QString("%1 %2").arg(cut ? "Cut" : "Copied").arg(paths.size() == 1 ? QFileInfo(paths.first()).fileName() : QString("%1 items").arg(paths.size())), 3000);
+}
+
+void MainWindow::pasteIntoTree()
+{
+    bool cut = false;
+    const QStringList paths = FileTreeView::pathsFrom(QGuiApplication::clipboard()->mimeData(), &cut);
+    if (paths.isEmpty()) {
+        statusBar()->showMessage("Nothing to paste: no files on the clipboard", 3000);
+        return;
+    }
+    const QString dir = treeTargetDir();
+    if (dir.isEmpty()) {
+        statusBar()->showMessage("Open a folder first (Ctrl+O)", 5000);
+        return;
+    }
+    transferPaths(paths, dir, cut);
+    if (cut)
+        QGuiApplication::clipboard()->clear(); // what was cut is where it belongs now
 }
 
 void MainWindow::closeFilesUnder(const QString &path)
@@ -2054,6 +2158,19 @@ void MainWindow::showTreeMenu(const QPoint &pos)
     newFolder->setObjectName("treeNewFolder");
     newFolder->setEnabled(haveRoot);
     connect(newFolder, &QAction::triggered, this, [this, dir] { newFolderIn(dir); });
+    menu.addSeparator();
+    menu.addAction(m_treeCut);
+    menu.addAction(m_treeCopy);
+    QAction *paste = menu.addAction("Paste");
+    paste->setObjectName("treePaste");
+    paste->setEnabled(haveRoot && !FileTreeView::pathsFrom(QGuiApplication::clipboard()->mimeData()).isEmpty());
+    connect(paste, &QAction::triggered, this, [this, dir] {
+        bool cut = false;
+        const QStringList paths = FileTreeView::pathsFrom(QGuiApplication::clipboard()->mimeData(), &cut);
+        transferPaths(paths, dir, cut);
+        if (cut)
+            QGuiApplication::clipboard()->clear();
+    });
     menu.addSeparator();
     menu.addAction(m_treeRename);
     menu.addAction(m_treeTrash);

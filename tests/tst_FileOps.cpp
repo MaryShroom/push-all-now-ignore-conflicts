@@ -6,6 +6,8 @@
 #include <QTemporaryDir>
 #include <QtTest>
 
+#include <sys/stat.h>
+
 using namespace fileops;
 
 class tst_FileOps : public QObject
@@ -239,6 +241,199 @@ private slots:
         QVERIFY(createFile(root, "a.txt").ok());
         QVERIFY(findRepoRoot(root + "/a.txt").isEmpty());
         QVERIFY(findRepoRoot(root + "/missing/file.txt").isEmpty());
+    }
+
+    // ---- moving and copying into a folder
+    static QString put(const QString &path, const QByteArray &text)
+    {
+        QDir().mkpath(QFileInfo(path).absolutePath());
+        QFile f(path);
+        if (!f.open(QIODevice::WriteOnly))
+            return {};
+        f.write(text);
+        return path;
+    }
+    static QByteArray slurp(const QString &path)
+    {
+        QFile f(path);
+        return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray("<unreadable>");
+    }
+
+    void copyNamesCountUp()
+    {
+        QTemporaryDir dir;
+        const QString root = dir.path();
+        QCOMPARE(copyName(root, "a.txt"), QString("a copy.txt"));
+        QVERIFY(!put(root + "/a copy.txt", "x").isEmpty());
+        QCOMPARE(copyName(root, "a.txt"), QString("a copy 2.txt"));
+        QCOMPARE(copyName(root, "archive.tar.gz"), QString("archive copy.tar.gz"));
+        QCOMPARE(copyName(root, ".bashrc"), QString(".bashrc copy"));
+        QCOMPARE(copyName(root, "Makefile"), QString("Makefile copy"));
+    }
+
+    void aFileMovesIntoAFolder()
+    {
+        QTemporaryDir dir;
+        const QString root = dir.path();
+        QVERIFY(!put(root + "/a.txt", "hello").isEmpty());
+        QVERIFY(createFolder(root, "sub").ok());
+        const Result moved = moveInto(root + "/a.txt", root + "/sub");
+        QVERIFY(moved.ok());
+        QCOMPARE(moved.path, root + "/sub/a.txt");
+        QVERIFY(!QFileInfo::exists(root + "/a.txt"));
+        QCOMPARE(slurp(root + "/sub/a.txt"), QByteArray("hello"));
+    }
+
+    void aFolderMovesWithItsContents()
+    {
+        QTemporaryDir dir;
+        const QString root = dir.path();
+        QVERIFY(!put(root + "/d/x/deep.txt", "deep").isEmpty());
+        QVERIFY(!put(root + "/d/top.txt", "top").isEmpty());
+        QVERIFY(createFolder(root, "dest").ok());
+        const Result moved = moveInto(root + "/d", root + "/dest");
+        QVERIFY(moved.ok());
+        QCOMPARE(slurp(root + "/dest/d/x/deep.txt"), QByteArray("deep"));
+        QCOMPARE(slurp(root + "/dest/d/top.txt"), QByteArray("top"));
+        QVERIFY(!QFileInfo::exists(root + "/d"));
+    }
+
+    void movingNeverReplaces()
+    {
+        QTemporaryDir dir;
+        const QString root = dir.path();
+        QVERIFY(!put(root + "/a.txt", "new").isEmpty());
+        QVERIFY(!put(root + "/sub/a.txt", "old").isEmpty());
+        const Result moved = moveInto(root + "/a.txt", root + "/sub");
+        QVERIFY(!moved.ok());
+        QVERIFY(moved.error.contains("already exists"));
+        QCOMPARE(slurp(root + "/sub/a.txt"), QByteArray("old"));
+        QCOMPARE(slurp(root + "/a.txt"), QByteArray("new"));
+    }
+
+    void movingIntoTheSameFolderDoesNothing()
+    {
+        QTemporaryDir dir;
+        const QString root = dir.path();
+        QVERIFY(!put(root + "/a.txt", "x").isEmpty());
+        const Result moved = moveInto(root + "/a.txt", root);
+        QVERIFY(moved.ok());
+        QCOMPARE(moved.path, root + "/a.txt");
+        QCOMPARE(slurp(root + "/a.txt"), QByteArray("x"));
+    }
+
+    void aFolderCannotGoIntoItself()
+    {
+        QTemporaryDir dir;
+        const QString root = dir.path();
+        QVERIFY(!put(root + "/d/e/f.txt", "x").isEmpty());
+        for (const QString &target : {root + "/d", root + "/d/e"}) {
+            QVERIFY(!transferProblem(root + "/d", target).isEmpty());
+            QVERIFY(!moveInto(root + "/d", target).ok());
+            QVERIFY(!copyInto(root + "/d", target).ok());
+        }
+        QVERIFY(QFileInfo::exists(root + "/d/e/f.txt"));
+        QVERIFY(QFileInfo::exists(root + "/d"));
+        // a folder whose name only starts like the other is fine
+        QVERIFY(createFolder(root, "d2").ok());
+        QVERIFY(transferProblem(root + "/d", root + "/d2").isEmpty());
+    }
+
+    void problemsAreReported()
+    {
+        QTemporaryDir dir;
+        const QString root = dir.path();
+        QVERIFY(!put(root + "/a.txt", "x").isEmpty());
+        QVERIFY(transferProblem(root + "/gone.txt", root).contains("no longer exists"));
+        QVERIFY(transferProblem(root + "/a.txt", root + "/missing").contains("does not exist"));
+        QVERIFY(transferProblem(root + "/a.txt", root + "/a.txt").contains("does not exist")); // a file is no folder
+        QVERIFY(transferProblem(root + "/a.txt", root).isEmpty());
+        QVERIFY(!moveInto(root + "/gone.txt", root).ok());
+    }
+
+    void copyingKeepsTheOriginal()
+    {
+        QTemporaryDir dir;
+        const QString root = dir.path();
+        QVERIFY(!put(root + "/d/x/deep.txt", "deep").isEmpty());
+        QVERIFY(QFile::setPermissions(root + "/d/x/deep.txt", QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(createFolder(root, "dest").ok());
+        const Result copied = copyInto(root + "/d", root + "/dest");
+        QVERIFY(copied.ok());
+        QCOMPARE(copied.path, root + "/dest/d");
+        QCOMPARE(slurp(root + "/dest/d/x/deep.txt"), QByteArray("deep"));
+        QCOMPARE(slurp(root + "/d/x/deep.txt"), QByteArray("deep"));
+        QVERIFY(QFileInfo(root + "/dest/d/x/deep.txt").permissions() & QFileDevice::ExeOwner);
+    }
+
+    void copyingNeverReplacesElsewhere()
+    {
+        QTemporaryDir dir;
+        const QString root = dir.path();
+        QVERIFY(!put(root + "/a.txt", "new").isEmpty());
+        QVERIFY(!put(root + "/sub/a.txt", "old").isEmpty());
+        const Result copied = copyInto(root + "/a.txt", root + "/sub");
+        QVERIFY(!copied.ok());
+        QCOMPARE(slurp(root + "/sub/a.txt"), QByteArray("old"));
+    }
+
+    void copyingIntoItsOwnFolderMakesANewName()
+    {
+        QTemporaryDir dir;
+        const QString root = dir.path();
+        QVERIFY(!put(root + "/a.txt", "x").isEmpty());
+        const Result first = copyInto(root + "/a.txt", root);
+        QVERIFY(first.ok());
+        QCOMPARE(first.path, root + "/a copy.txt");
+        const Result second = copyInto(root + "/a.txt", root);
+        QCOMPARE(second.path, root + "/a copy 2.txt");
+        QCOMPARE(slurp(root + "/a copy 2.txt"), QByteArray("x"));
+        QVERIFY(createFolder(root, "f").ok());
+        QVERIFY(copyInto(root + "/f", root).ok());
+        QVERIFY(QFileInfo(root + "/f copy").isDir());
+    }
+
+    void aFolderMovesAcrossDrivesToo()
+    {
+        // /dev/shm is its own filesystem on Linux, so renaming into it cannot work
+        if (!QFileInfo("/dev/shm").isDir() || !QFileInfo("/dev/shm").isWritable())
+            QSKIP("no /dev/shm");
+        QTemporaryDir other("/dev/shm/panic-test-XXXXXX");
+        QTemporaryDir here;
+        if (!other.isValid() || !here.isValid())
+            QSKIP("no second temporary folder");
+        struct stat a, b;
+        if (::stat(other.path().toLocal8Bit().constData(), &a) != 0 || ::stat(here.path().toLocal8Bit().constData(), &b) != 0 ||
+            a.st_dev == b.st_dev)
+            QSKIP("the temporary folders share a filesystem");
+        QVERIFY(!put(here.path() + "/d/x/deep.txt", "deep").isEmpty());
+        QVERIFY(!put(here.path() + "/d/top.txt", "top").isEmpty());
+        const Result moved = moveInto(here.path() + "/d", other.path());
+        QVERIFY2(moved.ok(), qPrintable(moved.error));
+        QCOMPARE(slurp(other.path() + "/d/x/deep.txt"), QByteArray("deep"));
+        QCOMPARE(slurp(other.path() + "/d/top.txt"), QByteArray("top"));
+        QVERIFY(!QFileInfo::exists(here.path() + "/d")); // and the original is gone
+        // a single file too
+        QVERIFY(!put(here.path() + "/f.txt", "file").isEmpty());
+        QVERIFY(moveInto(here.path() + "/f.txt", other.path()).ok());
+        QCOMPARE(slurp(other.path() + "/f.txt"), QByteArray("file"));
+        QVERIFY(!QFileInfo::exists(here.path() + "/f.txt"));
+    }
+
+    void linksAreCopiedAsLinks()
+    {
+        QTemporaryDir dir;
+        const QString root = dir.path();
+        QVERIFY(!put(root + "/real.txt", "x").isEmpty());
+        QVERIFY(QFile::link("real.txt", root + "/link"));
+        QVERIFY(createFolder(root, "dest").ok());
+        QVERIFY(copyInto(root + "/link", root + "/dest").ok());
+        QVERIFY(QFileInfo(root + "/dest/link").isSymLink());
+        QCOMPARE(QFile::symLinkTarget(root + "/dest/link"), QFileInfo(root + "/dest/real.txt").absoluteFilePath()); // relative target, resolved there
+        // moving a link moves the link, not what it points to
+        const Result moved = moveInto(root + "/link", root + "/dest");
+        QVERIFY(!moved.ok()); // one is already there now
+        QVERIFY(QFileInfo(root + "/real.txt").exists());
     }
 
 private:

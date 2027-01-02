@@ -35,6 +35,7 @@ class TerminalPanel;
 class FindInFilesPanel;
 class TerminalView;
 class QTreeView;
+class FileTreeView;
 class RepoSession;
 
 class MainWindow : public QMainWindow
@@ -139,6 +140,12 @@ private:
     void newFileIn(const QString &dir);
     void newFolderIn(const QString &dir);
     void renameSelected();
+    // Files moved or copied into `dir` (by dropping them on the tree or by Paste).
+    void transferPaths(const QStringList &paths, const QString &dir, bool move);
+    // Open tabs follow a file or folder that now lives at another path.
+    void retargetOpenFiles(const QString &from, const QString &to);
+    void copySelectedToClipboard(bool cut);
+    void pasteIntoTree();
     void trashSelected();
     void showTreeMenu(const QPoint &pos);
     void closeFilesUnder(const QString &path);
@@ -181,9 +188,12 @@ private:
     TerminalPanel *m_terminal = nullptr;
     QDockWidget *m_terminalDock = nullptr;
     QList<QKeySequence> m_terminalKeys; // the shortcuts a terminal leaves to the window
-    QTreeView *m_tree = nullptr;
+    FileTreeView *m_tree = nullptr;
     QAction *m_treeRename = nullptr;
     QAction *m_treeTrash = nullptr;
+    QAction *m_treeCopy = nullptr;
+    QAction *m_treeCut = nullptr;
+    QAction *m_treePaste = nullptr;
     QFileSystemModel *m_fsModel = nullptr;
     QDockWidget *m_filesDock = nullptr;
     QDockWidget *m_gitDock = nullptr;

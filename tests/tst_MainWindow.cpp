@@ -1,6 +1,7 @@
 // The window's glue: docks, menus, opening files from the terminal and from Find in
 // Files, and moving terminals between the terminal panel and the editor tabs.
 #include "Editor.h"
+#include "FileTreeView.h"
 #include "FindBar.h"
 #include "FindInFilesPanel.h"
 #include "MainWindow.h"
@@ -22,6 +23,10 @@
 #include <QPointer>
 #include <QPlainTextEdit>
 #include <QToolButton>
+#include <QTimer>
+#include <QFileSystemModel>
+#include <QGuiApplication>
+#include <QClipboard>
 #include <QPushButton>
 #include <QSettings>
 #include <QStatusBar>
@@ -88,6 +93,42 @@ struct PatchRepo {
     }
 };
 
+} // namespace
+
+namespace {
+struct Folder {
+    QTemporaryDir dir;
+    QString root;
+    Folder()
+    {
+        root = QFileInfo(dir.path()).canonicalFilePath();
+        QDir().mkpath(root + "/sub");
+        QDir().mkpath(root + "/other");
+        for (const char *name : {"/a.txt", "/b.txt", "/sub/in.txt"}) {
+            QFile f(root + name);
+            if (f.open(QIODevice::WriteOnly))
+                f.write(name);
+        }
+    }
+};
+QByteArray slurp(const QString &path)
+{
+    QFile f(path);
+    return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray("<none>");
+}
+
+// Closes the error box the window opens (it is modal, so it is found from a timer).
+void closeTransferErrorBox(QString *detail)
+{
+    QTimer::singleShot(0, qApp, [detail] {
+        for (QWidget *widget : QApplication::topLevelWidgets()) {
+            if (auto *box = qobject_cast<QMessageBox *>(widget); box && box->objectName() == "transferErrorBox") {
+                *detail = box->detailedText();
+                box->close();
+            }
+        }
+    });
+}
 } // namespace
 
 class tst_MainWindow : public QObject
@@ -860,6 +901,138 @@ private slots:
         Editor *editor = Editor::fromWidget(w.tabs()->currentWidget());
         QVERIFY(editor);
         QCOMPARE(editor->languageOverride(), QString()); // not applied at all
+    }
+
+    // ---- moving and copying files in the tree (dropping, Copy / Cut / Paste)
+    void droppingAFileOnAFolderMovesItAndOpenTabsFollow()
+    {
+        Folder fx;
+        Win w;
+        w.window.show();
+        w.window.openFolder(fx.root);
+        w.window.openFile(fx.root + "/a.txt");
+        QCOMPARE(w.tabs()->count(), 1);
+        emit w.window.findChild<FileTreeView *>("fileTree")->pathsDropped({fx.root + "/a.txt"}, fx.root + "/sub", true);
+        QVERIFY(!QFileInfo::exists(fx.root + "/a.txt"));
+        QCOMPARE(slurp(fx.root + "/sub/a.txt"), QByteArray("/a.txt"));
+        QCOMPARE(w.tabs()->tabToolTip(0), fx.root + "/sub/a.txt");
+        QCOMPARE(w.tabs()->count(), 1);
+    }
+    void movingAFolderRetargetsTheFilesOpenInsideIt()
+    {
+        Folder fx;
+        Win w;
+        w.window.show();
+        w.window.openFolder(fx.root);
+        w.window.openFile(fx.root + "/sub/in.txt");
+        emit w.window.findChild<FileTreeView *>("fileTree")->pathsDropped({fx.root + "/sub"}, fx.root + "/other", true);
+        QCOMPARE(w.tabs()->tabToolTip(0), fx.root + "/other/sub/in.txt");
+        QCOMPARE(slurp(fx.root + "/other/sub/in.txt"), QByteArray("/sub/in.txt"));
+    }
+    void aMovedFileKeepsItsChosenLanguage()
+    {
+        Folder fx;
+        Win w;
+        w.window.show();
+        w.window.openFolder(fx.root);
+        w.window.openFile(fx.root + "/a.txt");
+        auto *button = w.window.findChild<QToolButton *>("languageButton");
+        Q_EMIT button->menu()->aboutToShow();
+        button->menu()->findChild<QAction *>("language_cpp")->trigger();
+        emit w.window.findChild<FileTreeView *>("fileTree")->pathsDropped({fx.root + "/a.txt"}, fx.root + "/sub", true);
+        QCOMPARE(button->text(), QString("C++"));
+        w.tabs()->removeTab(0);
+        w.window.openFile(fx.root + "/sub/a.txt"); // a later session finds it under the new path
+        QCOMPARE(button->text(), QString("C++"));
+    }
+    void movingIntoTheFolderItIsInSaysNothingWasMoved()
+    {
+        Folder fx;
+        Win w;
+        w.window.show();
+        w.window.openFolder(fx.root);
+        w.window.statusBar()->showMessage("before");
+        emit w.window.findChild<FileTreeView *>("fileTree")->pathsDropped({fx.root + "/a.txt"}, fx.root, true);
+        QCOMPARE(w.window.statusBar()->currentMessage(), QString("before"));
+        QCOMPARE(slurp(fx.root + "/a.txt"), QByteArray("/a.txt"));
+    }
+    void copyingLeavesTheOriginalAndItsTab()
+    {
+        Folder fx;
+        Win w;
+        w.window.show();
+        w.window.openFolder(fx.root);
+        w.window.openFile(fx.root + "/a.txt");
+        emit w.window.findChild<FileTreeView *>("fileTree")->pathsDropped({fx.root + "/a.txt", fx.root + "/sub"}, fx.root + "/other", false);
+        QCOMPARE(slurp(fx.root + "/a.txt"), QByteArray("/a.txt"));
+        QCOMPARE(slurp(fx.root + "/other/a.txt"), QByteArray("/a.txt"));
+        QCOMPARE(slurp(fx.root + "/other/sub/in.txt"), QByteArray("/sub/in.txt"));
+        QCOMPARE(w.tabs()->tabToolTip(0), fx.root + "/a.txt");
+    }
+    void aClashIsReportedAndNothingIsReplaced()
+    {
+        Folder fx;
+        {
+            QFile f(fx.root + "/sub/a.txt");
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("theirs");
+        }
+        Win w;
+        w.window.show();
+        w.window.openFolder(fx.root);
+        QString detail;
+        closeTransferErrorBox(&detail);
+        // a.txt clashes; b.txt goes through
+        emit w.window.findChild<FileTreeView *>("fileTree")->pathsDropped({fx.root + "/a.txt", fx.root + "/b.txt"}, fx.root + "/sub", true);
+        QVERIFY2(detail.contains("a.txt") && detail.contains("already exists"), qPrintable(detail));
+        QCOMPARE(slurp(fx.root + "/sub/a.txt"), QByteArray("theirs"));
+        QCOMPARE(slurp(fx.root + "/a.txt"), QByteArray("/a.txt"));
+        QCOMPARE(slurp(fx.root + "/sub/b.txt"), QByteArray("/b.txt"));
+    }
+    void pasteCopiesAndCutMoves()
+    {
+        Folder fx;
+        Win w;
+        w.window.show();
+        w.window.openFolder(fx.root);
+        FileTreeView *tree = w.window.findChild<FileTreeView *>("fileTree");
+        auto *model = qobject_cast<QFileSystemModel *>(tree->model());
+        QVERIFY(model);
+        QTRY_VERIFY(model->index(fx.root + "/sub").isValid() && model->rowCount(model->index(fx.root)) == 4);
+        tree->setCurrentIndex(model->index(fx.root + "/sub"));
+        // copy: the clipboard another program would have filled
+        QGuiApplication::clipboard()->setMimeData(FileTreeView::clipboardData({fx.root + "/a.txt"}, false));
+        w.window.findChild<QAction *>("treePasteAction")->trigger();
+        QCOMPARE(slurp(fx.root + "/sub/a.txt"), QByteArray("/a.txt"));
+        QCOMPARE(slurp(fx.root + "/a.txt"), QByteArray("/a.txt"));
+        QVERIFY(FileTreeView::pathsFrom(QGuiApplication::clipboard()->mimeData()).size() == 1); // a copy stays on offer
+        // cut: moved, and the clipboard is empty afterwards
+        QGuiApplication::clipboard()->setMimeData(FileTreeView::clipboardData({fx.root + "/b.txt"}, true));
+        tree->setCurrentIndex(model->index(fx.root + "/other"));
+        w.window.findChild<QAction *>("treePasteAction")->trigger();
+        QCOMPARE(slurp(fx.root + "/other/b.txt"), QByteArray("/b.txt"));
+        QVERIFY(!QFileInfo::exists(fx.root + "/b.txt"));
+        QVERIFY(FileTreeView::pathsFrom(QGuiApplication::clipboard()->mimeData()).isEmpty());
+    }
+    void copyAndCutInTheTreePutFilesOnTheClipboard()
+    {
+        Folder fx;
+        Win w;
+        w.window.show();
+        w.window.openFolder(fx.root);
+        FileTreeView *tree = w.window.findChild<FileTreeView *>("fileTree");
+        auto *model = qobject_cast<QFileSystemModel *>(tree->model());
+        QTRY_VERIFY(model->rowCount(model->index(fx.root)) == 4);
+        tree->setCurrentIndex(model->index(fx.root + "/a.txt"));
+        tree->selectionModel()->select(model->index(fx.root + "/a.txt"), QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+        w.window.findChild<QAction *>("treeCopyAction")->trigger();
+        bool cut = true;
+        QCOMPARE(FileTreeView::pathsFrom(QGuiApplication::clipboard()->mimeData(), &cut), QStringList{fx.root + "/a.txt"});
+        QVERIFY(!cut);
+        w.window.findChild<QAction *>("treeCutAction")->trigger();
+        FileTreeView::pathsFrom(QGuiApplication::clipboard()->mimeData(), &cut);
+        QVERIFY(cut);
+        QVERIFY(QFileInfo::exists(fx.root + "/a.txt")); // cutting takes nothing away until it is pasted
     }
 
     // ---- session and folder
