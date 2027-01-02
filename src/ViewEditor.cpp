@@ -7,10 +7,16 @@ ViewEditor::ViewEditor()
     m_view = new EditView;
     attachTo(m_view);
 
+    connect(m_view, &EditView::textChanged, this, &Editor::textChanged);
     connect(m_view, &EditView::modifiedChanged, this, &Editor::modifiedChanged);
     connect(m_view, &EditView::cursorPositionChanged, this, &Editor::cursorPositionChanged);
     connect(m_view, &EditView::findStatusChanged, this, &Editor::findStatusChanged);
     connect(m_view, &EditView::replaceFinished, this, &Editor::replaceFinished);
+}
+
+void ViewEditor::replaceAllText(const QString &text)
+{
+    m_view->replaceWholeText(text);
 }
 
 QWidget *ViewEditor::widget() const

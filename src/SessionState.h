@@ -6,8 +6,8 @@
 class QSettings;
 
 // What PANIC reopens at the next start: the folder, the files that had a tab and
-// which tab was in front. Only paths are kept (no contents), so nothing here can
-// bring back text that was never saved.
+// which tab was in front. Only paths are kept (no contents); text that was never
+// saved is kept by the recovery store (Recovery.h), not here.
 namespace session {
 
 struct State {

@@ -1,6 +1,8 @@
 // The window's glue: docks, menus, opening files from the terminal and from Find in
 // Files, and moving terminals between the terminal panel and the editor tabs.
 #include "Editor.h"
+#include "DragEvents.h"
+#include "Recovery.h"
 #include "FileTreeView.h"
 #include "FindBar.h"
 #include "FindInFilesPanel.h"
@@ -17,6 +19,7 @@
 #include <QContextMenuEvent>
 #include <QDockWidget>
 #include <QFile>
+#include <QFileDialog>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
@@ -38,6 +41,8 @@
 #include <QTabWidget>
 #include <QTemporaryDir>
 #include <QtTest>
+
+#include <functional>
 
 namespace {
 
@@ -67,6 +72,76 @@ QAction *actionNamed(QMenu *menu, const char *name)
 {
     return menu->findChild<QAction *>(name);
 }
+
+// Answers the modal boxes the window opens (they block, so a timer finds them): `pick` is
+// given each open QMessageBox and returns whether it dealt with it. Polls for a while, so
+// a box that opens later (after a deferred check) is found too.
+class Answerer
+{
+public:
+    explicit Answerer(std::function<bool(QMessageBox *)> pick)
+        : m_pick(std::move(pick))
+    {
+        m_timer.setInterval(10);
+        QObject::connect(&m_timer, &QTimer::timeout, [this] {
+            for (QWidget *widget : QApplication::topLevelWidgets()) {
+                auto *box = qobject_cast<QMessageBox *>(widget);
+                if (box && box->isVisible() && m_pick(box)) {
+                    ++m_answered;
+                    return;
+                }
+            }
+            if (m_dialogCloser) {
+                for (QWidget *widget : QApplication::topLevelWidgets()) {
+                    if (auto *dialog = qobject_cast<QFileDialog *>(widget); dialog && dialog->isVisible()) {
+                        ++m_dialogs;
+                        dialog->reject();
+                    }
+                }
+            }
+        });
+        m_timer.start();
+    }
+    // Also refuse any file dialog that opens (as if the user pressed Cancel).
+    void cancelFileDialogs() { m_dialogCloser = true; }
+    int answered() const { return m_answered; }
+    int dialogs() const { return m_dialogs; }
+
+private:
+    std::function<bool(QMessageBox *)> m_pick;
+    QTimer m_timer;
+    int m_answered = 0;
+    int m_dialogs = 0;
+    bool m_dialogCloser = false;
+};
+
+// Clicks the button with this object name in the window's question about a changed or deleted file.
+std::function<bool(QMessageBox *)> clickNamed(const char *name)
+{
+    return [name](QMessageBox *box) {
+        if (box->objectName() != "externalChangeBox")
+            return false;
+        auto *button = box->findChild<QPushButton *>(name);
+        if (!button)
+            return false;
+        button->click();
+        return true;
+    };
+}
+
+// Clicks a standard button of any question (Save / Discard / Cancel).
+std::function<bool(QMessageBox *)> clickStandard(QMessageBox::StandardButton which)
+{
+    return [which](QMessageBox *box) {
+        QAbstractButton *button = box->button(which);
+        if (!button)
+            return false;
+        button->click();
+        return true;
+    };
+}
+
+QString recoveryDir() { return recovery::Store::defaultDir(); }
 
 QByteArray sixtyLines(bool changed)
 {
@@ -174,6 +249,7 @@ private slots:
     void init()
     {
         QSettings("PANIC", "panic").clear();
+        QDir(recoveryDir()).removeRecursively(); // what an earlier test left unsaved
         QVERIFY(writeFile(m_a, "one\ntwo\nthree\nfour\n"));
         QVERIFY(writeFile(m_b, "needle here\nnothing\n"));
     }
@@ -1049,7 +1125,7 @@ private slots:
             urls << QUrl::fromLocalFile(path);
         mime.setUrls(urls);
         const QPoint pos = tabs->mapTo(&window, tabs->rect().center());
-        QDragEnterEvent enter(pos, Qt::CopyAction | Qt::MoveAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        auto enter = makeDragEvent<QDragEnterEvent>(pos, Qt::CopyAction | Qt::MoveAction, &mime, Qt::LeftButton, Qt::NoModifier);
         QCoreApplication::sendEvent(&window, &enter);
         if (!enter.isAccepted())
             return false;
@@ -1165,6 +1241,599 @@ private slots:
         QCOMPARE(again.tabs()->count(), 2);
         QCOMPARE(again.tabs()->currentIndex(), 1);
         QVERIFY(again.window.windowTitle().endsWith(" - PANIC"));
+    }
+
+    // ---- files changed or deleted outside PANIC
+    void aTabWithoutEditsReadsAChangedFileAgain()
+    {
+        Win w;
+        w.window.show();
+        w.window.openFile(m_a);
+        QVERIFY(writeFile(m_a, "brand new text, longer than before\n"));
+        w.window.checkExternalChanges();
+        QCOMPARE(w.editor(0)->text(), QString("brand new text, longer than before\n"));
+        QVERIFY(!w.editor(0)->isModified());
+        QVERIFY(w.window.statusBar()->currentMessage().contains("read again"));
+    }
+    void anUnchangedFileIsLeftAlone()
+    {
+        Win w;
+        w.window.show();
+        w.window.openFile(m_a);
+        Editor *editor = w.editor(0);
+        editor->setCursorPosition({2, 1});
+        w.window.checkExternalChanges();
+        QCOMPARE(editor->cursorPosition(), (Editor::CursorPosition{2, 1}));
+        QVERIFY(!w.window.statusBar()->currentMessage().contains("read again"));
+    }
+    void editsAndAChangedFileAskAndKeepMineKeepsThem()
+    {
+        Win w;
+        w.window.show();
+        w.window.openFile(m_a);
+        Editor *editor = w.editor(0);
+        editor->widget()->setFocus();
+        QTest::keyClick(editor->widget(), Qt::Key_X);
+        const QString mine = editor->text();
+        QVERIFY(writeFile(m_a, "someone else wrote this\n"));
+        Answerer answer(clickNamed("keepButton"));
+        w.window.checkExternalChanges();
+        QCOMPARE(answer.answered(), 1);
+        QCOMPARE(editor->text(), mine);
+        QVERIFY(editor->isModified());
+        w.window.checkExternalChanges(); // the same change is not asked about again
+        QCOMPARE(answer.answered(), 1);
+        editor->setModified(false);
+    }
+    void editsAndAChangedFileAskAndReloadTakesTheDisk()
+    {
+        Win w;
+        w.window.show();
+        w.window.openFile(m_a);
+        Editor *editor = w.editor(0);
+        editor->widget()->setFocus();
+        QTest::keyClick(editor->widget(), Qt::Key_X);
+        QVERIFY(writeFile(m_a, "someone else wrote this\n"));
+        Answerer answer(clickNamed("reloadButton"));
+        w.window.checkExternalChanges();
+        QCOMPARE(answer.answered(), 1);
+        QCOMPARE(editor->text(), QString("someone else wrote this\n"));
+        QVERIFY(!editor->isModified());
+    }
+    void savingOverANewerFileStillAsksAfterKeepMine()
+    {
+        Win w;
+        w.window.show();
+        w.window.openFile(m_a);
+        Editor *editor = w.editor(0);
+        editor->widget()->setFocus();
+        QTest::keyClick(editor->widget(), Qt::Key_X);
+        QVERIFY(writeFile(m_a, "someone else wrote this\n"));
+        {
+            Answerer keep(clickNamed("keepButton"));
+            w.window.checkExternalChanges();
+            QCOMPARE(keep.answered(), 1);
+        }
+        Answerer cancel(clickStandard(QMessageBox::Cancel));
+        w.action("saveAction")->trigger();
+        QCOMPARE(cancel.answered(), 1);
+        QCOMPARE(slurp(m_a), QByteArray("someone else wrote this\n")); // not overwritten
+        editor->setModified(false);
+    }
+    void aDeletedFileIsFlaggedAndSavingDoesNotBringItBack()
+    {
+        Win w;
+        w.window.show();
+        w.window.openFile(m_a);
+        QVERIFY(QFile::remove(m_a));
+        {
+            Answerer answer(clickNamed("keepButton"));
+            w.window.checkExternalChanges();
+            QCOMPARE(answer.answered(), 1);
+        }
+        QVERIFY(w.tabs()->tabText(0).contains("(deleted)"));
+        QCOMPARE(w.editor(0)->text(), QString("one\ntwo\nthree\nfour\n")); // still there
+        Answerer answer(clickNamed("keepButton"));
+        w.window.checkExternalChanges();
+        QCOMPARE(answer.answered(), 0); // asked once
+        Answerer cancel(clickStandard(QMessageBox::Cancel));
+        cancel.cancelFileDialogs(); // Save offers Save As; the user cancels it
+        w.action("saveAction")->trigger();
+        QVERIFY(cancel.dialogs() >= 1);
+        QVERIFY(!QFileInfo::exists(m_a));
+        QVERIFY(w.tabs()->tabText(0).contains("(deleted)"));
+    }
+    void aDeletedFileCanBeSavedAsAndThenBelongsToTheNewName()
+    {
+        Win w;
+        w.window.show();
+        w.window.openFile(m_a);
+        QVERIFY(QFile::remove(m_a));
+        Answerer answer(clickNamed("keepButton"));
+        w.window.checkExternalChanges();
+        const QString other = QFileInfo(m_a).absolutePath() + "/kept.txt";
+        QVERIFY(w.window.saveCurrentAs(other));
+        QCOMPARE(slurp(other), QByteArray("one\ntwo\nthree\nfour\n"));
+        QVERIFY(!QFileInfo::exists(m_a));
+        QCOMPARE(w.tabs()->tabText(0), QString("kept.txt"));
+        QVERIFY(QFile::remove(other));
+    }
+    void closeTabInTheDeletedQuestionGivesTheTextUp()
+    {
+        Win w;
+        w.window.show();
+        w.window.openFile(m_a);
+        QVERIFY(QFile::remove(m_a));
+        Answerer answer(clickNamed("closeButton"));
+        w.window.checkExternalChanges();
+        QCOMPARE(w.tabs()->count(), 0);
+    }
+    void aDeletedThenRestoredFileIsComparedAgain()
+    {
+        Win w;
+        w.window.show();
+        w.window.openFile(m_a);
+        const QByteArray old = slurp(m_a);
+        QVERIFY(QFile::remove(m_a));
+        {
+            Answerer answer(clickNamed("keepButton"));
+            w.window.checkExternalChanges();
+        }
+        QVERIFY(writeFile(m_a, old + "and a line more\n"));
+        w.window.checkExternalChanges();
+        QVERIFY(!w.tabs()->tabText(0).contains("(deleted)"));
+        QCOMPARE(w.editor(0)->text(), QString::fromUtf8(old + "and a line more\n"));
+    }
+    void aTabComingToTheFrontChecksItsFile()
+    {
+        Win w;
+        w.window.show();
+        w.window.openFile(m_a);
+        w.window.openFile(m_b);
+        QVERIFY(writeFile(m_a, "changed while in the background\n"));
+        w.tabs()->setCurrentIndex(0);
+        QTRY_COMPARE(w.editor(0)->text(), QString("changed while in the background\n"));
+    }
+
+    void onlyTheTabInFrontAsksTheOthersWaitForTheirTurn()
+    {
+        Win w;
+        w.window.show();
+        w.window.openFile(m_a);
+        w.window.openFile(m_b);
+        w.editor(1)->widget()->setFocus();
+        QTest::keyClick(w.editor(1)->widget(), Qt::Key_X);
+        w.tabs()->setCurrentIndex(0);
+        w.editor(0)->widget()->setFocus();
+        QTest::keyClick(w.editor(0)->widget(), Qt::Key_X);
+        QVERIFY(writeFile(m_a, "a was changed elsewhere\n"));
+        QVERIFY(writeFile(m_b, "b was changed elsewhere\n"));
+        Answerer answer(clickNamed("keepButton"));
+        w.window.checkExternalChanges();
+        QCOMPARE(answer.answered(), 1); // a, which is in front
+        w.tabs()->setCurrentIndex(1);
+        QTRY_COMPARE(answer.answered(), 2); // b asks when it comes to the front
+        w.editor(0)->setModified(false);
+        w.editor(1)->setModified(false);
+    }
+    void twoCopiesOfOneFileLeaveOneTabAndTheNewerWins()
+    {
+        {
+            recovery::Store store(recoveryDir());
+            QVERIFY(store.lock());
+            recovery::Entry older, newer;
+            older.id = recovery::Store::newId();
+            newer.id = recovery::Store::newId();
+            older.path = newer.path = m_a;
+            older.text = "old copy\n";
+            newer.text = "new copy\n";
+            QVERIFY(store.write(older));
+            QVERIFY(store.write(newer));
+            QFile f(recoveryDir() + "/" + older.id + ".txt");
+            QVERIFY(f.open(QIODevice::ReadWrite));
+            QVERIFY(f.setFileTime(QDateTime::currentDateTime().addSecs(-60), QFileDevice::FileModificationTime));
+        }
+        Win w;
+        w.window.show();
+        w.window.openFile(m_a);
+        w.window.restoreUnsaved();
+        QCOMPARE(w.tabs()->count(), 1);
+        QCOMPARE(w.editor(0)->text(), QString("new copy\n"));
+        QCOMPARE(recovery::Store(recoveryDir()).readAll().size(), 1);
+        w.editor(0)->setModified(false);
+    }
+    void aCheckoutOutsidePanicIsNoticedWhenGitReports()
+    {
+        TestRepo repo;
+        repo.write("f.txt", "on main\n");
+        repo.commitAll("init");
+        repo.git({"checkout", "-q", "-b", "other"});
+        repo.write("f.txt", "on the other branch, and longer\n");
+        repo.commitAll("other");
+        repo.git({"checkout", "-q", "main"});
+        Win w;
+        w.window.show();
+        w.window.openFolder(repo.path());
+        w.window.openFile(repo.file("f.txt"));
+        QCOMPARE(w.editor(0)->text(), QString("on main\n"));
+        QTest::qWait(600); // the checks the window makes by itself on opening (and the first git status) are over
+        repo.git({"checkout", "-q", "other"}); // from a terminal, say
+        QTRY_COMPARE_WITH_TIMEOUT(w.editor(0)->text(), QString("on the other branch, and longer\n"), 8000);
+    }
+
+    void aDeletedFileThatComesBackWhileItHasEditsIsNoLongerMarkedDeleted()
+    {
+        Win w;
+        w.window.show();
+        w.window.openFile(m_a);
+        w.editor(0)->widget()->setFocus();
+        QTest::keyClick(w.editor(0)->widget(), Qt::Key_X);
+        QVERIFY(QFile::remove(m_a));
+        {
+            Answerer answer(clickNamed("keepButton"));
+            w.window.checkExternalChanges();
+            QCOMPARE(answer.answered(), 1);
+        }
+        QVERIFY(w.tabs()->tabText(0).contains("(deleted)"));
+        QVERIFY(writeFile(m_a, "it is back, and different\n"));
+        Answerer answer(clickNamed("keepButton")); // the edits and a changed file: asked
+        w.window.checkExternalChanges();
+        QCOMPARE(answer.answered(), 1);
+        QVERIFY(!w.tabs()->tabText(0).contains("(deleted)"));
+        w.editor(0)->setModified(false);
+    }
+    void aFileThatChangedOnlyInSizeIsStillAChange()
+    {
+        Win w;
+        w.window.show();
+        w.window.openFile(m_a);
+        QTest::qWait(50); // the check a new tab makes by itself is over
+        const QDateTime before = QFileInfo(m_a).lastModified();
+        w.editor(0)->widget()->setFocus();
+        QTest::keyClick(w.editor(0)->widget(), Qt::Key_X);
+        QVERIFY(writeFile(m_a, "other text, other size\n"));
+        {
+            QFile f(m_a);
+            QVERIFY(f.open(QIODevice::ReadWrite));
+            QVERIFY(f.setFileTime(before, QFileDevice::FileModificationTime)); // the same time as when it was read
+        }
+        Answerer cancel(clickStandard(QMessageBox::Cancel));
+        w.action("saveAction")->trigger();
+        QCOMPARE(cancel.answered(), 1); // the overwrite question
+        QCOMPARE(slurp(m_a), QByteArray("other text, other size\n"));
+        w.editor(0)->setModified(false);
+    }
+
+    // ---- untitled buffers and Save As
+    void anUntitledBufferIsNumberedAndHasNoFile()
+    {
+        Win w;
+        w.window.show();
+        w.action("newUntitledAction")->trigger();
+        w.action("newUntitledAction")->trigger();
+        QCOMPARE(w.tabs()->count(), 2);
+        QCOMPARE(w.tabs()->tabText(0), QString("Untitled-1"));
+        QCOMPARE(w.tabs()->tabText(1), QString("Untitled-2"));
+        QVERIFY(!w.editor(1)->isModified());
+    }
+    void closingAnEmptyUntitledBufferDoesNotAsk()
+    {
+        Win w;
+        w.window.show();
+        w.action("newUntitledAction")->trigger();
+        emit w.tabs()->tabCloseRequested(0);
+        QCOMPARE(w.tabs()->count(), 0);
+    }
+    void closingAnUntitledBufferThatWasEmptiedAgainDoesNotAsk()
+    {
+        Win w;
+        w.window.show();
+        w.action("newUntitledAction")->trigger();
+        w.editor(0)->widget()->setFocus();
+        QTest::keyClicks(w.editor(0)->widget(), "ab");
+        QTest::keyClick(w.editor(0)->widget(), Qt::Key_Backspace);
+        QTest::keyClick(w.editor(0)->widget(), Qt::Key_Backspace);
+        QVERIFY(w.editor(0)->text().isEmpty());
+        QVERIFY(w.editor(0)->isModified()); // edited, though the text is the same again
+        Answerer answer(clickStandard(QMessageBox::Cancel)); // would be used if it asked
+        emit w.tabs()->tabCloseRequested(0);
+        QCOMPARE(answer.answered(), 0);
+        QCOMPARE(w.tabs()->count(), 0);
+    }
+    void closingAnUntitledBufferWithTextAsksAndDiscardDropsIt()
+    {
+        Win w;
+        w.window.show();
+        w.action("newUntitledAction")->trigger();
+        w.editor(0)->widget()->setFocus();
+        QTest::keyClicks(w.editor(0)->widget(), "notes");
+        QVERIFY(w.tabs()->tabText(0).contains("Untitled-1"));
+        QVERIFY(w.tabs()->tabText(0).endsWith(QChar(0x25CF)));
+        Answerer answer(clickStandard(QMessageBox::Discard));
+        emit w.tabs()->tabCloseRequested(0);
+        QCOMPARE(answer.answered(), 1);
+        QCOMPARE(w.tabs()->count(), 0);
+    }
+    void saveAsNamesAnUntitledBuffer()
+    {
+        Win w;
+        w.window.show();
+        w.action("newUntitledAction")->trigger();
+        w.editor(0)->widget()->setFocus();
+        QTest::keyClicks(w.editor(0)->widget(), "int x;");
+        const QString target = QFileInfo(m_a).absolutePath() + "/fresh.cpp";
+        QVERIFY(w.window.saveCurrentAs(target));
+        QCOMPARE(slurp(target), QByteArray("int x;"));
+        QCOMPARE(w.tabs()->tabText(0), QString("fresh.cpp"));
+        QCOMPARE(w.tabs()->tabToolTip(0), target);
+        QVERIFY(!w.editor(0)->isModified());
+        QCOMPARE(w.editor(0)->language(), QString("cpp")); // the language follows the new name
+        // It is a file tab now: closing it does not ask, and it is in the session.
+        w.window.close();
+        QVERIFY(QFile::remove(target));
+    }
+    void saveAsRefusesAFileThatIsOpenInAnotherTab()
+    {
+        Win w;
+        w.window.show();
+        w.window.openFile(m_a);
+        w.action("newUntitledAction")->trigger();
+        w.editor(1)->widget()->setFocus();
+        QTest::keyClicks(w.editor(1)->widget(), "mine");
+        Answerer answer([](QMessageBox *box) {
+            if (box->windowTitle() != "Save As")
+                return false;
+            box->button(QMessageBox::Ok)->click();
+            return true;
+        });
+        QVERIFY(!w.window.saveCurrentAs(m_a));
+        QCOMPARE(answer.answered(), 1);
+        QCOMPARE(slurp(m_a), QByteArray("one\ntwo\nthree\nfour\n"));
+        w.editor(1)->setModified(false);
+    }
+    void saveAsIntoAFolderThatIsNotThereIsRefused()
+    {
+        Win w;
+        w.window.show();
+        w.action("newUntitledAction")->trigger();
+        w.editor(0)->widget()->setFocus();
+        QTest::keyClicks(w.editor(0)->widget(), "mine");
+        Answerer answer([](QMessageBox *box) {
+            if (box->windowTitle() != "Save As")
+                return false;
+            box->button(QMessageBox::Ok)->click();
+            return true;
+        });
+        QVERIFY(!w.window.saveCurrentAs(QFileInfo(m_a).absolutePath() + "/no/such/dir/x.txt"));
+        QCOMPARE(answer.answered(), 1);
+        w.editor(0)->setModified(false);
+    }
+    void saveAsKeepsTheLineEndingsAndBomOfAFile()
+    {
+        Win w;
+        w.window.show();
+        QVERIFY(writeFile(m_a, "\xEF\xBB\xBF" "a\r\nb\r\n"));
+        w.window.openFile(m_a);
+        const QString copy = QFileInfo(m_a).absolutePath() + "/crlf-copy.txt";
+        QVERIFY(w.window.saveCurrentAs(copy));
+        QCOMPARE(slurp(copy), QByteArray("\xEF\xBB\xBF" "a\r\nb\r\n"));
+        QVERIFY(QFile::remove(copy));
+    }
+
+    // ---- unsaved text is kept and comes back
+    void closingTheWindowKeepsUnsavedTextWithoutAsking()
+    {
+        {
+            Win w;
+            w.window.show();
+            w.window.openFolder(m_folder.path());
+            w.window.openFile(m_a);
+            w.action("newUntitledAction")->trigger();
+            w.editor(0)->widget()->setFocus();
+            QTest::keyClick(w.editor(0)->widget(), Qt::Key_X);
+            w.editor(1)->widget()->setFocus();
+            QTest::keyClicks(w.editor(1)->widget(), "scratch notes");
+            Answerer none(clickStandard(QMessageBox::Cancel)); // would be used if it asked
+            w.window.close();
+            QCOMPARE(none.answered(), 0);
+            QCOMPARE(slurp(m_a), QByteArray("one\ntwo\nthree\nfour\n")); // nothing was written to the file
+        }
+        Win again;
+        again.window.show();
+        again.window.restoreSession();
+        again.window.restoreUnsaved();
+        QCOMPARE(again.tabs()->count(), 2);
+        QString untitled, edited;
+        for (int i = 0; i < 2; ++i) {
+            QVERIFY(again.editor(i)->isModified());
+            (again.tabs()->tabText(i).contains("Untitled") ? untitled : edited) = again.editor(i)->text();
+        }
+        QCOMPARE(untitled, QString("scratch notes"));
+        QVERIFY(edited.contains('x')); // the edit to a.txt is back
+        QVERIFY(edited.contains("one"));
+        for (int i = 0; i < 2; ++i)
+            again.editor(i)->setModified(false);
+    }
+    void editsToAFileThatIsGoneComeBackAsADeletedTab()
+    {
+        {
+            Win w;
+            w.window.show();
+            w.window.openFolder(m_folder.path());
+            w.window.openFile(m_a);
+            w.editor(0)->widget()->setFocus();
+            QTest::keyClicks(w.editor(0)->widget(), "precious ");
+            w.window.close();
+        }
+        QVERIFY(QFile::remove(m_a));
+        Win again;
+        again.window.show();
+        again.window.restoreSession(); // the file is gone: the session skips it
+        QCOMPARE(again.tabs()->count(), 0);
+        Answerer answer(clickNamed("keepButton"));
+        again.window.restoreUnsaved();
+        QTRY_COMPARE(again.tabs()->count(), 1);
+        QVERIFY(again.editor(0)->text().startsWith("precious "));
+        QTRY_VERIFY(again.tabs()->tabText(0).contains("(deleted)"));
+        again.editor(0)->setModified(false);
+    }
+    void theTextOfAnUneditedDeletedFileIsKeptToo()
+    {
+        {
+            Win w;
+            w.window.show();
+            w.window.openFolder(m_folder.path());
+            w.window.openFile(m_a);
+            QVERIFY(QFile::remove(m_a));
+            Answerer answer(clickNamed("keepButton"));
+            w.window.checkExternalChanges();
+            QCOMPARE(answer.answered(), 1);
+            QVERIFY(!w.editor(0)->isModified());
+            w.window.close(); // no edits, but the text exists nowhere else
+        }
+        Win again;
+        again.window.show();
+        again.window.restoreSession();
+        Answerer answer(clickNamed("keepButton"));
+        again.window.restoreUnsaved();
+        QTRY_COMPARE(again.tabs()->count(), 1);
+        QCOMPARE(again.editor(0)->text(), QString("one\ntwo\nthree\nfour\n"));
+        QTRY_VERIFY(again.tabs()->tabText(0).contains("(deleted)"));
+        again.editor(0)->setModified(false);
+    }
+    void aFileChangedBetweenRunsIsNoticedWhenItsEditsComeBack()
+    {
+        {
+            Win w;
+            w.window.show();
+            w.window.openFolder(m_folder.path());
+            w.window.openFile(m_a);
+            w.editor(0)->widget()->setFocus();
+            QTest::keyClicks(w.editor(0)->widget(), "mine ");
+            w.window.close();
+        }
+        QVERIFY(writeFile(m_a, "written by someone else meanwhile\n"));
+        Win again;
+        again.window.show();
+        again.window.restoreSession();
+        Answerer answer(clickNamed("keepButton"));
+        again.window.restoreUnsaved();
+        QTRY_COMPARE(answer.answered(), 1); // it asks before anything can overwrite the newer file
+        QVERIFY(again.editor(0)->text().startsWith("mine "));
+        again.editor(0)->setModified(false);
+    }
+    void savingClearsTheRecoveryCopy()
+    {
+        {
+            Win w;
+            w.window.show();
+            w.window.openFolder(m_folder.path());
+            w.window.openFile(m_a);
+            w.editor(0)->widget()->setFocus();
+            QTest::keyClick(w.editor(0)->widget(), Qt::Key_X);
+            w.window.close(); // the copy is written here
+        }
+        recovery::Store store(recoveryDir());
+        QCOMPARE(store.readAll().size(), 1);
+        Win other; // the first window is gone, so this one owns the folder
+        other.window.show();
+        other.window.openFolder(m_folder.path());
+        other.window.openFile(m_a);
+        other.window.restoreUnsaved();
+        QVERIFY(other.editor(0)->isModified());
+        other.action("saveAction")->trigger();
+        QVERIFY(!other.editor(0)->isModified());
+        QCOMPARE(store.readAll().size(), 0);
+        QVERIFY(slurp(m_a).contains('x'));
+    }
+    void closingATabWithDiscardRemovesItsCopy()
+    {
+        {
+            Win w;
+            w.window.show();
+            w.action("newUntitledAction")->trigger();
+            w.editor(0)->widget()->setFocus();
+            QTest::keyClicks(w.editor(0)->widget(), "abc");
+            w.window.close();
+        }
+        recovery::Store store(recoveryDir());
+        QCOMPARE(store.readAll().size(), 1);
+        Win again;
+        again.window.show();
+        again.window.restoreUnsaved();
+        QCOMPARE(again.tabs()->count(), 1);
+        Answerer answer(clickStandard(QMessageBox::Discard));
+        emit again.tabs()->tabCloseRequested(0);
+        QCOMPARE(answer.answered(), 1);
+        QCOMPARE(store.readAll().size(), 0);
+    }
+    void withKeepingTurnedOffClosingAsksAndNothingIsKept()
+    {
+        Win w;
+        w.window.show();
+        w.action("keepUnsavedAction")->setChecked(false);
+        w.action("newUntitledAction")->trigger();
+        w.editor(0)->widget()->setFocus();
+        QTest::keyClicks(w.editor(0)->widget(), "abc");
+        Answerer answer(clickStandard(QMessageBox::Discard));
+        w.window.close();
+        QCOMPARE(answer.answered(), 1);
+        recovery::Store store(recoveryDir());
+        QCOMPARE(store.readAll().size(), 0);
+        w.action("keepUnsavedAction")->setChecked(true);
+    }
+    void cancellingTheQuestionKeepsTheWindowOpen()
+    {
+        Win w;
+        w.window.show();
+        w.action("keepUnsavedAction")->setChecked(false);
+        w.action("newUntitledAction")->trigger();
+        w.editor(0)->widget()->setFocus();
+        QTest::keyClicks(w.editor(0)->widget(), "abc");
+        {
+            Answerer answer(clickStandard(QMessageBox::Cancel));
+            QVERIFY(!w.window.close());
+            QCOMPARE(answer.answered(), 1);
+        }
+        QVERIFY(w.window.isVisible());
+        w.action("keepUnsavedAction")->setChecked(true);
+        w.editor(0)->setModified(false);
+    }
+    void unsavedTextIsWrittenAfterAFewSecondsWithoutClosing()
+    {
+        Win w;
+        w.window.show();
+        w.action("newUntitledAction")->trigger();
+        w.editor(0)->widget()->setFocus();
+        QTest::keyClicks(w.editor(0)->widget(), "not closed yet");
+        recovery::Store store(recoveryDir());
+        QVERIFY(store.readAll().isEmpty()); // not at once
+        QTRY_COMPARE_WITH_TIMEOUT(store.readAll().size(), 1, 6000);
+        QCOMPARE(store.readAll().first().text, QString("not closed yet"));
+        // Undoing everything makes the copy go away again.
+        w.editor(0)->setModified(false);
+        QTRY_COMPARE_WITH_TIMEOUT(store.readAll().size(), 0, 6000);
+    }
+    void aSecondWindowDoesNotTouchWhatTheFirstOneKeeps()
+    {
+        recovery::Store store(recoveryDir());
+        {
+            Win first;
+            first.window.show();
+            first.action("newUntitledAction")->trigger();
+            first.editor(0)->widget()->setFocus();
+            QTest::keyClicks(first.editor(0)->widget(), "mine");
+            first.window.close();
+        }
+        Win owner;
+        owner.window.show();
+        Win second; // the owner holds the folder
+        second.window.show();
+        second.window.restoreUnsaved();
+        QCOMPARE(second.tabs()->count(), 0);
+        owner.window.restoreUnsaved();
+        QCOMPARE(owner.tabs()->count(), 1);
+        owner.editor(0)->setModified(false);
     }
 };
 

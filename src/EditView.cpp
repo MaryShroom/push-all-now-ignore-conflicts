@@ -696,6 +696,16 @@ void EditView::cut()
     afterCommand(true);
 }
 
+void EditView::replaceWholeText(const QString &text)
+{
+    const std::string bytes = toUtf8(text);
+    const size_t length = m_session.buffer().size();
+    if (length == 0 && bytes.empty())
+        return;
+    if (m_session.replaceRanges({EditSession::RangeEdit{0, length, bytes}}))
+        afterCommand(true);
+}
+
 void EditView::pasteText(const QString &raw, bool lines)
 {
     QString text = raw;

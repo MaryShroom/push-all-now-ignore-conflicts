@@ -109,6 +109,9 @@ panic_add_test(tst_Terminal)
 target_link_libraries(tst_Terminal PRIVATE panic_gitui)
 set_tests_properties(tst_Terminal PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+panic_add_test(tst_Recovery)
+target_link_libraries(tst_Recovery PRIVATE panic_recovery)
+
 panic_add_test(tst_Session)
 target_link_libraries(tst_Session PRIVATE panic_gitui)
 

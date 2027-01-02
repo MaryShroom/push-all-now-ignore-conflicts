@@ -105,6 +105,30 @@ private slots:
         QVERIFY(!editor->isModified());
     }
 
+    void replaceAllTextIsAnUndoableEditOfWhatWasShown()
+    {
+        Editor *editor = createEditor();
+        std::unique_ptr<QWidget> holder(editor->widget());
+        editor->widget()->show();
+        editor->setText(QStringLiteral("from disk\nline two\n"));
+        QSignalSpy textSpy(editor, &Editor::textChanged);
+        editor->replaceAllText(QStringLiteral("my edit\nline two\nand more\n"));
+        QCOMPARE(editor->text(), QStringLiteral("my edit\nline two\nand more\n"));
+        QVERIFY(editor->isModified());
+        QVERIFY(textSpy.count() >= 1);
+        QTest::keyClick(editor->widget(), Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(editor->text(), QStringLiteral("from disk\nline two\n")); // one step back to it
+        QVERIFY(!editor->isModified());
+        // From nothing, and with nothing at all.
+        Editor *empty = createEditor();
+        std::unique_ptr<QWidget> holder2(empty->widget());
+        empty->replaceAllText(QString());
+        QVERIFY(!empty->isModified());
+        empty->replaceAllText(QStringLiteral("abc"));
+        QVERIFY(empty->isModified());
+        QCOMPARE(empty->text(), QStringLiteral("abc"));
+    }
+
     void setTextResetsEverything()
     {
         Editor *editor = createEditor();

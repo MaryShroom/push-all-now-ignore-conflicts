@@ -1,6 +1,9 @@
 #pragma once
 
+#include <QFileInfo>
 #include <QHash>
+#include <QSet>
+#include <QTimer>
 #include <QMainWindow>
 #include <QPointer>
 #include <QString>
@@ -12,6 +15,7 @@
 #include "git/GitTypes.h"
 
 #include <functional>
+#include <memory>
 #include <optional>
 #include <stop_token>
 
@@ -37,11 +41,13 @@ class TerminalView;
 class QTreeView;
 class FileTreeView;
 class RepoSession;
+namespace recovery { class Store; struct Entry; }
 
 class MainWindow : public QMainWindow
 {
 public:
     explicit MainWindow(QWidget *parent = nullptr);
+    ~MainWindow() override; // where recovery::Store is complete
 
     void openFolder(const QString &path);
     // Opens a file in a tab. When it is outside the opened folder but inside a
@@ -49,6 +55,20 @@ public:
     void openFileInRepo(const QString &path);
     // Reopens the folder and the tabs that were open when PANIC last closed.
     void restoreSession();
+    // Brings back text that was not saved when PANIC last closed (or crashed):
+    // edits to files, edits to files that are gone, untitled buffers. Call it after
+    // the files of the session are open; it also runs when a file was named on the
+    // command line, so unsaved work is never left out of sight.
+    void restoreUnsaved();
+    // A new empty buffer with no file ("Untitled-1"); Save asks for a name.
+    void newUntitled();
+    // Saves the tab in front under `path` (what Save As does once a name is chosen).
+    bool saveCurrentAs(const QString &path);
+    // Looks at the files of all tabs: one that changed on disk is read again when it
+    // has no unsaved edits, otherwise (and for a deleted one) the tab in front asks
+    // what to do and the others ask when they come to the front. Runs by itself when
+    // the window gets focus, when a tab comes to the front and when git reports.
+    void checkExternalChanges();
     // A .patch or .diff file opens in the patch viewer; everything else in the editor.
     void openFile(const QString &path);
     // Always the editor, whatever the file is (what "Edit as Text" on a patch uses).
@@ -164,7 +184,24 @@ private:
         QString path;
         QString eol; // "\n", "\r\n" or "\r", used when saving
         bool bom = false;
-        qint64 mtime = 0; // when we last read or wrote it, to notice outside changes
+        qint64 mtime = 0; // the file as we last read or wrote it (time in ms and size),
+        qint64 size = 0;  // to notice outside changes
+        QString untitled; // "Untitled-2" when there is no file yet (path is empty)
+        QString recoveryId; // the entry in the recovery store, once one was written
+        bool gone = false;  // the file was deleted while the tab is open
+        bool askedGone = false;
+        qint64 askedMtime = -1; // the outside change we asked about and the user kept their text
+        qint64 askedSize = -1;
+
+        // Remember the file as it is on disk now (`info` made before it was read).
+        void noteDisk(const QFileInfo &info)
+        {
+            mtime = info.lastModified().toMSecsSinceEpoch();
+            size = info.size();
+            gone = false;
+            askedGone = false;
+            askedMtime = askedSize = -1;
+        }
     };
 
     // Git change marks: each editor compares itself with its file as of HEAD.
@@ -176,8 +213,27 @@ private:
     int tabIndexForPath(const QString &path) const;
     void updateTabTitle(Editor *editor);
     bool closeTab(int index);
+    // Takes the tab away (no question asked), with its recovery copy.
+    void discardTab(Editor *editor);
     bool saveEditor(Editor *editor);
+    bool saveEditorAs(Editor *editor, const QString &suggested = {});
+    // Writes the text to `path` and makes that the file of the tab. False (after telling
+    // the user) when it cannot.
+    bool writeEditorTo(Editor *editor, const QString &path);
     bool maybeSave(Editor *editor);
+    // The editor and its tab for a file that was read, or for the text of a recovery entry.
+    Editor *addEditor(const OpenFile &file, const QString &text, const QString &tabName, bool focus);
+    bool reloadFromDisk(Editor *editor);
+    void checkAllExternal(bool askForCurrent);
+    void checkExternalChange(Editor *editor, bool ask);
+    void askAboutDeleted(Editor *editor);
+    void askAboutChanged(Editor *editor);
+    // Unsaved text is kept in the recovery store a few seconds after an edit.
+    bool needsRecovery(Editor *editor) const;
+    bool writeRecovery(Editor *editor);
+    void scheduleRecovery(Editor *editor);
+    void flushRecovery();
+    void forgetRecovery(Editor *editor);
     void updateEncodingLabel();
     void updateCursorLabel();
     void updateLanguageButton();
@@ -222,4 +278,10 @@ private:
     GitJob m_remoteJob;
     bool m_remoteBusy = false;
     bool m_wordWrap = false;
+    std::unique_ptr<recovery::Store> m_recovery; // null when another PANIC owns the folder
+    QTimer m_recoveryTimer;
+    QSet<const Editor *> m_recoveryDirty;
+    bool m_recoveryWarned = false;
+    bool m_hotExit = true; // closing the window keeps unsaved text instead of asking
+    bool m_checkingExternal = false;
 };

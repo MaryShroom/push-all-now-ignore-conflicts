@@ -16,6 +16,7 @@
 #include "TerminalView.h"
 #include "RebaseDialog.h"
 #include "RemoteDialogs.h"
+#include "Recovery.h"
 #include "SessionState.h"
 #include "WindowLayout.h"
 #include "FileOps.h"
@@ -62,6 +63,7 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QSaveFile>
+#include <QSet>
 #include <QStatusBar>
 #include <QStringDecoder>
 #include <QTabWidget>
@@ -139,6 +141,12 @@ MainWindow::MainWindow(QWidget *parent)
     newFileAction->setShortcut(QKeySequence::New);
     m_fileMenu->insertAction(openFolderAction, newFileAction);
     connect(newFileAction, &QAction::triggered, this, &MainWindow::newFileInDialog);
+
+    QAction *newUntitledAction = new QAction("New &Untitled", this);
+    newUntitledAction->setObjectName("newUntitledAction");
+    newUntitledAction->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_N));
+    m_fileMenu->insertAction(openFolderAction, newUntitledAction);
+    connect(newUntitledAction, &QAction::triggered, this, &MainWindow::newUntitled);
     QAction *openFileAction = new QAction("Open &File...", this);
     openFileAction->setObjectName("openFileAction");
     openFileAction->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_O));
@@ -169,6 +177,18 @@ MainWindow::MainWindow(QWidget *parent)
     m_viewMenu->setObjectName("viewMenu");
 
     createEditorTabs();
+
+    m_recovery = std::make_unique<recovery::Store>(recovery::Store::defaultDir());
+    if (!m_recovery->lock())
+        m_recovery.reset(); // another PANIC keeps the unsaved text; this one does not touch it
+    m_recoveryTimer.setSingleShot(true);
+    m_recoveryTimer.setInterval(3000);
+    connect(&m_recoveryTimer, &QTimer::timeout, this, &MainWindow::flushRecovery);
+    // Back in front: files may have changed while another program was.
+    connect(qApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
+        if (state == Qt::ApplicationActive)
+            QTimer::singleShot(0, this, [this] { checkAllExternal(true); });
+    });
     createFileTree();
     createGitPanel();
     createHistoryDock();
@@ -242,6 +262,8 @@ void MainWindow::openFileInRepo(const QString &path)
         statusBar()->showMessage(QString("Opened repository %1").arg(m_rootPath), 8000);
 }
 
+MainWindow::~MainWindow() = default;
+
 void MainWindow::restoreSession()
 {
     QSettings settings(QStringLiteral("PANIC"), QStringLiteral("panic"));
@@ -313,6 +335,7 @@ void MainWindow::startRepoSession()
             historyChanged();
         }
         closeSettledConflictTabs(&status);
+        checkAllExternal(false); // a checkout, pull or stash may have rewritten open files
         m_gitPanel->showStatus(status);
         updateCommitPanel(status);
         if (m_diffView)
@@ -349,6 +372,13 @@ void MainWindow::createEditorTabs()
     connect(m_tabs, &QTabWidget::tabCloseRequested, this, [this](int index) {
         closeTab(index);
     });
+    // A tab that comes to the front is checked against the disk (after this signal is over).
+    connect(m_tabs, &QTabWidget::currentChanged, this, [this](int) {
+        QTimer::singleShot(0, this, [this] {
+            if (Editor *editor = currentEditor())
+                checkExternalChange(editor, true);
+        });
+    });
 
     m_cursorLabel = new QLabel(this);
     statusBar()->addPermanentWidget(m_cursorLabel);
@@ -375,7 +405,8 @@ void MainWindow::createEditorTabs()
             connect(action, &QAction::triggered, this, [this, editor, name] {
                 editor->setLanguageOverride(name);
                 QSettings settings(QStringLiteral("PANIC"), QStringLiteral("panic"));
-                session::setLanguageFor(settings, m_files.value(editor).path, name); // remembered for next time
+                if (!m_files.value(editor).path.isEmpty()) // an untitled buffer is remembered once it has a name
+                    session::setLanguageFor(settings, m_files.value(editor).path, name); // remembered for next time
                 updateLanguageButton();
             });
         };
@@ -502,10 +533,30 @@ void MainWindow::showFind(bool replace)
 void MainWindow::createTabActions()
 {
     QAction *saveAction = m_fileMenu->addAction("&Save");
+    saveAction->setObjectName("saveAction");
     saveAction->setShortcut(QKeySequence::Save);
     connect(saveAction, &QAction::triggered, this, [this] {
         if (Editor *editor = currentEditor())
             saveEditor(editor);
+    });
+
+    QAction *saveAsAction = m_fileMenu->addAction("Save &As...");
+    saveAsAction->setObjectName("saveAsAction");
+    saveAsAction->setShortcut(QKeySequence::SaveAs);
+    connect(saveAsAction, &QAction::triggered, this, [this] {
+        if (Editor *editor = currentEditor())
+            saveEditorAs(editor);
+    });
+
+    QAction *keepUnsaved = m_fileMenu->addAction("Keep Unsaved Changes on E&xit");
+    keepUnsaved->setObjectName("keepUnsavedAction");
+    keepUnsaved->setCheckable(true);
+    m_hotExit = QSettings(QStringLiteral("PANIC"), QStringLiteral("panic")).value(QStringLiteral("editor/keepUnsaved"), true).toBool();
+    keepUnsaved->setChecked(m_hotExit);
+    keepUnsaved->setToolTip("Closing the window keeps unsaved text and brings it back at the next start, instead of asking");
+    connect(keepUnsaved, &QAction::toggled, this, [this](bool on) {
+        m_hotExit = on;
+        QSettings(QStringLiteral("PANIC"), QStringLiteral("panic")).setValue(QStringLiteral("editor/keepUnsaved"), on);
     });
 
     QAction *closeAction = m_fileMenu->addAction("&Close Tab");
@@ -547,6 +598,8 @@ void MainWindow::createTabActions()
 
 int MainWindow::tabIndexForPath(const QString &path) const
 {
+    if (path.isEmpty())
+        return -1; // untitled buffers have no path to match
     for (int i = 0; i < m_tabs->count(); ++i) {
         if (m_files.value(editorAt(i)).path == path)
             return i;
@@ -560,7 +613,10 @@ void MainWindow::updateTabTitle(Editor *editor)
     if (index < 0)
         return;
 
-    QString title = QFileInfo(m_files.value(editor).path).fileName();
+    const OpenFile &file = m_files.value(editor);
+    QString title = file.path.isEmpty() ? file.untitled : QFileInfo(file.path).fileName();
+    if (file.gone)
+        title += QStringLiteral(" (deleted)");
     if (editor->isModified())
         title += QStringLiteral(" \u25CF");
     m_tabs->setTabText(index, title);
@@ -733,38 +789,13 @@ void MainWindow::openTextFile(const QString &path)
     const QString eol = detectEol(text, &mixedEol);
     const QString normalized = normalizeEol(text);
 
-    Editor *editor = createEditor();
-    editor->setText(normalized);
-    editor->setFileName(info.fileName());
-    if (editor->canChooseLanguage()) { // the language this file was given by hand last time
-        QSettings settings(QStringLiteral("PANIC"), QStringLiteral("panic"));
-        const QString chosen = session::languageFor(settings, filePath);
-        const std::vector<std::string> known = highlight::languageNames();
-        if (chosen == Editor::plainTextLanguage() ||
-            std::find(known.begin(), known.end(), chosen.toStdString()) != known.end())
-            editor->setLanguageOverride(chosen);
-    }
-    if (m_wordWrap)
-        editor->setWordWrap(true);
-    m_files.insert(editor, OpenFile{filePath, eol, hasBom, info.lastModified().toMSecsSinceEpoch()});
-
-    // If the editor can't hand the text back unchanged, saving would corrupt
-    // the file, so open it read-only instead.
-    const bool faithful = editor->text() == normalized;
-    editor->setReadOnly(!faithful);
-
-    connect(editor, &Editor::modifiedChanged, this, [this, editor](bool) { updateTabTitle(editor); });
-    connect(editor, &Editor::cursorPositionChanged, this, [this, editor] {
-        if (editor == currentEditor())
-            updateCursorLabel();
-    });
-
-    refreshChangeBase(editor);
-
-    const int index = m_tabs->addTab(editor->widget(), info.fileName());
-    m_tabs->setTabToolTip(index, faithful ? filePath : filePath + QStringLiteral(" (read-only)"));
-    m_tabs->setCurrentIndex(index);
-    editor->widget()->setFocus();
+    OpenFile state;
+    state.path = filePath;
+    state.eol = eol;
+    state.bom = hasBom;
+    state.noteDisk(info);
+    Editor *editor = addEditor(state, normalized, info.fileName(), true);
+    const bool faithful = !editor->isReadOnly();
 
     if (!faithful) {
         statusBar()->showMessage(
@@ -777,10 +808,59 @@ void MainWindow::openTextFile(const QString &path)
     }
 }
 
+Editor *MainWindow::addEditor(const OpenFile &file, const QString &text, const QString &tabName, bool focus)
+{
+    Editor *editor = createEditor();
+    editor->setText(text);
+    if (!file.path.isEmpty()) {
+        editor->setFileName(QFileInfo(file.path).fileName());
+        if (editor->canChooseLanguage()) { // the language this file was given by hand last time
+            QSettings settings(QStringLiteral("PANIC"), QStringLiteral("panic"));
+            const QString chosen = session::languageFor(settings, file.path);
+            const std::vector<std::string> known = highlight::languageNames();
+            if (chosen == Editor::plainTextLanguage() ||
+                std::find(known.begin(), known.end(), chosen.toStdString()) != known.end())
+                editor->setLanguageOverride(chosen);
+        }
+    }
+    if (m_wordWrap)
+        editor->setWordWrap(true);
+    m_files.insert(editor, file);
+
+    // If the editor can't hand the text back unchanged, saving would corrupt
+    // the file, so open it read-only instead.
+    const bool faithful = editor->text() == text;
+    editor->setReadOnly(!faithful);
+
+    connect(editor, &Editor::modifiedChanged, this, [this, editor](bool) {
+        updateTabTitle(editor);
+        scheduleRecovery(editor);
+    });
+    connect(editor, &Editor::textChanged, this, [this, editor] { scheduleRecovery(editor); });
+    connect(editor, &Editor::cursorPositionChanged, this, [this, editor] {
+        if (editor == currentEditor())
+            updateCursorLabel();
+    });
+
+    refreshChangeBase(editor);
+
+    const int index = m_tabs->addTab(editor->widget(), tabName);
+    if (file.path.isEmpty())
+        m_tabs->setTabToolTip(index, QStringLiteral("Not saved yet"));
+    else
+        m_tabs->setTabToolTip(index, faithful ? file.path : file.path + QStringLiteral(" (read-only)"));
+    m_tabs->setCurrentIndex(index);
+    if (focus)
+        editor->widget()->setFocus();
+    return editor;
+}
+
 bool MainWindow::saveEditor(Editor *editor)
 {
     // A copy: the dialogs below run an event loop, and the hash must not be held across it.
-    OpenFile openFile = m_files.value(editor);
+    const OpenFile openFile = m_files.value(editor);
+    if (openFile.path.isEmpty())
+        return saveEditorAs(editor); // never saved: there is no file to write to yet
     const QString path = openFile.path;
     const QFileInfo info(path);
 
@@ -789,7 +869,17 @@ bool MainWindow::saveEditor(Editor *editor)
         return false;
     }
 
-    if (info.exists() && info.lastModified().toMSecsSinceEpoch() != openFile.mtime) {
+    if (!info.exists()) {
+        // Deleted outside PANIC. Saving must not quietly bring it back: the choice of
+        // where to write goes through Save As (the old name is what it suggests).
+        m_files[editor].gone = true;
+        updateTabTitle(editor);
+        scheduleRecovery(editor);
+        statusBar()->showMessage(QString("%1 was deleted from disk").arg(info.fileName()), 8000);
+        return saveEditorAs(editor, path);
+    }
+
+    if (info.lastModified().toMSecsSinceEpoch() != openFile.mtime || info.size() != openFile.size) {
         const QMessageBox::StandardButton answer = QMessageBox::warning(
             this, "File changed on disk",
             QString("\"%1\" was modified outside PANIC.\n\nOverwrite it with your version?")
@@ -798,7 +888,57 @@ bool MainWindow::saveEditor(Editor *editor)
         if (answer != QMessageBox::Yes)
             return false;
     }
+    return writeEditorTo(editor, path);
+}
 
+bool MainWindow::saveEditorAs(Editor *editor, const QString &suggested)
+{
+    const OpenFile file = m_files.value(editor);
+    QString start = suggested;
+    if (start.isEmpty()) {
+        QString dir = file.path.isEmpty() ? m_rootPath : QFileInfo(file.path).absolutePath();
+        if (dir.isEmpty())
+            dir = QDir::homePath();
+        start = dir + QLatin1Char('/') + (file.path.isEmpty() ? file.untitled : QFileInfo(file.path).fileName());
+    }
+    const QString chosen = QFileDialog::getSaveFileName(this, "Save As", start); // asks before replacing a file
+    if (chosen.isEmpty())
+        return false;
+    return writeEditorTo(editor, chosen);
+}
+
+bool MainWindow::saveCurrentAs(const QString &path)
+{
+    Editor *editor = currentEditor();
+    return editor && writeEditorTo(editor, path);
+}
+
+bool MainWindow::writeEditorTo(Editor *editor, const QString &chosen)
+{
+    if (editor->isReadOnly()) {
+        statusBar()->showMessage(QStringLiteral("This tab is read-only"), 5000);
+        return false;
+    }
+    const QFileInfo target(chosen);
+    const QString fileName = target.fileName();
+    if (fileName.isEmpty() || target.isDir()) {
+        QMessageBox::warning(this, "Save As", QString("\"%1\" is a folder.").arg(QDir::toNativeSeparators(chosen)));
+        return false;
+    }
+    const QString folder = QFileInfo(target.absolutePath()).canonicalFilePath();
+    if (folder.isEmpty()) {
+        QMessageBox::warning(this, "Save As",
+                             QString("The folder \"%1\" does not exist.").arg(QDir::toNativeSeparators(target.absolutePath())));
+        return false;
+    }
+    const QString path = target.exists() ? target.canonicalFilePath() : folder + QLatin1Char('/') + fileName;
+    const int other = tabIndexForPath(path);
+    if (other >= 0 && editorAt(other) != editor) {
+        QMessageBox::warning(this, "Save As", QString("\"%1\" is open in another tab. Close that tab first.").arg(fileName));
+        return false;
+    }
+
+    const OpenFile openFile = m_files.value(editor);
     QString text = editor->text();
     if (openFile.eol != QStringLiteral("\n"))
         text.replace(QLatin1Char('\n'), openFile.eol);
@@ -809,24 +949,50 @@ bool MainWindow::saveEditor(Editor *editor)
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
         QMessageBox::critical(this, "Save failed",
-                              QString("Could not save \"%1\":\n%2").arg(info.fileName(), file.errorString()));
+                              QString("Could not save \"%1\":\n%2").arg(fileName, file.errorString()));
         return false;
     }
 
-    m_files[editor].mtime = QFileInfo(path).lastModified().toMSecsSinceEpoch();
+    OpenFile &state = m_files[editor];
+    const QString oldPath = state.path;
+    state.path = path;
+    state.untitled.clear();
+    state.noteDisk(QFileInfo(path));
+    if (oldPath != path) { // named for the first time, or under another name
+        QSettings settings(QStringLiteral("PANIC"), QStringLiteral("panic"));
+        if (!oldPath.isEmpty())
+            session::moveLanguage(settings, oldPath, path);
+        else if (editor->canChooseLanguage() && !editor->languageOverride().isEmpty())
+            session::setLanguageFor(settings, path, editor->languageOverride());
+        editor->setFileName(fileName); // the language follows the new extension
+        const int index = m_tabs->indexOf(editor->widget());
+        if (index >= 0)
+            m_tabs->setTabToolTip(index, path);
+        if (editor == currentEditor())
+            updateLanguageButton();
+        refreshChangeBase(editor);
+    }
     editor->setModified(false);
+    forgetRecovery(editor);
+    updateTabTitle(editor);
     statusBar()->showMessage(QString("Saved %1").arg(path), 3000);
     return true;
 }
 
 bool MainWindow::maybeSave(Editor *editor)
 {
-    if (!editor->isModified())
+    const OpenFile file = m_files.value(editor);
+    if (!editor->isModified() && !file.gone)
         return true;
+    if (file.path.isEmpty() && editor->text().isEmpty())
+        return true; // an untitled buffer with nothing in it
 
-    const QString name = QFileInfo(m_files.value(editor).path).fileName();
+    const QString name = file.path.isEmpty() ? file.untitled : QFileInfo(file.path).fileName();
+    const QString what = (file.gone && !editor->isModified())
+        ? QString("\"%1\" was deleted from disk, and its text is only here.").arg(name)
+        : QString("\"%1\" has unsaved changes.").arg(name);
     const QMessageBox::StandardButton answer = QMessageBox::warning(
-        this, "Unsaved changes", QString("\"%1\" has unsaved changes.").arg(name),
+        this, "Unsaved changes", what,
         QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Save);
 
     if (answer == QMessageBox::Save)
@@ -1857,10 +2023,19 @@ bool MainWindow::closeTab(int index)
     if (!editor || !maybeSave(editor))
         return false;
 
-    m_tabs->removeTab(index);
+    discardTab(editor);
+    return true;
+}
+
+void MainWindow::discardTab(Editor *editor)
+{
+    forgetRecovery(editor);
+    const int index = m_tabs->indexOf(editor->widget());
+    if (index >= 0)
+        m_tabs->removeTab(index);
+    m_recoveryDirty.remove(editor);
     m_files.remove(editor);
     delete editor->widget(); // takes the Editor with it
-    return true;
 }
 
 void MainWindow::cycleTab(int step)
@@ -1873,15 +2048,29 @@ void MainWindow::cycleTab(int step)
 
 void MainWindow::closeEvent(QCloseEvent *event)
 {
+    // Unsaved text is kept in the recovery store and comes back at the next start,
+    // unless that is turned off (or it cannot be written: then the old question).
+    const bool keep = m_hotExit && m_recovery;
     for (int i = 0; i < m_tabs->count(); ++i) {
         Editor *editor = editorAt(i);
-        if (!editor || !editor->isModified())
+        if (!editor)
+            continue;
+        if (keep && needsRecovery(editor) && writeRecovery(editor))
+            continue;
+        if (!editor->isModified() && !m_files.value(editor).gone)
             continue;
 
         m_tabs->setCurrentIndex(i);
         if (!maybeSave(editor)) {
             event->ignore();
             return;
+        }
+    }
+    m_recoveryTimer.stop();
+    if (!keep) { // everything was saved or given up: nothing is left to bring back
+        for (int i = 0; i < m_tabs->count(); ++i) {
+            if (Editor *editor = editorAt(i))
+                forgetRecovery(editor);
         }
     }
     QSettings settings(QStringLiteral("PANIC"), QStringLiteral("panic"));
@@ -2076,7 +2265,7 @@ void MainWindow::retargetOpenFiles(const QString &from, const QString &to)
         if (!editor)
             continue;
         OpenFile &open = m_files[editor];
-        if (!fileops::isInside(open.path, from))
+        if (open.path.isEmpty() || !fileops::isInside(open.path, from))
             continue;
         const QString oldPath = open.path;
         open.path = fileops::retarget(open.path, from, to);
@@ -2169,11 +2358,9 @@ void MainWindow::closeFilesUnder(const QString &path)
 {
     for (int i = m_tabs->count() - 1; i >= 0; --i) {
         Editor *editor = editorAt(i);
-        if (!editor || !fileops::isInside(m_files.value(editor).path, path))
+        if (!editor || m_files.value(editor).path.isEmpty() || !fileops::isInside(m_files.value(editor).path, path))
             continue;
-        m_tabs->removeTab(i);
-        m_files.remove(editor);
-        delete editor->widget();
+        discardTab(editor);
     }
 }
 
@@ -2302,7 +2489,7 @@ void MainWindow::createSearchDock()
         QHash<QString, QString> unsaved;
         for (int i = 0; i < m_tabs->count(); ++i) {
             Editor *editor = editorAt(i);
-            if (editor && editor->isModified())
+            if (editor && editor->isModified() && !m_files.value(editor).path.isEmpty())
                 unsaved.insert(m_files.value(editor).path, editor->text());
         }
         return unsaved;
@@ -2339,6 +2526,46 @@ void MainWindow::openMatch(const QString &path, int line, int column, const QStr
     editor->widget()->setFocus();
 }
 
+bool MainWindow::reloadFromDisk(Editor *editor)
+{
+    const QString path = m_files.value(editor).path;
+    if (path.isEmpty())
+        return false;
+    const QFileInfo info(path); // the signature from before the read: a change during it is noticed later
+    if (!info.isFile() || info.size() > kMaxFileBytes)
+        return false;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return false;
+    QByteArray bytes = file.readAll();
+    const bool hasBom = bytes.startsWith(kUtf8Bom);
+    if (hasBom)
+        bytes.remove(0, kUtf8Bom.size());
+    if (bytes.left(kBinarySniffBytes).contains('\0'))
+        return false;
+    QStringDecoder decoder(QStringConverter::Utf8);
+    const QString text = decoder(bytes);
+    if (decoder.hasError())
+        return false;
+    bool mixed = false;
+    const QString eol = detectEol(text, &mixed);
+    const QString normalized = normalizeEol(text);
+    const Editor::CursorPosition position = editor->cursorPosition();
+    editor->setReadOnly(false);
+    editor->setText(normalized);
+    editor->setModified(false);
+    editor->setCursorPosition(position);
+    editor->setReadOnly(editor->text() != normalized);
+    OpenFile &state = m_files[editor];
+    state.eol = eol;
+    state.bom = hasBom;
+    state.noteDisk(info);
+    forgetRecovery(editor);
+    refreshChangeBase(editor);
+    updateTabTitle(editor);
+    return true;
+}
+
 void MainWindow::reloadFiles(const QStringList &paths)
 {
     QStringList kept;
@@ -2351,29 +2578,269 @@ void MainWindow::reloadFiles(const QStringList &paths)
             kept << QFileInfo(path).fileName();
             continue;
         }
-        QFile file(path);
-        if (!file.open(QIODevice::ReadOnly))
-            continue;
-        QByteArray bytes = file.readAll();
-        const bool hasBom = bytes.startsWith(kUtf8Bom);
-        if (hasBom)
-            bytes.remove(0, kUtf8Bom.size());
-        QStringDecoder decoder(QStringConverter::Utf8);
-        const QString text = decoder(bytes);
-        if (decoder.hasError())
-            continue;
-        bool mixed = false;
-        const QString eol = detectEol(text, &mixed);
-        const Editor::CursorPosition position = editor->cursorPosition();
-        editor->setText(normalizeEol(text));
-        editor->setModified(false);
-        editor->setCursorPosition(position);
-        m_files.insert(editor, OpenFile{m_files.value(editor).path, eol, hasBom, QFileInfo(path).lastModified().toMSecsSinceEpoch()});
-        refreshChangeBase(editor);
-        updateTabTitle(editor);
+        reloadFromDisk(editor);
     }
     if (!kept.isEmpty())
         statusBar()->showMessage(QString("Changed on disk, but open with unsaved edits: %1").arg(kept.join(", ")), 10000);
+}
+
+void MainWindow::checkExternalChanges()
+{
+    checkAllExternal(true);
+}
+
+void MainWindow::checkAllExternal(bool askForCurrent)
+{
+    if (m_checkingExternal)
+        return;
+    QList<Editor *> editors;
+    for (int i = 0; i < m_tabs->count(); ++i) {
+        if (Editor *editor = editorAt(i))
+            editors.append(editor);
+    }
+    Editor *current = currentEditor();
+    for (Editor *editor : std::as_const(editors)) {
+        if (m_files.contains(editor)) // a question for an earlier tab may have closed this one
+            checkExternalChange(editor, askForCurrent && editor == current);
+    }
+}
+
+// Compares the file with what the tab read. `ask` says whether a question may be
+// put to the user now; otherwise only what needs no question is done (an unchanged
+// tab is read again) and the rest waits until the tab comes to the front.
+void MainWindow::checkExternalChange(Editor *editor, bool ask)
+{
+    if (m_checkingExternal)
+        return;
+    const OpenFile file = m_files.value(editor);
+    if (file.path.isEmpty())
+        return;
+    struct Guard {
+        bool &flag;
+        explicit Guard(bool &f) : flag(f) { flag = true; }
+        ~Guard() { flag = false; }
+    } guard(m_checkingExternal);
+
+    const QFileInfo info(file.path);
+    if (!info.isFile()) {
+        if (!file.gone) {
+            m_files[editor].gone = true;
+            updateTabTitle(editor);
+            scheduleRecovery(editor);
+        }
+        if (ask && !file.askedGone)
+            askAboutDeleted(editor);
+        return;
+    }
+    if (file.gone) { // it is back (restored, or made again): compare it like any other file
+        m_files[editor].gone = false;
+        m_files[editor].askedGone = false;
+        updateTabTitle(editor);
+        scheduleRecovery(editor);
+    }
+    const qint64 mtime = info.lastModified().toMSecsSinceEpoch();
+    const qint64 size = info.size();
+    if (mtime == file.mtime && size == file.size)
+        return;
+    if (mtime == file.askedMtime && size == file.askedSize)
+        return; // the user has seen this change and kept their version
+
+    if (!editor->isModified()) {
+        if (reloadFromDisk(editor)) {
+            statusBar()->showMessage(QString("%1 changed on disk and was read again").arg(info.fileName()), 6000);
+        } else {
+            m_files[editor].askedMtime = mtime; // not text we can show: leave the tab as it is
+            m_files[editor].askedSize = size;
+            statusBar()->showMessage(QString("%1 changed on disk but cannot be read again").arg(info.fileName()), 8000);
+        }
+        return;
+    }
+    if (ask)
+        askAboutChanged(editor);
+}
+
+void MainWindow::askAboutDeleted(Editor *editor)
+{
+    const QString path = m_files.value(editor).path;
+    m_files[editor].askedGone = true;
+    QMessageBox box(QMessageBox::Warning, "File deleted",
+                    QString("\"%1\" was deleted from disk.").arg(QFileInfo(path).fileName()),
+                    QMessageBox::NoButton, this);
+    box.setObjectName("externalChangeBox");
+    box.setInformativeText("Its text is still open here. Nothing is written back unless you save it. "
+                           "Save As keeps the text; Close Tab gives it up.");
+    QPushButton *saveAs = box.addButton("Save As...", QMessageBox::AcceptRole);
+    saveAs->setObjectName("saveAsButton");
+    QPushButton *keep = box.addButton("Keep Open", QMessageBox::RejectRole);
+    keep->setObjectName("keepButton");
+    QPushButton *close = box.addButton("Close Tab", QMessageBox::DestructiveRole);
+    close->setObjectName("closeButton");
+    box.setDefaultButton(keep);
+    box.setEscapeButton(keep);
+    box.exec();
+    if (!m_files.contains(editor))
+        return;
+    if (box.clickedButton() == saveAs)
+        saveEditorAs(editor, path);
+    else if (box.clickedButton() == close)
+        discardTab(editor);
+}
+
+void MainWindow::askAboutChanged(Editor *editor)
+{
+    const QString path = m_files.value(editor).path;
+    const QFileInfo info(path);
+    const qint64 mtime = info.lastModified().toMSecsSinceEpoch();
+    const qint64 size = info.size();
+    QMessageBox box(QMessageBox::Warning, "File changed on disk",
+                    QString("\"%1\" was changed outside PANIC, and you have unsaved changes in it.").arg(info.fileName()),
+                    QMessageBox::NoButton, this);
+    box.setObjectName("externalChangeBox");
+    box.setInformativeText("Reloading gives up your changes. Keeping them leaves the file on disk as it is "
+                           "until you save (you are asked again before it is overwritten).");
+    QPushButton *reload = box.addButton("Reload from Disk", QMessageBox::DestructiveRole);
+    reload->setObjectName("reloadButton");
+    QPushButton *keep = box.addButton("Keep My Version", QMessageBox::RejectRole);
+    keep->setObjectName("keepButton");
+    box.setDefaultButton(keep);
+    box.setEscapeButton(keep);
+    box.exec();
+    if (!m_files.contains(editor))
+        return;
+    if (box.clickedButton() == reload) {
+        if (!reloadFromDisk(editor))
+            statusBar()->showMessage(QString("%1 cannot be read again").arg(info.fileName()), 8000);
+    } else {
+        m_files[editor].askedMtime = mtime;
+        m_files[editor].askedSize = size;
+    }
+}
+
+// ---- Unsaved text -----------------------------------------------------------------
+
+bool MainWindow::needsRecovery(Editor *editor) const
+{
+    const auto it = m_files.constFind(editor);
+    if (it == m_files.constEnd() || editor->isReadOnly())
+        return false;
+    if (it->gone)
+        return true; // the file is gone: this is the only copy
+    if (!editor->isModified())
+        return false;
+    return !it->path.isEmpty() || !editor->text().isEmpty();
+}
+
+bool MainWindow::writeRecovery(Editor *editor)
+{
+    if (!m_recovery || !m_files.contains(editor))
+        return false;
+    OpenFile &file = m_files[editor];
+    if (file.recoveryId.isEmpty())
+        file.recoveryId = recovery::Store::newId();
+    recovery::Entry entry;
+    entry.id = file.recoveryId;
+    entry.path = file.path;
+    entry.name = file.untitled;
+    entry.eol = file.eol.isEmpty() ? QStringLiteral("\n") : file.eol;
+    entry.bom = file.bom;
+    entry.mtime = file.mtime;
+    entry.size = file.size;
+    entry.text = editor->text();
+    return m_recovery->write(entry);
+}
+
+// Edits come in bursts: the copy is written a few seconds after the first one of a
+// burst (the timer is not restarted by the next ones, so typing on never delays it
+// for ever). Nothing runs while nothing is edited.
+void MainWindow::scheduleRecovery(Editor *editor)
+{
+    if (!m_recovery)
+        return;
+    m_recoveryDirty.insert(editor);
+    if (!m_recoveryTimer.isActive())
+        m_recoveryTimer.start();
+}
+
+void MainWindow::flushRecovery()
+{
+    const QSet<const Editor *> dirty = std::exchange(m_recoveryDirty, {});
+    for (const Editor *constEditor : dirty) {
+        Editor *editor = const_cast<Editor *>(constEditor);
+        if (!m_files.contains(editor))
+            continue;
+        if (!needsRecovery(editor)) {
+            forgetRecovery(editor);
+        } else if (!writeRecovery(editor) && !m_recoveryWarned) {
+            m_recoveryWarned = true;
+            statusBar()->showMessage(
+                QString("Cannot keep a copy of the unsaved text of %1 (too big, or the disk is full)")
+                    .arg(m_tabs->tabText(m_tabs->indexOf(editor->widget()))), 10000);
+        }
+    }
+}
+
+void MainWindow::forgetRecovery(Editor *editor)
+{
+    m_recoveryDirty.remove(editor);
+    const auto it = m_files.find(editor);
+    if (it == m_files.end() || it->recoveryId.isEmpty())
+        return;
+    if (m_recovery)
+        m_recovery->remove(it->recoveryId);
+    it->recoveryId.clear();
+}
+
+void MainWindow::newUntitled()
+{
+    int next = 1;
+    for (const OpenFile &file : std::as_const(m_files)) {
+        if (file.untitled.startsWith(QStringLiteral("Untitled-")))
+            next = std::max(next, file.untitled.mid(9).toInt() + 1);
+    }
+    OpenFile file;
+    file.untitled = QStringLiteral("Untitled-%1").arg(next);
+    addEditor(file, QString(), file.untitled, true);
+}
+
+void MainWindow::restoreUnsaved()
+{
+    if (!m_recovery)
+        return;
+    int restored = 0;
+    for (const recovery::Entry &entry : m_recovery->readAll()) {
+        OpenFile file;
+        file.path = entry.path;
+        file.untitled = entry.name;
+        file.eol = entry.eol;
+        file.bom = entry.bom;
+        file.mtime = entry.mtime; // what the text was made from: a newer file on disk is noticed
+        file.size = entry.size;
+        file.recoveryId = entry.id;
+
+        Editor *editor = nullptr;
+        const int existing = entry.path.isEmpty() ? -1 : tabIndexForPath(entry.path);
+        if (existing >= 0) { // the session reopened the file from disk: the unsaved text replaces it
+            editor = editorAt(existing);
+            const QString older = m_files.value(editor).recoveryId;
+            if (!older.isEmpty() && older != entry.id)
+                m_recovery->remove(older); // two copies of one file: the newer one wins
+            editor->setReadOnly(false);
+            editor->replaceAllText(entry.text); // an edit of what the file says now: undo goes back to it
+            m_files[editor] = file;
+        } else {
+            // No file to start from (or it is not open): the text is an edit of nothing.
+            const QString tabName = entry.path.isEmpty() ? entry.name : QFileInfo(entry.path).fileName();
+            editor = addEditor(file, QString(), tabName, false);
+            editor->replaceAllText(entry.text);
+        }
+        editor->setReadOnly(editor->text() != entry.text);
+        updateTabTitle(editor);
+        ++restored;
+    }
+    if (restored > 0) {
+        statusBar()->showMessage(QString("Brought back unsaved text of %1 tab%2").arg(restored).arg(restored == 1 ? "" : "s"), 10000);
+        QTimer::singleShot(0, this, [this] { checkAllExternal(true); });
+    }
 }
 
 void MainWindow::createTerminalDock()

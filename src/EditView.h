@@ -127,6 +127,8 @@ public:
     bool findPrevious();
     bool replaceCurrent(const QString &replacement);
     void replaceAll(const QString &replacement);
+    // The whole text replaced by `text` (LF line ends) as one undoable edit.
+    void replaceWholeText(const QString &text);
 
     QVariant inputMethodQuery(Qt::InputMethodQuery query) const override;
     Q_INVOKABLE QVariant inputMethodQuery(Qt::InputMethodQuery query, QVariant argument) const;

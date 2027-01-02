@@ -1,4 +1,5 @@
 #include "FileOps.h"
+#include "DragEvents.h"
 #include "FileTreeView.h"
 
 #include <QDir>
@@ -64,7 +65,7 @@ class tst_FileTreeView : public QObject
     static bool dropAt(FileTreeView &view, const QStringList &paths, const QPoint &pos, Qt::KeyboardModifiers modifiers)
     {
         std::unique_ptr<QMimeData> mime(FileTreeView::clipboardData(paths, false));
-        QDragEnterEvent enter(pos, Qt::CopyAction | Qt::MoveAction | Qt::LinkAction, mime.get(), Qt::LeftButton, modifiers);
+        auto enter = makeDragEvent<QDragEnterEvent>(pos, Qt::CopyAction | Qt::MoveAction | Qt::LinkAction, mime.get(), Qt::LeftButton, modifiers);
         QCoreApplication::sendEvent(view.viewport(), &enter);
         QDropEvent drop(QPointF(pos), Qt::CopyAction | Qt::MoveAction | Qt::LinkAction, mime.get(), Qt::LeftButton, modifiers);
         drop.setDropAction(drop.proposedAction());
@@ -204,7 +205,7 @@ private slots:
         QMimeData text;
         text.setText("hello");
         const QPoint pos = f.center("docs");
-        QDragEnterEvent enter(pos, Qt::CopyAction, &text, Qt::LeftButton, Qt::NoModifier);
+        auto enter = makeDragEvent<QDragEnterEvent>(pos, Qt::CopyAction, &text, Qt::LeftButton, Qt::NoModifier);
         QCoreApplication::sendEvent(f.view.viewport(), &enter);
         QVERIFY(!enter.isAccepted());
     }
@@ -216,9 +217,9 @@ private slots:
         QVERIFY(!f.view.isExpanded(f.index("docs")));
         std::unique_ptr<QMimeData> mime(FileTreeView::clipboardData({f.root + "/a.txt"}, false));
         const QPoint pos = f.center("docs");
-        QDragEnterEvent enter(pos, Qt::CopyAction | Qt::MoveAction, mime.get(), Qt::LeftButton, Qt::ShiftModifier);
+        auto enter = makeDragEvent<QDragEnterEvent>(pos, Qt::CopyAction | Qt::MoveAction, mime.get(), Qt::LeftButton, Qt::ShiftModifier);
         QCoreApplication::sendEvent(f.view.viewport(), &enter);
-        QDragMoveEvent move(pos, Qt::CopyAction | Qt::MoveAction, mime.get(), Qt::LeftButton, Qt::ShiftModifier);
+        auto move = makeDragEvent<QDragMoveEvent>(pos, Qt::CopyAction | Qt::MoveAction, mime.get(), Qt::LeftButton, Qt::ShiftModifier);
         QCoreApplication::sendEvent(f.view.viewport(), &move);
         QVERIFY(move.isAccepted());
         QVERIFY(!f.view.isExpanded(f.index("docs"))); // not yet
@@ -231,9 +232,9 @@ private slots:
         QVERIFY(f.ok);
         std::unique_ptr<QMimeData> mime(FileTreeView::clipboardData({f.root + "/a.txt"}, false));
         const QPoint pos = f.center("docs");
-        QDragEnterEvent enter(pos, Qt::CopyAction | Qt::MoveAction, mime.get(), Qt::LeftButton, Qt::ShiftModifier);
+        auto enter = makeDragEvent<QDragEnterEvent>(pos, Qt::CopyAction | Qt::MoveAction, mime.get(), Qt::LeftButton, Qt::ShiftModifier);
         QCoreApplication::sendEvent(f.view.viewport(), &enter);
-        QDragMoveEvent move(pos, Qt::CopyAction | Qt::MoveAction, mime.get(), Qt::LeftButton, Qt::ShiftModifier);
+        auto move = makeDragEvent<QDragMoveEvent>(pos, Qt::CopyAction | Qt::MoveAction, mime.get(), Qt::LeftButton, Qt::ShiftModifier);
         QCoreApplication::sendEvent(f.view.viewport(), &move);
         QDragLeaveEvent leave;
         QCoreApplication::sendEvent(f.view.viewport(), &leave);

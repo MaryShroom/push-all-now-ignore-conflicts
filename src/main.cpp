@@ -82,6 +82,7 @@ int main(int argc, char *argv[])
     } else {
         window.restoreSession();
     }
+    window.restoreUnsaved(); // text that was not saved comes back, whatever was opened above
 
     return app.exec();
 }

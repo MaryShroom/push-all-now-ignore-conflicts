@@ -170,6 +170,14 @@ add_library(panic_single STATIC
 target_include_directories(panic_single PUBLIC src)
 target_link_libraries(panic_single PUBLIC Qt6::Core Qt6::Network)
 
+# Copies of unsaved text, so closing the window or a crash does not lose it.
+add_library(panic_recovery STATIC
+    src/Recovery.cpp
+    src/Recovery.h
+)
+target_include_directories(panic_recovery PUBLIC src)
+target_link_libraries(panic_recovery PUBLIC Qt6::Core)
+
 add_executable(panic-askpass src/askpass_main.cpp)
 target_link_libraries(panic-askpass PRIVATE panic_askpass)
 
@@ -217,7 +225,7 @@ add_library(panic_window STATIC
     src/MainWindow.h
 )
 target_include_directories(panic_window PUBLIC src PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
-target_link_libraries(panic_window PUBLIC panic_gitui panic_askpass panic_editor panic_git Qt6::Widgets)
+target_link_libraries(panic_window PUBLIC panic_gitui panic_askpass panic_editor panic_git panic_recovery Qt6::Widgets)
 
 add_executable(panic
     src/main.cpp

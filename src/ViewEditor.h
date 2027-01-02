@@ -15,6 +15,7 @@ public:
 
     QWidget *widget() const override;
     void setText(const QString &text) override;
+    void replaceAllText(const QString &text) override;
     void setFileName(const QString &fileName) override;
     bool canChooseLanguage() const override { return true; }
     QString language() const override;

@@ -52,6 +52,9 @@ public:
     // Replaces everything. Afterwards the text is unmodified, there is nothing
     // to undo and the cursor is at the start.
     virtual void setText(const QString &text) = 0;
+    // Makes `text` the text as an edit of what is shown now, so the editor counts as
+    // modified (and undo goes back to what was shown). How unsaved text comes back.
+    virtual void replaceAllText(const QString &text) = 0;
     // The text exactly as set plus any edits. Anything that was set must come
     // back unchanged, or saving could corrupt a file: callers compare the two
     // and make the editor read-only when they differ.
@@ -118,6 +121,7 @@ public:
     static Editor *fromWidget(QWidget *widget);
 
 signals:
+    void textChanged();
     void modifiedChanged(bool modified);
     void cursorPositionChanged();
     void findStatusChanged();
