@@ -25,6 +25,7 @@
 #include "highlight/Languages.h"
 
 #include <QActionGroup>
+#include <QApplication>
 #include <QToolButton>
 #include <algorithm>
 #include <QTimer>
@@ -43,6 +44,9 @@
 #include <QDialogButtonBox>
 #include <QClipboard>
 #include <QGuiApplication>
+#include <QDragEnterEvent>
+#include <QDropEvent>
+#include <QMimeData>
 #include <QFileSystemModel>
 #include <QFormLayout>
 #include <QInputDialog>
@@ -615,6 +619,69 @@ void MainWindow::openFile(const QString &path)
         showPatchFile(path);
     else
         openTextFile(path);
+}
+
+void MainWindow::openExternalFiles(const QStringList &paths)
+{
+    bool first = true;
+    for (const QString &path : paths) {
+        if (!QFileInfo(path).isFile()) {
+            statusBar()->showMessage(QString("Not a file: %1").arg(path), 5000);
+            continue;
+        }
+        if (first && m_rootPath.isEmpty())
+            openFileInRepo(path);
+        else
+            openFile(path);
+        first = false;
+    }
+    raiseAndActivate();
+}
+
+void MainWindow::raiseAndActivate()
+{
+    setWindowState(windowState() & ~Qt::WindowMinimized);
+    show();
+    raise();
+    activateWindow();
+    // Some desktops (Wayland especially) refuse to let a program take the focus;
+    // then the taskbar entry lights up instead.
+    QApplication::alert(this, 3000);
+}
+
+namespace {
+// The files (not folders) a drag carries, as local paths.
+QStringList droppedFiles(const QMimeData *mime)
+{
+    QStringList files;
+    for (const QUrl &url : mime->urls()) {
+        if (url.isLocalFile() && QFileInfo(url.toLocalFile()).isFile() && !files.contains(url.toLocalFile()))
+            files << url.toLocalFile();
+    }
+    return files;
+}
+} // namespace
+
+void MainWindow::dragEnterEvent(QDragEnterEvent *event)
+{
+    if (!droppedFiles(event->mimeData()).isEmpty())
+        event->acceptProposedAction();
+    else
+        QMainWindow::dragEnterEvent(event);
+}
+
+void MainWindow::dropEvent(QDropEvent *event)
+{
+    const QStringList files = droppedFiles(event->mimeData());
+    if (files.isEmpty()) {
+        QMainWindow::dropEvent(event);
+        return;
+    }
+    event->setDropAction(Qt::CopyAction); // nothing is taken from where it was
+    event->accept();
+    // Wherever it lives, it is opened as it is: the opened folder does not change.
+    for (const QString &file : files)
+        openFile(file);
 }
 
 void MainWindow::openTextFile(const QString &path)
@@ -1840,6 +1907,7 @@ void MainWindow::createFileTree()
     m_fsModel->setReadOnly(true);
     m_fsModel->setFilter(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden);
 
+    setAcceptDrops(true); // files dropped on the editor area open as tabs
     m_tree = new FileTreeView;
     m_tree->setObjectName("fileTree");
     m_tree->setModel(m_fsModel);

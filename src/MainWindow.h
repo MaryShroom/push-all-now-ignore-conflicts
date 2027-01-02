@@ -53,9 +53,17 @@ public:
     void openFile(const QString &path);
     // Always the editor, whatever the file is (what "Edit as Text" on a patch uses).
     void openTextFile(const QString &path);
+    // Files another `panic` run handed over: opened as tabs in this window (in the
+    // repository of the first one when no folder is open yet), and the window comes
+    // to the front.
+    void openExternalFiles(const QStringList &paths);
+    void raiseAndActivate();
 
 protected:
     void closeEvent(QCloseEvent *event) override;
+    // Files dropped on the window (on the editor area, say) open as tabs.
+    void dragEnterEvent(QDragEnterEvent *event) override;
+    void dropEvent(QDropEvent *event) override;
 
 private:
     void chooseFolder();

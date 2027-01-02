@@ -7,6 +7,7 @@
 #include <cstring>
 
 #include "MainWindow.h"
+#include "SingleInstance.h"
 #include "Version.h"
 
 int main(int argc, char *argv[])
@@ -39,16 +40,45 @@ int main(int argc, char *argv[])
     QApplication::setCursorFlashTime(0);
     QApplication::setApplicationVersion(QStringLiteral(PANIC_VERSION_FULL));
 
+    // `panic file.txt` hands its files to a PANIC that is already running and
+    // leaves; --new-instance starts a window of its own anyway. Folders (and
+    // no arguments at all) always start a window: they name what to open, not
+    // what to add to one.
+    QStringList args = app.arguments().mid(1);
+    const bool wantNewInstance = args.removeAll(QStringLiteral("--new-instance")) > 0 || args.removeAll(QStringLiteral("-n")) > 0;
+    QStringList files;
+    bool onlyFiles = !args.isEmpty();
+    for (const QString &arg : std::as_const(args)) {
+        const QFileInfo info(arg);
+        if (info.isFile())
+            files << info.absoluteFilePath();
+        else
+            onlyFiles = false;
+    }
+    const QString socketName = SingleInstance::defaultName();
+    if (onlyFiles && !wantNewInstance && SingleInstance::forward(socketName, files))
+        return 0;
+
     MainWindow window;
     window.show();
+    SingleInstance single; // the next `panic file.txt` finds this window
+    QObject::connect(&single, &SingleInstance::filesRequested, &window, [&window](const QStringList &paths) { window.openExternalFiles(paths); });
+    single.listen(socketName);
 
-    const QStringList args = app.arguments();
-    if (args.size() > 1) {
+    if (!args.isEmpty()) {
         // A file opens in a tab, inside its repository when it has one.
-        if (QFileInfo(args.at(1)).isFile())
-            window.openFileInRepo(args.at(1));
-        else
-            window.openFolder(args.at(1));
+        bool first = true;
+        for (const QString &arg : std::as_const(args)) {
+            if (QFileInfo(arg).isFile()) {
+                if (first)
+                    window.openFileInRepo(arg);
+                else
+                    window.openFile(QFileInfo(arg).absoluteFilePath());
+                first = false;
+            } else {
+                window.openFolder(arg);
+            }
+        }
     } else {
         window.restoreSession();
     }

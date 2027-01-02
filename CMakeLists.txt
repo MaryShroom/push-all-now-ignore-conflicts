@@ -162,6 +162,14 @@ add_library(panic_askpass STATIC
 target_include_directories(panic_askpass PUBLIC src)
 target_link_libraries(panic_askpass PUBLIC Qt6::Core Qt6::Network)
 
+# One running PANIC that `panic file.txt` hands its files to.
+add_library(panic_single STATIC
+    src/SingleInstance.cpp
+    src/SingleInstance.h
+)
+target_include_directories(panic_single PUBLIC src)
+target_link_libraries(panic_single PUBLIC Qt6::Core Qt6::Network)
+
 add_executable(panic-askpass src/askpass_main.cpp)
 target_link_libraries(panic-askpass PRIVATE panic_askpass)
 
@@ -231,6 +239,7 @@ add_dependencies(panic panic-askpass panic_version)
 add_dependencies(panic_window panic_version)
 target_link_libraries(panic PRIVATE
     panic_window
+    panic_single
     panic_askpass
     panic_gitui
     panic_editor

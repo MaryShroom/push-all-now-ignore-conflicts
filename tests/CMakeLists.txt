@@ -39,6 +39,9 @@ set_tests_properties(tst_Find PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
 panic_add_test(tst_FileOps)
 target_link_libraries(tst_FileOps PRIVATE panic_files)
 
+panic_add_test(tst_SingleInstance)
+target_link_libraries(tst_SingleInstance PRIVATE panic_single)
+
 panic_add_test(tst_FileTreeView)
 target_link_libraries(tst_FileTreeView PRIVATE panic_gitui)
 set_tests_properties(tst_FileTreeView PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

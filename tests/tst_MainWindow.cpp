@@ -24,6 +24,10 @@
 #include <QPlainTextEdit>
 #include <QToolButton>
 #include <QTimer>
+#include <QDragEnterEvent>
+#include <QDropEvent>
+#include <QMimeData>
+#include <QUrl>
 #include <QFileSystemModel>
 #include <QGuiApplication>
 #include <QClipboard>
@@ -1033,6 +1037,105 @@ private slots:
         FileTreeView::pathsFrom(QGuiApplication::clipboard()->mimeData(), &cut);
         QVERIFY(cut);
         QVERIFY(QFileInfo::exists(fx.root + "/a.txt")); // cutting takes nothing away until it is pasted
+    }
+
+    // ---- files dropped on the window, and files handed over by another `panic`
+    // Sends a drop of `paths` to the editor area of the window; true when it was taken.
+    static bool dropOnEditor(QMainWindow &window, QTabWidget *tabs, const QStringList &paths)
+    {
+        QMimeData mime;
+        QList<QUrl> urls;
+        for (const QString &path : paths)
+            urls << QUrl::fromLocalFile(path);
+        mime.setUrls(urls);
+        const QPoint pos = tabs->mapTo(&window, tabs->rect().center());
+        QDragEnterEvent enter(pos, Qt::CopyAction | Qt::MoveAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(&window, &enter);
+        if (!enter.isAccepted())
+            return false;
+        QDropEvent drop(QPointF(pos), Qt::CopyAction | Qt::MoveAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(&window, &drop);
+        return drop.isAccepted();
+    }
+    void droppingFilesOnTheEditorOpensThem()
+    {
+        Folder fx;
+        Win w;
+        w.window.show();
+        w.window.openFolder(fx.root);
+        QVERIFY(dropOnEditor(w.window, w.tabs(), {fx.root + "/a.txt", fx.root + "/b.txt"}));
+        QCOMPARE(w.tabs()->count(), 2);
+        QCOMPARE(w.tabs()->tabToolTip(0), fx.root + "/a.txt");
+        QCOMPARE(w.tabs()->tabToolTip(1), fx.root + "/b.txt");
+        // a file that is open is switched to, not opened twice
+        QVERIFY(dropOnEditor(w.window, w.tabs(), {fx.root + "/a.txt"}));
+        QCOMPARE(w.tabs()->count(), 2);
+        QCOMPARE(w.tabs()->currentIndex(), 0);
+    }
+    void aDroppedFileFromOutsideTheFolderIsOpenedAndTheFolderStays()
+    {
+        Folder project;
+        Folder elsewhere;
+        Win w;
+        w.window.show();
+        w.window.openFolder(project.root);
+        auto *model = qobject_cast<QFileSystemModel *>(w.window.findChild<FileTreeView *>("fileTree")->model());
+        QVERIFY(model);
+        QVERIFY(dropOnEditor(w.window, w.tabs(), {elsewhere.root + "/a.txt"}));
+        QCOMPARE(w.tabs()->count(), 1);
+        QCOMPARE(w.tabs()->tabToolTip(0), elsewhere.root + "/a.txt");
+        QCOMPARE(QDir(model->rootPath()).canonicalPath(), project.root);
+    }
+    void foldersAndNonsenseAreNotTakenByTheEditor()
+    {
+        Folder fx;
+        Win w;
+        w.window.show();
+        w.window.openFolder(fx.root);
+        QVERIFY(!dropOnEditor(w.window, w.tabs(), {fx.root + "/sub"}));
+        QVERIFY(!dropOnEditor(w.window, w.tabs(), {fx.root + "/missing.txt"}));
+        QCOMPARE(w.tabs()->count(), 0);
+        // the files among a mix are opened
+        QVERIFY(dropOnEditor(w.window, w.tabs(), {fx.root + "/sub", fx.root + "/b.txt"}));
+        QCOMPARE(w.tabs()->count(), 1);
+    }
+    void filesFromAnotherRunOpenInTheRunningWindow()
+    {
+        Folder fx;
+        Win w;
+        w.window.show();
+        w.window.openFolder(fx.root);
+        w.window.openExternalFiles({fx.root + "/a.txt", fx.root + "/sub/in.txt", fx.root + "/gone.txt"});
+        QCOMPARE(w.tabs()->count(), 2); // the one that is not there is reported, not opened
+        QCOMPARE(w.tabs()->tabToolTip(1), fx.root + "/sub/in.txt");
+        QCOMPARE(w.window.statusBar()->currentMessage(), QString("Not a file: %1").arg(fx.root + "/gone.txt"));
+    }
+    void aWindowWithAFolderKeepsItForHandedFiles()
+    {
+        TestRepo repo;
+        repo.write("f.txt", "x\n");
+        repo.commitAll("init");
+        Folder project;
+        Win w;
+        w.window.show();
+        w.window.openFolder(project.root);
+        w.window.openExternalFiles({repo.path() + "/f.txt"});
+        auto *model = qobject_cast<QFileSystemModel *>(w.window.findChild<FileTreeView *>("fileTree")->model());
+        QCOMPARE(QDir(model->rootPath()).canonicalPath(), project.root); // opened as it is, the folder stays
+        QCOMPARE(w.tabs()->count(), 1);
+    }
+    void aWindowWithNoFolderOpensTheFirstHandedFileInItsRepository()
+    {
+        TestRepo repo;
+        repo.write("dir/f.txt", "x\n");
+        repo.commitAll("init");
+        Folder other;
+        Win w;
+        w.window.show();
+        w.window.openExternalFiles({repo.path() + "/dir/f.txt", other.root + "/a.txt"});
+        auto *model = qobject_cast<QFileSystemModel *>(w.window.findChild<FileTreeView *>("fileTree")->model());
+        QCOMPARE(QDir(model->rootPath()).canonicalPath(), QFileInfo(repo.path()).canonicalFilePath()); // its repository, for the first
+        QCOMPARE(w.tabs()->count(), 2);                                                                // the second as it is
     }
 
     // ---- session and folder
